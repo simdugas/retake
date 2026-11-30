@@ -82,9 +82,12 @@ impl ProviderOptions {
     fn from_env() -> Result<ProviderOptions> {
         let mut opts = ProviderOptions::default();
 
-        opts.base = env::var("ANTHROPIC_BASE_URL")?;
-        opts.key = env::var("ANTHROPIC_API_KEY")?;
-        opts.model = env::var("ANTHROPIC_MODEL")?;
+        opts.base = env::var("ANTHROPIC_BASE_URL")
+            .unwrap_or_else(|_| "https://api.anthropic.com".to_string())
+            .trim_end_matches('/')
+            .to_string();
+        opts.key = env::var("ANTHROPIC_API_KEY").context("ANTHROPIC_API_KEY must be set")?;
+        opts.model = env::var("ANTHROPIC_MODEL").context("ANTHROPIC_MODEL must be set")?;
 
         Ok(opts)
     }
@@ -106,7 +109,6 @@ impl Default for ProviderOptions {
 enum Role {
     User,
     Assistant,
-    System,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -258,9 +260,14 @@ enum Action {
     Stop,
 }
 
+/// Upper bound on API round-trips per run, so a model stuck retrying tools
+/// can't keep making paid calls forever.
+const MAX_TURNS: usize = 10;
+
 struct Agent {
     opts: ProviderOptions,
     db: Database,
+    client: reqwest::blocking::Client,
 }
 
 impl Agent {
@@ -268,6 +275,9 @@ impl Agent {
         Ok(Agent {
             opts: ProviderOptions::from_env()?,
             db: Database::new(),
+            client: reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(600))
+                .build()?,
         })
     }
 
@@ -353,11 +363,8 @@ impl Agent {
             "messages": msgs,
         });
 
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(600))
-            .build()?;
-
-        let resp = client
+        let resp = self
+            .client
             .post(format!("{}/v1/messages", self.opts.base))
             .header("x-api-key", &self.opts.key)
             .header("anthropic-version", "2026-10-21")
@@ -383,11 +390,16 @@ impl Agent {
 
     fn run_to_completion(&mut self, prompt: String) -> Result<()> {
         let (mut action, mut history) = self.send_message(Message::text(prompt), vec![])?;
-        loop {
+        // The first request has been sent; each pass sends one more.
+        for requests_sent in 1.. {
             let calls = match action {
                 Action::CallTools(calls) => calls,
                 Action::Stop => break,
             };
+
+            if requests_sent >= MAX_TURNS {
+                bail!("agent did not finish within {MAX_TURNS} turns");
+            }
 
             let mut results = Vec::with_capacity(calls.len());
             for (tool_use_id, call) in calls {
