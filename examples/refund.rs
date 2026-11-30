@@ -139,14 +139,19 @@ struct ToolUseContent {
     /// the block valid when it is sent back in the history.
     #[serde(default = "empty_object")]
     input: Value,
-    /// Any other fields (e.g. caller), kept so the block is sent back
-    /// unchanged in the history.
-    #[serde(flatten)]
+    /// Any other fields (e.g. caller), kept so the block is sent back in the
+    /// history. Null values are dropped, as the API omits unset fields.
+    #[serde(flatten, serialize_with = "without_nulls")]
     extra: Map<String, Value>,
 }
 
 fn empty_object() -> Value {
     Value::Object(Map::new())
+}
+
+/// Serializes a map of extra fields, leaving out the ones that are null.
+fn without_nulls<S: serde::Serializer>(map: &Map<String, Value>, s: S) -> Result<S::Ok, S::Error> {
+    s.collect_map(map.iter().filter(|(_, v)| !v.is_null()))
 }
 
 impl ToolUseContent {
