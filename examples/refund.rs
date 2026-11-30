@@ -137,6 +137,7 @@ struct ToolUseContent {
     id: String,
     #[serde(flatten)]
     call: ToolCall,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
     caller: Value,
 }
 
@@ -147,6 +148,24 @@ struct ToolResultContent {
     is_error: bool,
 }
 
+impl ToolResultContent {
+    fn ok(tool_use_id: String, text: String) -> ToolResultContent {
+        ToolResultContent {
+            tool_use_id,
+            content: vec![Content::Text(TextContent { text })],
+            is_error: false,
+        }
+    }
+
+    fn err(tool_use_id: String, text: String) -> ToolResultContent {
+        ToolResultContent {
+            tool_use_id,
+            content: vec![Content::Text(TextContent { text })],
+            is_error: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Content {
@@ -154,6 +173,10 @@ enum Content {
     ToolUse(ToolUseContent),
     ToolResult(ToolResultContent),
     Thinking(Value),
+    /// Any other block type (e.g. redacted_thinking), kept as is so it can be
+    /// sent back unchanged in the history.
+    #[serde(untagged)]
+    Other(Value),
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -188,29 +211,13 @@ impl Message {
         }
     }
 
-    fn tool_result_ok(tool_use_id: String, text: String) -> Message {
+    /// All results for one assistant turn must go back in a single message.
+    fn tool_results(results: Vec<ToolResultContent>) -> Message {
         Message {
             kind: None,
             stop_reason: None,
             role: Some(Role::User),
-            content: vec![Content::ToolResult(ToolResultContent {
-                tool_use_id,
-                content: vec![Content::Text(TextContent { text })],
-                is_error: false,
-            })],
-        }
-    }
-
-    fn tool_result_err(tool_use_id: String, text: String) -> Message {
-        Message {
-            kind: None,
-            stop_reason: None,
-            role: Some(Role::User),
-            content: vec![Content::ToolResult(ToolResultContent {
-                tool_use_id,
-                content: vec![Content::Text(TextContent { text })],
-                is_error: true,
-            })],
+            content: results.into_iter().map(Content::ToolResult).collect(),
         }
     }
 
@@ -236,6 +243,7 @@ impl Display for Message {
                 Content::ToolUse(tool) => write!(f, "> [{:?}]", tool.call)?,
                 Content::ToolResult(tool) => write!(f, ">  {:?}", tool.content)?,
                 Content::Thinking(_) => write!(f, "> ...")?,
+                Content::Other(_) => write!(f, "> [other]")?,
             }
             first = false;
         }
@@ -245,8 +253,8 @@ impl Display for Message {
 
 #[derive(Debug)]
 enum Action {
-    GetOrder((String, GetOrderParams)),
-    RefundOrder((String, RefundOrderParams)),
+    /// Every tool call from one response, as (tool_use_id, call).
+    CallTools(Vec<(String, ToolCall)>),
     Stop,
 }
 
@@ -275,6 +283,7 @@ impl Agent {
                         "description": "Order id",
                     },
                 },
+                "required": ["id"],
             },
         }, {
             "name": "refund_order",
@@ -291,6 +300,7 @@ impl Agent {
                         "description": "Amount to refund in cents.",
                     },
                 },
+                "required": ["id", "amount"],
             },
         }])
     }
@@ -312,21 +322,23 @@ impl Agent {
             StopReason::Unknown => bail!("stop reason is not implemented"),
         }
 
-        for content in resp.content {
-            let tool = match content {
-                Content::Text(_) => bail!("text response not implemented"),
-                Content::ToolUse(tool) => tool,
-                Content::Thinking(_) => continue,
-                _ => bail!("other responses are not implemented"),
-            };
+        // Collect every tool call: the model may call several tools in one
+        // turn, and each one needs a tool_result. Text, thinking and other
+        // blocks are already printed and kept in the history.
+        let calls: Vec<(String, ToolCall)> = resp
+            .content
+            .into_iter()
+            .filter_map(|content| match content {
+                Content::ToolUse(tool) => Some((tool.id, tool.call)),
+                _ => None,
+            })
+            .collect();
 
-            match tool.call {
-                ToolCall::GetOrder(params) => return Ok(Action::GetOrder((tool.id, params))),
-                ToolCall::RefundOrder(params) => return Ok(Action::RefundOrder((tool.id, params))),
-            }
+        if calls.is_empty() {
+            bail!("stop_reason was tool_use but the response has no tool_use blocks");
         }
 
-        Ok(Action::Stop)
+        Ok(Action::CallTools(calls))
     }
 
     fn send_message(&self, msg: Message, history: Vec<Message>) -> Result<(Action, Vec<Message>)> {
@@ -372,35 +384,39 @@ impl Agent {
     fn run_to_completion(&mut self, prompt: String) -> Result<()> {
         let (mut action, mut history) = self.send_message(Message::text(prompt), vec![])?;
         loop {
-            let msg = match action {
-                Action::GetOrder((tool_use_id, params)) => {
-                    if let Some(order) = self.db.get_order(params.id) {
-                        Message::tool_result_ok(tool_use_id, serde_json::to_string(order)?)
-                    } else {
-                        Message::tool_result_err(
-                            tool_use_id,
-                            format!("Order {} does not exist.", params.id),
-                        )
-                    }
-                }
-                Action::RefundOrder((tool_use_id, params)) => {
-                    match self.db.refund_order(params.id, params.amount) {
-                        Ok(()) => Message::tool_result_ok(
-                            tool_use_id,
-                            format!(
-                                "Order id {} successfully refunded {}",
-                                params.id, params.amount
-                            ),
-                        ),
-                        Err(err) => Message::tool_result_err(tool_use_id, err.to_string()),
-                    }
-                }
+            let calls = match action {
+                Action::CallTools(calls) => calls,
                 Action::Stop => break,
             };
 
-            (action, history) = self.send_message(msg, history)?;
+            let mut results = Vec::with_capacity(calls.len());
+            for (tool_use_id, call) in calls {
+                results.push(self.run_tool(tool_use_id, call)?);
+            }
+
+            (action, history) = self.send_message(Message::tool_results(results), history)?;
         }
         Ok(())
+    }
+
+    fn run_tool(&mut self, tool_use_id: String, call: ToolCall) -> Result<ToolResultContent> {
+        let result = match call {
+            ToolCall::GetOrder(params) => match self.db.get_order(params.id) {
+                Some(order) => ToolResultContent::ok(tool_use_id, serde_json::to_string(order)?),
+                None => ToolResultContent::err(
+                    tool_use_id,
+                    format!("Order {} does not exist.", params.id),
+                ),
+            },
+            ToolCall::RefundOrder(params) => match self.db.refund_order(params.id, params.amount) {
+                Ok(()) => ToolResultContent::ok(
+                    tool_use_id,
+                    format!("Order id {} successfully refunded {}", params.id, params.amount),
+                ),
+                Err(err) => ToolResultContent::err(tool_use_id, err.to_string()),
+            },
+        };
+        Ok(result)
     }
 }
 
