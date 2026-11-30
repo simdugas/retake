@@ -102,6 +102,10 @@ enum Role {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct TextContent {
     text: String,
+    /// Fields this example doesn't use (e.g. citations), kept so the block
+    /// is sent back unchanged in the history.
+    #[serde(flatten)]
+    extra: Map<String, Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -122,7 +126,7 @@ enum ToolCall {
     RefundOrder(RefundOrderParams),
 }
 
-/// A tool_use block, kept exactly as the model sent it. The call is parsed
+/// A tool_use block, kept as the model sent it. The call is parsed
 /// into a `ToolCall` only when it runs, so a bad call (unknown tool, wrong
 /// input) becomes an error result the model can fix, instead of failing to
 /// parse the whole block.
@@ -135,8 +139,10 @@ struct ToolUseContent {
     /// the block valid when it is sent back in the history.
     #[serde(default = "empty_object")]
     input: Value,
-    #[serde(default, skip_serializing_if = "Value::is_null")]
-    caller: Value,
+    /// Any other fields (e.g. caller), kept so the block is sent back
+    /// unchanged in the history.
+    #[serde(flatten)]
+    extra: Map<String, Value>,
 }
 
 fn empty_object() -> Value {
@@ -315,6 +321,7 @@ impl Agent {
             role: Role::User,
             content: vec![Content::Text(TextContent {
                 text: prompt.to_string(),
+                extra: Map::new(),
             })],
         };
         print_blocks(&first);
