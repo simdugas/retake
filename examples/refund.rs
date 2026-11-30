@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::{collections::HashMap, env, time::Duration};
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -130,9 +130,17 @@ enum ToolCall {
 struct ToolUseContent {
     id: String,
     name: String,
+    /// Defaults to `{}` when missing, so the block still parses and the bad
+    /// call is reported to the model by `parse()`. An object (not null) keeps
+    /// the block valid when it is sent back in the history.
+    #[serde(default = "empty_object")]
     input: Value,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     caller: Value,
+}
+
+fn empty_object() -> Value {
+    Value::Object(Map::new())
 }
 
 impl ToolUseContent {
