@@ -122,13 +122,24 @@ enum ToolCall {
     RefundOrder(RefundOrderParams),
 }
 
+/// A tool_use block, kept exactly as the model sent it. The call is parsed
+/// into a `ToolCall` only when it runs, so a bad call (unknown tool, wrong
+/// input) becomes an error result the model can fix, instead of failing to
+/// parse the whole block.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ToolUseContent {
     id: String,
-    #[serde(flatten)]
-    call: ToolCall,
+    name: String,
+    input: Value,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     caller: Value,
+}
+
+impl ToolUseContent {
+    fn parse(&self) -> Result<ToolCall, String> {
+        serde_json::from_value(json!({ "name": self.name, "input": self.input }))
+            .map_err(|e| format!("invalid call to {}: {e}", self.name))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -201,7 +212,7 @@ fn print_blocks(message: &Message) {
     for block in &message.content {
         match block {
             Content::Text(text) => println!("> {}", text.text),
-            Content::ToolUse(tool) => println!("> [{:?}]", tool.call),
+            Content::ToolUse(tool) => println!("> [{} {}]", tool.name, tool.input),
             Content::ToolResult(tool) => println!(">  {}", tool.content),
             Content::Other(_) => println!("> ..."),
         }
@@ -319,7 +330,8 @@ impl Agent {
                     _ => None,
                 })
                 .map(|tool| {
-                    Content::ToolResult(ToolResultContent::new(&tool.id, self.db.call(&tool.call)))
+                    let result = tool.parse().and_then(|call| self.db.call(&call));
+                    Content::ToolResult(ToolResultContent::new(&tool.id, result))
                 })
                 .collect();
             ensure!(
