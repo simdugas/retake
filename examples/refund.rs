@@ -1,7 +1,7 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::HashMap, env, fmt::Display, time::Duration};
+use std::{collections::HashMap, env, time::Duration};
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 enum Status {
@@ -32,37 +32,22 @@ impl Database {
     }
 
     fn insert_order(&mut self, order: Order) -> Result<()> {
-        if self.orders.contains_key(&order.id) {
-            bail!("order already exists");
-        }
-
+        ensure!(!self.orders.contains_key(&order.id), "order already exists");
         self.orders.insert(order.id, order);
-
         Ok(())
     }
 
     fn refund_order(&mut self, id: u64, amount: i64) -> Result<()> {
-        if amount <= 0 {
-            bail!("refund amount must be greater than 0");
-        }
-
-        let order = if let Some(order) = self.orders.get_mut(&id) {
-            order
-        } else {
+        ensure!(amount > 0, "refund amount must be greater than 0");
+        let Some(order) = self.orders.get_mut(&id) else {
             bail!("order does not exist");
         };
-
-        if order.status != Status::Arrived {
-            bail!("order has not yet arrived");
-        }
-
-        let allowed = order.total - order.refund;
-        if amount <= allowed {
-            order.refund += amount;
-        } else {
-            bail!("refund amount exceeds order total");
-        }
-
+        ensure!(order.status == Status::Arrived, "order has not yet arrived");
+        ensure!(
+            amount <= order.total - order.refund,
+            "refund amount exceeds order total"
+        );
+        order.refund += amount;
         Ok(())
     }
 
@@ -82,36 +67,28 @@ impl Database {
     }
 }
 
+const MAX_TOKENS: u32 = 1024;
+
+/// Upper bound on API requests per run, so a model stuck retrying tools
+/// can't keep making paid calls forever.
+const MAX_TURNS: usize = 10;
+
 struct ProviderOptions {
     base: String,
     key: String,
     model: String,
-    max_tokens: u32,
 }
 
 impl ProviderOptions {
     fn from_env() -> Result<ProviderOptions> {
-        let mut opts = ProviderOptions::default();
-
-        opts.base = env::var("ANTHROPIC_BASE_URL")
-            .unwrap_or_else(|_| "https://api.anthropic.com".to_string())
-            .trim_end_matches('/')
-            .to_string();
-        opts.key = env::var("ANTHROPIC_API_KEY").context("ANTHROPIC_API_KEY must be set")?;
-        opts.model = env::var("ANTHROPIC_MODEL").context("ANTHROPIC_MODEL must be set")?;
-
-        Ok(opts)
-    }
-}
-
-impl Default for ProviderOptions {
-    fn default() -> Self {
-        Self {
-            base: Default::default(),
-            key: Default::default(),
-            model: Default::default(),
-            max_tokens: 1024,
-        }
+        Ok(ProviderOptions {
+            base: env::var("ANTHROPIC_BASE_URL")
+                .unwrap_or_else(|_| "https://api.anthropic.com".to_string())
+                .trim_end_matches('/')
+                .to_string(),
+            key: env::var("ANTHROPIC_API_KEY").context("ANTHROPIC_API_KEY must be set")?,
+            model: env::var("ANTHROPIC_MODEL").context("ANTHROPIC_MODEL must be set")?,
+        })
     }
 }
 
@@ -181,9 +158,8 @@ enum Content {
     Text(TextContent),
     ToolUse(ToolUseContent),
     ToolResult(ToolResultContent),
-    Thinking(Value),
-    /// Any other block type (e.g. redacted_thinking), kept as is so it can be
-    /// sent back unchanged in the history.
+    /// Any other block type (thinking, redacted_thinking, ...). The agent
+    /// doesn't read these, but they must be sent back unchanged in the history.
     #[serde(untagged)]
     Other(Value),
 }
@@ -211,29 +187,26 @@ struct Response {
     stop_reason: StopReason,
 }
 
-impl Display for Message {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut first = true;
-        for content in &self.content {
-            if !first {
-                write!(f, "\n")?;
-            }
-            match content {
-                Content::Text(text) => write!(f, "> {}", text.text)?,
-                Content::ToolUse(tool) => write!(f, "> [{:?}]", tool.call)?,
-                Content::ToolResult(tool) => write!(f, ">  {}", tool.content)?,
-                Content::Thinking(_) => write!(f, "> ...")?,
-                Content::Other(_) => write!(f, "> [other]")?,
-            }
-            first = false;
-        }
-        Ok(())
-    }
+/// The request body for POST /v1/messages.
+#[derive(Serialize)]
+struct Request<'a> {
+    model: &'a str,
+    max_tokens: u32,
+    tools: Value,
+    messages: &'a [Message],
 }
 
-/// Upper bound on API requests per run, so a model stuck retrying tools
-/// can't keep making paid calls forever.
-const MAX_TURNS: usize = 10;
+/// Prints a message's blocks so the run can be followed in the terminal.
+fn print_blocks(message: &Message) {
+    for block in &message.content {
+        match block {
+            Content::Text(text) => println!("> {}", text.text),
+            Content::ToolUse(tool) => println!("> [{:?}]", tool.call),
+            Content::ToolResult(tool) => println!(">  {}", tool.content),
+            Content::Other(_) => println!("> ..."),
+        }
+    }
+}
 
 struct Agent {
     opts: ProviderOptions,
@@ -288,12 +261,12 @@ impl Agent {
 
     /// Sends the whole history and returns the model's next response.
     fn send(&self, history: &[Message]) -> Result<Response> {
-        let body = json!({
-            "model": self.opts.model,
-            "max_tokens": self.opts.max_tokens,
-            "tools": Agent::tools(),
-            "messages": history,
-        });
+        let body = Request {
+            model: &self.opts.model,
+            max_tokens: MAX_TOKENS,
+            tools: Agent::tools(),
+            messages: history,
+        };
 
         let resp = self
             .client
@@ -320,7 +293,7 @@ impl Agent {
                 text: prompt.to_string(),
             })],
         };
-        println!("{first}");
+        print_blocks(&first);
         let mut history = vec![first];
 
         for _ in 0..MAX_TURNS {
@@ -329,7 +302,7 @@ impl Agent {
                 role: Role::Assistant,
                 content: resp.content,
             };
-            println!("{reply}");
+            print_blocks(&reply);
 
             match resp.stop_reason {
                 StopReason::EndTurn => return Ok(()),
@@ -349,15 +322,16 @@ impl Agent {
                     Content::ToolResult(ToolResultContent::new(&tool.id, self.db.call(&tool.call)))
                 })
                 .collect();
-            if results.is_empty() {
-                bail!("stop_reason was tool_use but the response has no tool_use blocks");
-            }
+            ensure!(
+                !results.is_empty(),
+                "stop_reason was tool_use but the response has no tool_use blocks"
+            );
 
             let results = Message {
                 role: Role::User,
                 content: results,
             };
-            println!("{results}");
+            print_blocks(&results);
             history.push(reply);
             history.push(results);
         }
