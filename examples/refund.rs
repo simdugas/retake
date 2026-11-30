@@ -41,10 +41,6 @@ impl Database {
         Ok(())
     }
 
-    fn get_order(&self, id: u64) -> Option<&Order> {
-        self.orders.get(&id)
-    }
-
     fn refund_order(&mut self, id: u64, amount: i64) -> Result<()> {
         if amount <= 0 {
             bail!("refund amount must be greater than 0");
@@ -68,6 +64,21 @@ impl Database {
         }
 
         Ok(())
+    }
+
+    /// Runs one tool call. `Ok` is the result for the model, `Err` is an
+    /// error message for the model; neither stops the agent.
+    fn call(&mut self, call: &ToolCall) -> Result<String, String> {
+        match call {
+            ToolCall::GetOrder(p) => match self.orders.get(&p.id) {
+                Some(order) => serde_json::to_string(order).map_err(|e| e.to_string()),
+                None => Err(format!("order {} does not exist", p.id)),
+            },
+            ToolCall::RefundOrder(p) => self
+                .refund_order(p.id, p.amount)
+                .map(|()| format!("order {} refunded {} cents", p.id, p.amount))
+                .map_err(|e| e.to_string()),
+        }
     }
 }
 
@@ -146,24 +157,20 @@ struct ToolUseContent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ToolResultContent {
     tool_use_id: String,
-    content: Vec<Content>,
+    content: String,
     is_error: bool,
 }
 
 impl ToolResultContent {
-    fn ok(tool_use_id: String, text: String) -> ToolResultContent {
+    fn new(tool_use_id: &str, result: Result<String, String>) -> ToolResultContent {
+        let (content, is_error) = match result {
+            Ok(text) => (text, false),
+            Err(text) => (text, true),
+        };
         ToolResultContent {
-            tool_use_id,
-            content: vec![Content::Text(TextContent { text })],
-            is_error: false,
-        }
-    }
-
-    fn err(tool_use_id: String, text: String) -> ToolResultContent {
-        ToolResultContent {
-            tool_use_id,
-            content: vec![Content::Text(TextContent { text })],
-            is_error: true,
+            tool_use_id: tool_use_id.to_string(),
+            content,
+            is_error,
         }
     }
 }
@@ -181,7 +188,7 @@ enum Content {
     Other(Value),
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum StopReason {
     EndTurn,
@@ -190,47 +197,18 @@ enum StopReason {
     Unknown,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+/// A message in the conversation history, as sent to the API.
+#[derive(Debug, Serialize)]
 struct Message {
-    #[serde(rename = "type")]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    kind: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    stop_reason: Option<StopReason>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    role: Option<Role>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    role: Role,
     content: Vec<Content>,
 }
 
-impl Message {
-    fn text(text: String) -> Message {
-        Message {
-            kind: None,
-            stop_reason: None,
-            role: Some(Role::User),
-            content: vec![Content::Text(TextContent { text })],
-        }
-    }
-
-    /// All results for one assistant turn must go back in a single message.
-    fn tool_results(results: Vec<ToolResultContent>) -> Message {
-        Message {
-            kind: None,
-            stop_reason: None,
-            role: Some(Role::User),
-            content: results.into_iter().map(Content::ToolResult).collect(),
-        }
-    }
-
-    fn assistant(content: Vec<Content>) -> Message {
-        Message {
-            kind: None,
-            stop_reason: None,
-            role: Some(Role::Assistant),
-            content,
-        }
-    }
+/// The fields of an API response that the agent uses.
+#[derive(Debug, Deserialize)]
+struct Response {
+    content: Vec<Content>,
+    stop_reason: StopReason,
 }
 
 impl Display for Message {
@@ -243,7 +221,7 @@ impl Display for Message {
             match content {
                 Content::Text(text) => write!(f, "> {}", text.text)?,
                 Content::ToolUse(tool) => write!(f, "> [{:?}]", tool.call)?,
-                Content::ToolResult(tool) => write!(f, ">  {:?}", tool.content)?,
+                Content::ToolResult(tool) => write!(f, ">  {}", tool.content)?,
                 Content::Thinking(_) => write!(f, "> ...")?,
                 Content::Other(_) => write!(f, "> [other]")?,
             }
@@ -253,14 +231,7 @@ impl Display for Message {
     }
 }
 
-#[derive(Debug)]
-enum Action {
-    /// Every tool call from one response, as (tool_use_id, call).
-    CallTools(Vec<(String, ToolCall)>),
-    Stop,
-}
-
-/// Upper bound on API round-trips per run, so a model stuck retrying tools
+/// Upper bound on API requests per run, so a model stuck retrying tools
 /// can't keep making paid calls forever.
 const MAX_TURNS: usize = 10;
 
@@ -315,52 +286,13 @@ impl Agent {
         }])
     }
 
-    fn parse_response(resp: Message) -> Result<Action> {
-        if resp.kind.as_deref() != Some("message") {
-            bail!("only response of type message is implemented");
-        }
-
-        let stop_reason = if let Some(stop_reason) = resp.stop_reason {
-            stop_reason
-        } else {
-            bail!("response must have a stop_reason");
-        };
-
-        match stop_reason {
-            StopReason::ToolUse => (),
-            StopReason::EndTurn => return Ok(Action::Stop),
-            StopReason::Unknown => bail!("stop reason is not implemented"),
-        }
-
-        // Collect every tool call: the model may call several tools in one
-        // turn, and each one needs a tool_result. Text, thinking and other
-        // blocks are already printed and kept in the history.
-        let calls: Vec<(String, ToolCall)> = resp
-            .content
-            .into_iter()
-            .filter_map(|content| match content {
-                Content::ToolUse(tool) => Some((tool.id, tool.call)),
-                _ => None,
-            })
-            .collect();
-
-        if calls.is_empty() {
-            bail!("stop_reason was tool_use but the response has no tool_use blocks");
-        }
-
-        Ok(Action::CallTools(calls))
-    }
-
-    fn send_message(&self, msg: Message, history: Vec<Message>) -> Result<(Action, Vec<Message>)> {
-        println!("{}", msg);
-        let mut msgs = history;
-        msgs.push(msg);
-
+    /// Sends the whole history and returns the model's next response.
+    fn send(&self, history: &[Message]) -> Result<Response> {
         let body = json!({
             "model": self.opts.model,
             "max_tokens": self.opts.max_tokens,
             "tools": Agent::tools(),
-            "messages": msgs,
+            "messages": history,
         });
 
         let resp = self
@@ -376,59 +308,61 @@ impl Agent {
         if !status.is_success() {
             bail!("API error {status}: {text}");
         }
-        let val: Message = serde_json::from_str(&text)
-            .with_context(|| format!("could not parse response: {text}"))?;
-
-        println!("{}", val);
-
-        // copy the response to the history
-        msgs.push(Message::assistant(val.content.clone()));
-
-        let action = Agent::parse_response(val)?;
-        Ok((action, msgs))
+        serde_json::from_str(&text).with_context(|| format!("could not parse response: {text}"))
     }
 
-    fn run_to_completion(&mut self, prompt: String) -> Result<()> {
-        let (mut action, mut history) = self.send_message(Message::text(prompt), vec![])?;
-        // The first request has been sent; each pass sends one more.
-        for requests_sent in 1.. {
-            let calls = match action {
-                Action::CallTools(calls) => calls,
-                Action::Stop => break,
-            };
-
-            if requests_sent >= MAX_TURNS {
-                bail!("agent did not finish within {MAX_TURNS} turns");
-            }
-
-            let mut results = Vec::with_capacity(calls.len());
-            for (tool_use_id, call) in calls {
-                results.push(self.run_tool(tool_use_id, call)?);
-            }
-
-            (action, history) = self.send_message(Message::tool_results(results), history)?;
-        }
-        Ok(())
-    }
-
-    fn run_tool(&mut self, tool_use_id: String, call: ToolCall) -> Result<ToolResultContent> {
-        let result = match call {
-            ToolCall::GetOrder(params) => match self.db.get_order(params.id) {
-                Some(order) => ToolResultContent::ok(tool_use_id, serde_json::to_string(order)?),
-                None => ToolResultContent::err(
-                    tool_use_id,
-                    format!("Order {} does not exist.", params.id),
-                ),
-            },
-            ToolCall::RefundOrder(params) => match self.db.refund_order(params.id, params.amount) {
-                Ok(()) => ToolResultContent::ok(
-                    tool_use_id,
-                    format!("Order id {} successfully refunded {}", params.id, params.amount),
-                ),
-                Err(err) => ToolResultContent::err(tool_use_id, err.to_string()),
-            },
+    /// The agent loop: send the history, run any tools the model asks for,
+    /// send their results back, and repeat until the model ends its turn.
+    fn run(&mut self, prompt: &str) -> Result<()> {
+        let first = Message {
+            role: Role::User,
+            content: vec![Content::Text(TextContent {
+                text: prompt.to_string(),
+            })],
         };
-        Ok(result)
+        println!("{first}");
+        let mut history = vec![first];
+
+        for _ in 0..MAX_TURNS {
+            let resp = self.send(&history)?;
+            let reply = Message {
+                role: Role::Assistant,
+                content: resp.content,
+            };
+            println!("{reply}");
+
+            match resp.stop_reason {
+                StopReason::EndTurn => return Ok(()),
+                StopReason::ToolUse => {}
+                StopReason::Unknown => bail!("unsupported stop_reason"),
+            }
+
+            // Every tool_use needs a tool_result, all in one user message.
+            let results: Vec<Content> = reply
+                .content
+                .iter()
+                .filter_map(|block| match block {
+                    Content::ToolUse(tool) => Some(tool),
+                    _ => None,
+                })
+                .map(|tool| {
+                    Content::ToolResult(ToolResultContent::new(&tool.id, self.db.call(&tool.call)))
+                })
+                .collect();
+            if results.is_empty() {
+                bail!("stop_reason was tool_use but the response has no tool_use blocks");
+            }
+
+            let results = Message {
+                role: Role::User,
+                content: results,
+            };
+            println!("{results}");
+            history.push(reply);
+            history.push(results);
+        }
+
+        bail!("agent did not finish within {MAX_TURNS} requests")
     }
 }
 
@@ -444,5 +378,5 @@ fn main() -> Result<()> {
     })?;
 
     // Run the actual test
-    agent.run_to_completion("refund half of order 100".to_string())
+    agent.run("refund half of order 100")
 }
