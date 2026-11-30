@@ -180,6 +180,8 @@ enum Content {
 enum StopReason {
     EndTurn,
     ToolUse,
+    /// A server-side tool paused a long turn; send the history again to resume.
+    PauseTurn,
     /// Any other reason (max_tokens, refusal, ...), kept for the error message.
     #[serde(untagged)]
     Other(String),
@@ -321,6 +323,10 @@ impl Agent {
             match resp.stop_reason {
                 StopReason::EndTurn => return Ok(()),
                 StopReason::ToolUse => {}
+                StopReason::PauseTurn => {
+                    history.push(reply);
+                    continue;
+                }
                 StopReason::Other(reason) => bail!("unsupported stop_reason: {reason}"),
             }
 
