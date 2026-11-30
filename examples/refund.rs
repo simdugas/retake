@@ -180,8 +180,9 @@ enum Content {
 enum StopReason {
     EndTurn,
     ToolUse,
-    #[serde(other)]
-    Unknown,
+    /// Any other reason (max_tokens, refusal, ...), kept for the error message.
+    #[serde(untagged)]
+    Other(String),
 }
 
 /// A message in the conversation history, as sent to the API.
@@ -318,7 +319,7 @@ impl Agent {
             match resp.stop_reason {
                 StopReason::EndTurn => return Ok(()),
                 StopReason::ToolUse => {}
-                StopReason::Unknown => bail!("unsupported stop_reason"),
+                StopReason::Other(reason) => bail!("unsupported stop_reason: {reason}"),
             }
 
             // Every tool_use needs a tool_result, all in one user message.
