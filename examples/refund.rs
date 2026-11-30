@@ -215,7 +215,9 @@ fn print_blocks(message: &Message) {
             Content::Text(text) => println!("> {}", text.text),
             Content::ToolUse(tool) => println!("> [{} {}]", tool.name, tool.input),
             Content::ToolResult(tool) => println!(">  {}", tool.content),
-            Content::Other(_) => println!("> ..."),
+            Content::Other(block) => {
+                println!("> ({})", block["type"].as_str().unwrap_or("unknown block"))
+            }
         }
     }
 }
