@@ -103,8 +103,9 @@ enum Role {
 struct TextContent {
     text: String,
     /// Fields this example doesn't use (e.g. citations), kept so the block
-    /// is sent back unchanged in the history.
-    #[serde(flatten)]
+    /// is sent back in the history. Null values are dropped, as the API
+    /// omits unset fields.
+    #[serde(flatten, serialize_with = "without_nulls")]
     extra: Map<String, Value>,
 }
 
