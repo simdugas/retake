@@ -1,0 +1,95 @@
+# Decision log (working notes, not ADRs)
+
+Tentative answers from design sessions. Promoted to ADRs once settled.
+
+## Cassette format — Round 1 (2026-11-30)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| Q1 | Primary reader | Human readability via `retake diff` first (not raw git/GitHub diffs), then Retake itself | Accepted (revised in R2-A) |
+| Q2 | Granularity | One file per test | Accepted; parametrized cases see R2-B |
+| Q3 | Raw vs normalized | Store raw exchanges; normalized model, matching and diffs are derived at replay time (normalizer upgrades apply to old cassettes for free) | Accepted |
+| F1 | Meaning of "raw" | Semantically exact (JSON values preserved; key order/whitespace not). Note: preserve number precision (no float re-formatting) | Accepted |
+| F2 | Request vs response | Same rule for both | Accepted |
+| F3/Q5 | Stream fidelity | (b) Parsed SSE events stored verbatim (event name + exact data payload) with ms offset; network chunk boundaries out of scope | Accepted |
+| Q4/F4-6 | Serialization | JSONL, fine-grained records (header / request / response / one line per stream event), not one line per exchange | Accepted |
+| F7 | Naming / renames | Path derived from test ID by default; explicit name override in test; `retake prune` and `retake mv` | Accepted |
+| F8 | Parametrized tests | One file per case, directory per test function; slug + short hash when unsafe/long/colliding; full original test ID stored in header record | Accepted |
+| F9 | No-plugin fallback | `_main.take`, scoped per `retake` invocation, replaced (not appended) on each recording run | Accepted (see R3-E) |
+
+## Cassette format — Round 2 (2026-11-30)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| R2-A | Diff readability | Option 1 (fine-grained JSONL records) + `retake diff`; no textconv / PR bot in scope for now | Accepted |
+| R2-D | Write model | Append as you go, no in-memory buffering of exchanges (memory bound) | Accepted — follow-ups in R3 |
+
+## Cassette format — Round 3 (2026-11-30)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| R3-A | Full vs delta requests | Full request stored on every turn (self-contained lines; size grows ~quadratically with turns) | Accepted — size limits open (R4) |
+| R3-B | Record order | Arrival order accepted; files may differ between identical re-recordings; `retake diff` compares semantically, order-insensitive | Accepted — implies semantic (not byte) reproducibility, confirm in R4 |
+| R3-C | Partial writes | Append to `<name>.take.partial`; rename to `.take` on success; previous good cassette survives a crash | Accepted — failed-test policy and cleanup open (R4) |
+| R3-D | Redaction vs streaming | Sliding window per content block to catch secrets split across stream events | Accepted — window semantics open (R4) |
+| R3-E | `_main.take` subset runs | Replacing is accepted and documented; interactive warning + confirmation at run start; no prompt when headless (no TTY) | Accepted — headless default open (R4) |
+
+## Cassette format — Round 4 (2026-11-30)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| R4-A1/2 | Redaction across stream events | Hold back one event per content block; on a split secret, put the whole placeholder in event N and trim the secret's remainder from N+1. F3 amended: events are verbatim *except* where redaction changed text across event boundaries (split points may then differ from the provider's) | Accepted |
+| R4-A3 | Where the window scans | Both decoded text and raw JSON fragments (e.g. `input_json_delta`). Constraint: placeholders must be JSON-string-safe (no quotes/backslashes) | Accepted |
+| R4-A4 | Window size / unbounded user patterns | Window = longest possible match across active patterns; user regexes without a computable upper bound are rejected at config load unless they declare `max_len` | Accepted (R5-A) |
+| R4-A5 | README promise | "Secrets matching a configured pattern are redacted before any byte is written to disk." | Accepted (R5-A) |
+| R4-B | Cassette size | Compression supported optionally | Accepted — trigger, limits, LFS, dedup open (R5-B) |
+| R4-C | Reproducibility | Semantic, not byte-identical; CI drift detection via `retake check`, not `git diff --exit-code` | Accepted |
+| R4-D | Failed test during recording | Discard the `.partial`; previous cassette (if any) is kept | Accepted — opt-in keep, `_main.take`, cleanup, rename trigger open (R5-C) |
+| R4-E | Headless destructive runs | Refuse in headless mode unless `--yes` / `RETAKE_ASSUME_YES=1` | Accepted |
+
+## Cassette format — Round 5 (2026-11-30)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| R5-B | Compression | Explicit CLI flag `--compress zstd`; detection by magic bytes and extension, magic bytes win; no size cap; Git LFS mentioned in docs only; no content dedup (rely on zstd) | Accepted |
+| R5-C1 | Intentional failure capture | `--keep-failed` writes cassette with `outcome: failed` in header; replay refuses it unless `--allow-failed` | Accepted |
+| R5-C2 | `_main.take` and failing runs | Always kept; wrapped command's exit code recorded in header (`run_exit`); replay warns (not errors) when replaying a cassette from a failed run | Accepted |
+| R5-C3 | Leftover `.partial` files | Kept until `retake clean`; `retake init` adds `*.take.partial` to `.gitignore` | Accepted |
+| R5-C4 | Finalization trigger | HTTP control endpoint on the proxy, called by the plugin (reconsidered after comparing plugin-side rename, JUnit XML, outcome file) | Accepted — protocol details open (R6) |
+
+## Control endpoint — Round 6 (2026-12-01)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| R6-A | Location | Same port as provider traffic, under `/_retake/v1/` (provider routes already live under Retake-owned prefixes, so no collision; version in path enables downgrade) | Accepted |
+| R6-B | Messages | `test/begin` and `test/end` | Accepted — payload open (R7) |
+| R6-C | End-of-test race | On `end`, wait until the test has no requests in flight before renaming, with a timeout. Requests arriving after `end` are rejected with an error | Accepted — timeout value/behaviour open (R7) |
+| R6-D | Sync vs async | Plugin waits for acknowledgement | Accepted — plugin-side timeout open (R7) |
+| R6-E | Version mismatch | `hello` handshake; downgrade on mismatch | Accepted — negotiation rule open (R7) |
+| R6-F | Plugin without Retake | No-op with a warning | Accepted — strict opt-in open (R7) |
+| R6-G | Trust | Per-run token | Accepted — scope and transport open (R7) |
+
+## Control endpoint — Round 7 (2026-12-01)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| R7-A | `begin` payload | `begin {id, cassette_name?, options?}`; per-request test-ID header still required (parallel workers) | Accepted |
+| R7-B | In-flight timeout expiry | Finalize completed exchanges, drop the unfinished one | Accepted |
+| R7-C | Late requests | Rejected in both modes with provider-style non-retryable `400` (`retake_test_finished`); listed in run summary; `--fail-on-late-requests` opt-in | Accepted (recommendation, no objection) |
+| R7-D | Requests with no test ID while plugin active | Go to `_session.take` (revised in R8-C) | Accepted |
+| R7-E | Plugin timeout waiting for `end` ack | Fail the test; plugin timeout must exceed proxy in-flight timeout | Accepted |
+| R7-F | Version negotiation | `hello` exchanges supported ranges; highest common version wins; no overlap = hard failure; proxy supports current + previous protocol version | Accepted |
+| R7-G | Strict mode | `RETAKE_REQUIRED=1` / `retake.toml` turns the no-wrapper warning into a failure | Accepted |
+| R7-H | Token | `RETAKE_TOKEN` env var, `Authorization: Bearer` on `/_retake/*` only; provider routes unauthenticated; token added to redaction list | Accepted |
+
+## Control endpoint — Round 8 (2026-12-01)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| R8-A | Record dropped exchanges in header | No — the drop surfaces on replay as a late request | Accepted |
+| R8-B | In-flight timeout | Default 120 s, configurable globally (not per test) | Accepted |
+| R8-C | Session-scoped calls with plugin | `_session.take`, replaced each recording run, no prompt | Accepted |
+| R8-D | No-wrapper warning frequency | Once per session | Accepted |
+| R8-E | Protocol support window | Current + previous version | Accepted |
+
+All control-protocol decisions captured in ADR 0006.
