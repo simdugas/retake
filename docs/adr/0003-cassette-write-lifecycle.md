@@ -22,18 +22,45 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
    kept.
    - `--keep-failed` keeps them, with `outcome: failed` in the header.
    - Replay refuses a cassette marked `outcome: failed` unless `--allow-failed` is given.
-4. **Leftover `.partial` files are kept** until `retake clean` removes them, for debugging.
+4. **Errors caused by the recording environment are not stored as truth.** Errors are
+   classified by status:
+   - *Account errors* (`401`, `402`, `403`, quota exhausted): the recording is **refused**.
+   - *Transient errors* (`429`, `500`, `529`): if the same request (same path, canonical body)
+     is then retried successfully, the error exchange is **dropped** from the cassette and
+     listed in the recording summary. If it is not retried successfully, the recording is
+     refused.
+   - *Request errors* (any other `4xx`, e.g. `400`): always kept, since a test may cover them.
+
+   A refused recording is treated like a failed test (previous cassette kept, `.partial`
+   discarded). Tests opt out per status with the `expect_errors` option in `begin`
+   (ADR 0006), e.g. `expect_errors: [429]` keeps a real `429` and its retry. In `_main.take`
+   mode, `--allow-errors` does the same for the whole run.
+   Transient-error exchanges are held in memory until their retry resolves; error bodies are
+   small, so memory stays bounded.
+5. **Leftover `.partial` files are kept** until `retake clean` removes them, for debugging.
    `retake init` adds `*.take.partial` to `.gitignore`.
-5. **The plugin tells the proxy when a test ends, and its outcome, through an HTTP control
+6. **The plugin tells the proxy when a test ends, and its outcome, through an HTTP control
    endpoint on the proxy** (ADR 0006). If that signal never arrives (the plugin crashed, the
    runner was killed), the `.partial` stays a `.partial`. If an exchange is still in flight
    when the in-flight timeout expires, completed exchanges are finalized and the unfinished
    one is dropped.
-6. **Records are written in arrival order.** Parallel sub-agents in one test may interleave
+7. **Records are written in arrival order.** Parallel sub-agents in one test may interleave
    differently between runs.
-7. **Reproducibility is semantic, not byte-for-byte.** Re-recording identical behaviour may
+8. **Reproducibility is semantic, not byte-for-byte.** Re-recording identical behaviour may
    produce a file with different bytes. Drift is detected with `retake check`, not
    `git diff --exit-code`.
+9. **Server-side resources created while recording are tracked in the take file.** Provider
+   adapters recognise endpoints that create and delete resources (files, stored responses,
+   sessions, batches, vector stores, containers) and append a `resource` record (ADR 0001).
+   - The run summary lists resources the recording created and did not delete.
+   - **`retake cleanup`** deletes leftover resources, using the user's own credentials,
+     after confirmation (refused in headless mode unless `--yes`, as in ADR 0002). It only
+     deletes IDs found in `resource` records, never anything else in the account.
+   - Recordings are **not** refused for leaving resources behind: tests may create state on
+     purpose and remove it in teardown.
+   - **When a recording is discarded or refused, its `resource` records are first appended
+     to `_resource.take`** (ADR 0002), so `retake cleanup` can still find every resource a
+     run created.
 
 ## Alternatives considered
 
@@ -42,6 +69,21 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
 - **Append directly to `<name>.take`.** A crash replaces a good cassette with half a file.
 - **Keep failing recordings by default.** A misbehaving run would become the truth that
   replay serves.
+- **Refuse any account or transient error.** Strict, but one provider blip during a large
+  re-record job refuses that test's recording.
+- **Keep transient errors with a warning.** Faithful, but on replay the SDK honours the
+  recorded `retry-after` and actually sleeps, so replays become slow and depend on what
+  happened during the recording.
+- **Refuse recordings that leave server-side resources behind** (rig-cassette's approach).
+  Too strict for tests that create state on purpose and clean it up in their own teardown,
+  which runs after Retake decides.
+- **Keep discarded recordings' resources only in the run summary,** or in a sidecar next to
+  each test's take. A summary line is easily missed, and per-test sidecars scatter a
+  cleanup worklist across the tree.
+- **Track resources without a cleanup command.** Leaves users to find and delete leftovers
+  by hand, so in practice nobody does.
+- **No error handling beyond failed tests.** A resilient agent that degrades gracefully on
+  an expired key or exhausted quota passes its test, and the error becomes the recorded truth.
 - **Deterministic ordering (one temp file per conversation, concatenated at the end).**
   Gives stable bytes, but adds files and a finalize step for little gain, since `retake diff`
   ignores order.

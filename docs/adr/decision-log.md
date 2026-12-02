@@ -93,3 +93,14 @@ Tentative answers from design sessions. Promoted to ADRs once settled.
 | R8-E | Protocol support window | Current + previous version | Accepted |
 
 All control-protocol decisions captured in ADR 0006.
+
+## Prior-art follow-ups from rig-cassette check (2026-12-02)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| P1 | Header recording | Allow-list in both directions, curated per provider, extendable in `retake.toml`; body/value redaction unchanged. Which headers count for *matching* deferred to Identity/matching topic | Accepted → ADR 0005, 0001 |
+| P2 | Errors during recording | Account errors refuse the recording; transient errors retried successfully are dropped (listed in summary), otherwise refuse; request errors kept; opt out via `expect_errors` in `begin` / `--allow-errors` for `_main.take` | Accepted → ADR 0003, 0006 |
+| P3 | Server-side resources | `resource` records inside the take file (not a separate file); run summary lists leftovers; `retake cleanup` deletes only recorded IDs with the user's credentials, after confirmation (headless needs `--yes`); recordings not refused for leftovers | Accepted → ADR 0001, 0003 (ID semantics in ADR 0007) |
+| P3b | Resources from discarded recordings | Appended to `_resource.take` (take format, resource records only), accumulates across runs, gitignored, consumed by `retake cleanup` | Accepted → ADR 0002, 0003 (accumulate + gitignore: confirm) |
+| P4 | Time in requests | `recorded_at` in take header; opt-in plugin helper freezes time at it during replay (delivered in `begin` response); matcher ignore rules for the rest (future matching ADR) | Accepted → ADR 0001, 0006 |
+| P5 | Unscannable content | Withheld by default: request parts become content hashes (matching still works), response bodies withheld and replay returns `502 retake_withheld`; `--allow-unscanned <media types>` opt-in, listed in take header; README promise gains a second sentence | Accepted → ADR 0005 (media-type details in binary-content ADR) |
