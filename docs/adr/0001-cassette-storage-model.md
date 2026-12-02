@@ -32,10 +32,15 @@ Several forces pull against each other:
    against earlier turns. A corrupt or edited line affects only its own exchange.
 4. **Serialization is JSONL with fine-grained records**, one record per line, not one line
    per exchange. Record types (the full schema is defined separately):
-   - `header`: format version and cassette metadata (one per file, first line)
-   - `request`: method, path, selected headers, body
-   - `response`: status, selected headers, and body for non-streamed responses
+   - `header`: format version and cassette metadata (one per file, first line), including
+     `recorded_at`, the wall-clock time the recording started (used to freeze time on
+     replay, ADR 0006)
+   - `request`: method, path, allow-listed headers (ADR 0005), body
+   - `response`: status, allow-listed headers (ADR 0005), and body for non-streamed responses
    - `event`: one stream event (see ADR 0004)
+   - `resource`: a server-side resource the recording created (file, stored response,
+     session, batch, ...), with its provider, kind, ID and the exchange that created it,
+     and whether a later exchange in the recording deleted it (see ADR 0003)
 
    Records belonging to the same exchange share an exchange index.
 5. **Human readability is provided by `retake diff`**, which compares cassettes by meaning,

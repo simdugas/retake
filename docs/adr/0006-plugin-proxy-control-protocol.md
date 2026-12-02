@@ -43,23 +43,31 @@ authenticated.
 7. **`POST /_retake/v1/test/begin`** with `{id, cassette_name?, options?}`:
    - `id`: the runner's full test ID
    - `cassette_name`: explicit name override (ADR 0002)
-   - `options`: per-test settings such as `keep_failed`
-8. **`POST /_retake/v1/test/end`** with `{id, outcome}`, where `outcome` is `passed` or
+   - `options`: per-test settings such as `keep_failed` and `expect_errors` (statuses to
+     record as-is instead of refusing or dropping them, ADR 0003)
+   The response to `begin` carries `recorded_at` from the test's take header (in replay
+   mode), so plugins never read take files themselves.
+8. **Time freezing (opt-in).** Each plugin provides a helper that freezes the clock at
+   `recorded_at` during replay, using the language's standard tools (e.g. `time-machine` or
+   `freezegun` in Python, fake timers in Jest/Vitest). In record mode the helper does
+   nothing. Time-dependent content that freezing cannot reach is handled by matcher ignore
+   rules (future matching ADR).
+9. **`POST /_retake/v1/test/end`** with `{id, outcome}`, where `outcome` is `passed` or
    `failed`. The call is **synchronous**: the plugin waits for the acknowledgement.
-9. **Every LLM request still carries the test ID** in a request header (provisional name
+10. **Every LLM request still carries the test ID** in a request header (provisional name
    `X-Retake-Test`). With parallel workers, this is the only way to attribute concurrent
    requests to tests.
 
 ### End-of-test behaviour
 
-10. On `end`, the proxy **waits until the test has no requests in flight**, up to the
+11. On `end`, the proxy **waits until the test has no requests in flight**, up to the
     **in-flight timeout** (default **120 s**, configurable globally, not per test).
-11. **If the timeout expires,** completed exchanges are finalized and the unfinished
+12. **If the timeout expires,** completed exchanges are finalized and the unfinished
     exchange is **dropped**. The cassette does not record the drop. Such an exchange belongs
-    to work that outlived its test, and on replay it shows up as a late request (item 13).
-12. **Plugin-side timeout:** the plugin waits for the acknowledgement of `end` for the
+    to work that outlived its test, and on replay it shows up as a late request (item 14).
+13. **Plugin-side timeout:** the plugin waits for the acknowledgement of `end` for the
     in-flight timeout plus a margin. If it expires, **the test fails**.
-13. **Late requests** (a request for a test that has already ended) are **rejected in both
+14. **Late requests** (a request for a test that has already ended) are **rejected in both
     record and replay mode** with a provider-style `400` error of type
     `retake_test_finished`.
     - `400` is used because SDKs automatically retry `408`, `409`, `429` and `5xx`.
@@ -68,14 +76,14 @@ authenticated.
 
 ### Requests outside tests
 
-14. **Requests without a test ID while a plugin is active** (session-scoped fixtures,
+15. **Requests without a test ID while a plugin is active** (session-scoped fixtures,
     module-level clients) are recorded in **`_session.take`**. It is replaced on every
     recording run, **without** a confirmation prompt, because with a plugin active it only
     holds session-scoped calls (see ADR 0002).
 
 ### Plugin without Retake
 
-15. **The plugin is a no-op when `RETAKE_URL` is absent**, with a warning printed **once
+16. **The plugin is a no-op when `RETAKE_URL` is absent**, with a warning printed **once
     per session**. `RETAKE_REQUIRED=1` (or a `retake.toml` setting) turns this into a hard
     failure, so CI cannot accidentally run live, paid tests.
 
@@ -96,6 +104,11 @@ authenticated.
   differently, so a test could pass in one and fail in the other.
 - **Recording dropped exchanges in the cassette header.** Considered for visibility in
   review, but rejected as redundant: the drop surfaces on replay as a late request.
+- **A recorded sequence of clock readings (rig-cassette's approach).** Precise, but user
+  code must call a Retake clock API, and the order of readings varies with threads and
+  background tasks, which undermines determinism.
+- **Matcher ignore rules only.** No plugin work, but the replayed agent still sees today's
+  date, so its behaviour can differ from the recording.
 - **Per-test in-flight timeout.** More flexible, but adds a setting nobody is likely to tune
   per test.
 - **Authenticating provider routes.** Every SDK would need an extra header, breaking use

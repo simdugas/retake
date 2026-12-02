@@ -49,6 +49,12 @@ which test sent a request.
    recording run, **without** a confirmation prompt or a headless refusal, since it only
    holds session-scoped calls (see ADR 0006).
 
+8. **`_resource.take` collects `resource` records from discarded or refused recordings**
+   (ADR 0003). It is a normal take file containing only a header and `resource` records. It
+   **accumulates across runs** as a cleanup worklist; `retake cleanup` removes entries once
+   their resources are deleted. `retake init` adds it to `.gitignore`, since it describes
+   the recording account's state, not test behaviour.
+
 ## Alternatives considered
 
 - **One file per test function, with a section per case.** Parallel workers would write to
