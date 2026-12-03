@@ -16,7 +16,8 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
 1. **Append as you go.** Each record is written to disk as soon as it is complete (after
    redaction, see ADR 0005). Exchanges are not buffered in memory.
 2. **Write to `<name>.take.partial`.** When a test finishes successfully, the file is renamed
-   to `<name>.take`, replacing the previous cassette. Until then the previous cassette is
+   to `<name>.take`, replacing the previous cassette. (Exception: in runs where
+   `_session.take` has dependents, all renames happen at the end of the run, ADR 0007.) Until then the previous cassette is
    untouched, so a crash keeps the last good version.
 3. **Recordings from failed tests are discarded** by default, and the previous cassette is
    kept.

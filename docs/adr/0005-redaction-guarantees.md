@@ -20,7 +20,7 @@ events, and inside tool-call deltas it appears as fragments of escaped JSON.
    advance are recorded; every other header is dropped. The list is curated per provider
    (e.g. requests: `accept`, `content-type`, `anthropic-version`, `anthropic-beta`;
    responses: `content-type`, `request-id`, `retry-after`, `location`) and can be extended
-   in `retake.toml`. Auth headers and cookies are never on the list.
+   in `retake.toml`; user-added headers declare whether they count for matching (ADR 0007). Auth headers and cookies are never on the list.
 3. **Every record is redacted before it is appended.** Known key formats and user patterns
    are redacted in bodies and in the values of allow-listed headers.
 4. **Split secrets in streams are caught with a sliding window per content block.** Retake
