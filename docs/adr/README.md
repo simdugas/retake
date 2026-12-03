@@ -13,5 +13,6 @@ Status values: Proposed → Accepted → (Superseded by NNNN | Deprecated).
 | [0004](0004-stream-representation.md) | Stream representation | Proposed |
 | [0005](0005-redaction-guarantees.md) | Redaction guarantees | Proposed |
 | [0006](0006-plugin-proxy-control-protocol.md) | Plugin–proxy control protocol | Proposed |
+| [0007](0007-identity-and-replay-matching.md) | Identity and replay matching | Proposed |
 
 Working notes and open questions: [decision-log.md](decision-log.md).

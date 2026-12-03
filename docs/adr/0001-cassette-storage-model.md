@@ -64,6 +64,12 @@ Several forces pull against each other:
 - **Delta-encoded requests.** Smaller files with a single diff per change, but readers must
   rebuild a chain of records, corruption spreads to later turns, and history-rewriting
   features (compaction, context editing) need edit operations, not only appends.
+- **Requests as JSON Patch (RFC 6902) against an earlier request**, falling back to a full
+  request when the patch is not smaller. Reconsidered on 2026-12-03 with size estimates
+  (e.g. a 30-turn coding agent: ~7.6 MB full vs ~0.5 MB patched). It is provider-agnostic,
+  handles history rewrites and would record conversation links as verified facts, but
+  lines would no longer stand alone, readers must rebuild chains, and the writer must keep
+  earlier requests. Full requests were kept.
 - **YAML.** Readable, but the Rust ecosystem's `serde_yaml` is archived and its forks are
   young. Implicit typing surprises people who hand-edit files.
 - **Pretty-printed JSON or one line per exchange.** Either poor diffs (one line per exchange)

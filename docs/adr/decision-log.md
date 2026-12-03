@@ -104,3 +104,26 @@ All control-protocol decisions captured in ADR 0006.
 | P3b | Resources from discarded recordings | Appended to `_resource.take` (take format, resource records only), accumulates across runs, gitignored, consumed by `retake cleanup` | Accepted → ADR 0002, 0003 (accumulate + gitignore: confirm) |
 | P4 | Time in requests | `recorded_at` in take header; opt-in plugin helper freezes time at it during replay (delivered in `begin` response); matcher ignore rules for the rest (future matching ADR) | Accepted → ADR 0001, 0006 |
 | P5 | Unscannable content | Withheld by default: request parts become content hashes (matching still works), response bodies withheld and replay returns `502 retake_withheld`; `--allow-unscanned <media types>` opt-in, listed in take header; README promise gains a second sentence | Accepted → ADR 0005 (media-type details in binary-content ADR) |
+
+## Identity — Round 1 (2026-12-03)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| R3-A (revisited) | Full vs delta requests | Reconsidered with size estimates and a JSON Patch option; full requests kept | Accepted (reconfirmed) → ADR 0001 alternatives updated |
+| I1 | Conversation structure | Derived at replay time (history-prefix check for stateless APIs, ID references for stateful ones); nothing extra stored | Accepted — rewrite case open (I5) |
+| I2 | Replay selection | Content match against all unused exchanges in the take, ignoring order | Accepted — unused/exhausted/diff-target open (I6–I8) |
+| I3 | Identical requests, different responses | Served in recorded order among identical candidates | Accepted |
+| I4 | Provider-issued IDs | Returned verbatim on replay; never used to match across take files | Accepted — cross-take references open (I9) |
+| I5 | Rewritten history (compaction, context editing) | Derivation starts a new conversation; display-only consequence | Accepted |
+| I6 | Unused recorded exchanges at end of replayed test | Test fails | Accepted — shared takes open (I11) |
+| I7 | More calls than recorded | Fail ("exhausted: N recorded") | Accepted |
+| I8 | Diff target for unmatched request | Unused exchange with longest common message prefix; ties → earliest recorded | Accepted |
+| I9 | IDs from `_session.take` referenced by test takes | Treated as a re-record constraint: dependents must be re-recorded together | Accepted — mechanism open (I10) |
+| I10 | Enforcing I9 | When `_session.take` has dependents: finalize all takes at end of run (not per test); if any dependent was not re-recorded, rename nothing, fail and list missing tests; `retake finalize` recovers after a crash. Warn/confirm at start of a recording run (headless needs `--yes`) | Accepted |
+| I11 | Unused exchanges in shared takes (`_main.take`, `_session.take`) | Warning, not failure; `--fail-on-unused-shared` opt-in for full-suite runs | Accepted |
+| H1 | Headers in matching | Transport ignored; API version change = warning + stale; beta flags must match | Accepted |
+| H2 | Beta flag comparison | Unordered sets of trimmed values | Accepted |
+| H3 | User-added headers | Must declare `match = true/false` when added | Accepted |
+| R1 | `resource` records on replay | Informational only; `retake cleanup` ignores replay runs | Accepted |
+
+All Identity decisions captured in ADR 0007.
