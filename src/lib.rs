@@ -4,6 +4,7 @@
 //! Module map:
 //! - [`cli`], [`app`]: the `retake record` / `retake replay` commands.
 //! - [`proxy`], [`headers`], [`child`]: the local proxy and the wrapped command.
+//! - [`sse`] (ADR 0004): parsing and encoding server-sent events.
 //! - [`exchange`]: the data passed between the proxy, the take store and the matcher.
 //! - [`take`] (ADR 0001–0003): take files, JSONL implementation in [`take::jsonl`].
 //! - [`matcher`] (ADR 0007, hooks for 0008): replay matching, in [`matcher::content`].
@@ -16,4 +17,5 @@ pub mod guard;
 pub mod headers;
 pub mod matcher;
 pub mod proxy;
+pub mod sse;
 pub mod take;
