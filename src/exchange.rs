@@ -6,6 +6,7 @@
 //! format's business (ADR 0001), not this module's.
 
 use bytes::Bytes;
+use std::time::Duration;
 
 /// Which provider an exchange was sent to.
 ///
@@ -66,16 +67,83 @@ pub struct Request {
     pub body: Bytes,
 }
 
-/// One non-streamed response as it crossed the wire, minus non-allow-listed headers.
+/// One response as it crossed the wire, minus non-allow-listed headers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Response {
     pub status: u16,
     /// Allow-listed response headers only (ADR 0005 item 2).
     pub headers: Headers,
-    /// The body bytes exactly as received from the provider. The proxy asks for an
-    /// uncompressed body (`accept-encoding: identity`), and does not hand compressed or
-    /// streamed responses to the writer in this slice.
-    pub body: Bytes,
+    pub body: ResponseBody,
+}
+
+/// What followed the response headers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResponseBody {
+    /// A non-streamed body, exactly as received from the provider. The proxy asks for an
+    /// uncompressed body (`accept-encoding: identity`) and does not hand compressed
+    /// bodies to the writer.
+    Full(Bytes),
+    /// A server-sent event stream (ADR 0004).
+    Stream(RecordedStream),
+}
+
+impl ResponseBody {
+    /// The full body, or `None` for a stream.
+    pub fn full(&self) -> Option<&Bytes> {
+        match self {
+            ResponseBody::Full(bytes) => Some(bytes),
+            ResponseBody::Stream(_) => None,
+        }
+    }
+}
+
+/// A finished stream: its events in order and how it ended.
+///
+/// A stream that was still open when the recording ended has no [`StreamEnd`] and never
+/// becomes a `RecordedStream`: the take reader drops it (ADR 0003 item 6, ADR 0006 item
+/// 12).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedStream {
+    pub events: Vec<StreamEvent>,
+    pub end: StreamEnd,
+}
+
+/// One server-sent event (ADR 0004 item 1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamEvent {
+    /// When the event was complete, from the moment the response headers arrived. Stored
+    /// with millisecond precision.
+    pub offset: Duration,
+    /// The `event:` field, if any.
+    pub event: Option<String>,
+    /// The `data:` lines joined with `\n`, exactly as received, if any. Parsing it into
+    /// JSON for storage is the take writer's job, as for bodies.
+    pub data: Option<String>,
+}
+
+/// How and when a stream ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamEnd {
+    /// From the moment the response headers arrived.
+    pub offset: Duration,
+    pub outcome: StreamOutcome,
+}
+
+/// Why a stream ended.
+///
+/// The ADRs leave interrupted streams open (ADR 0004 follow-ups); this is the slice-2
+/// representation, listed as an open question for the owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamOutcome {
+    /// The provider ended the response normally.
+    Complete,
+    /// The connection to the provider failed mid-stream. Replay serves the recorded
+    /// events, then breaks the connection.
+    UpstreamError,
+    /// The client went away before the stream ended. Replay serves the recorded events,
+    /// then breaks the connection. The last events may never have reached the client:
+    /// the proxy only notices the client is gone when it next writes.
+    ClientClosed,
 }
 
 /// A completed request/response pair.
