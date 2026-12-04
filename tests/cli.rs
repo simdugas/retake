@@ -340,3 +340,37 @@ fn sigterm_is_forwarded_to_the_command() {
     assert!(status.success());
     assert_eq!(child.wait().unwrap().code(), Some(42));
 }
+
+#[test]
+fn sigint_is_forwarded_when_not_in_terminal_foreground() {
+    use std::os::unix::process::CommandExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ready = dir.path().join("ready");
+    let script = format!(
+        "trap 'exit 43' INT; touch '{}'; while :; do sleep 0.05; done",
+        ready.display()
+    );
+    // A new process group is never the terminal's foreground group, so this is the
+    // non-interactive case even when the tests themselves run in a terminal.
+    let mut child = retake()
+        .args(["record", "--takes-dir"])
+        .arg(dir.path().join("takes"))
+        .args(["--", "sh", "-c", &script])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !ready.exists() {
+        assert!(Instant::now() < deadline, "command never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Signal retake only (not its process group).
+    let status = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(child.wait().unwrap().code(), Some(43));
+}
