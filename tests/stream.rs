@@ -55,6 +55,11 @@ impl Drop for SseUpstream {
 
 impl SseUpstream {
     async fn start(script: Vec<Step>) -> SseUpstream {
+        SseUpstream::start_many(vec![script]).await
+    }
+
+    /// Connection `n` gets `scripts[n]`; connections after the last script get the last.
+    async fn start_many(scripts: Vec<Vec<Step>>) -> SseUpstream {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let uri = format!("http://{}", listener.local_addr().unwrap());
         let connections = Arc::new(AtomicUsize::new(0));
@@ -64,8 +69,9 @@ impl SseUpstream {
                 let Ok((socket, _)) = listener.accept().await else {
                     return;
                 };
-                counter.fetch_add(1, Ordering::SeqCst);
-                tokio::spawn(serve(socket, script.clone()));
+                let n = counter.fetch_add(1, Ordering::SeqCst);
+                let script = scripts[n.min(scripts.len() - 1)].clone();
+                tokio::spawn(serve(socket, script));
             }
         });
         SseUpstream {
@@ -138,6 +144,7 @@ fn retake() -> Command {
         "RETAKE_TAKES_DIR",
         "RETAKE_RECORD_ANTHROPIC_URL",
         "RETAKE_PACING",
+        "RETAKE_ALLOW_ERRORS",
         "ANTHROPIC_BASE_URL",
     ] {
         cmd.env_remove(var);
@@ -405,20 +412,25 @@ async fn streams_through_unbuffered_and_records_events_with_offsets() {
     );
 }
 
+/// The script of a stream the provider cuts off in the middle of an event.
+fn cut_off() -> Vec<Step> {
+    vec![
+        send(MESSAGE_START),
+        sleep(50),
+        send("event: content_block_start\ndata: {\"type\":"),
+        Step::Abort,
+    ]
+}
+
+/// With `--allow-errors`, a stream the provider cut off is kept and replayed as recorded.
 #[tokio::test(flavor = "multi_thread")]
 async fn upstream_failure_mid_stream_is_recorded_as_interrupted() {
     let dir = tempfile::tempdir().unwrap();
     let takes = dir.path().join("takes");
-    let upstream = SseUpstream::start(vec![
-        send(MESSAGE_START),
-        sleep(50),
-        // The connection drops in the middle of an event.
-        send("event: content_block_start\ndata: {\"type\":"),
-        Step::Abort,
-    ])
-    .await;
+    let upstream = SseUpstream::start(cut_off()).await;
     let rec = dir.path().join("rec.sse");
-    let out = run(&mut record_cmd(&takes, &upstream.uri, &stream_post(&rec)));
+    let out =
+        run(record_cmd(&takes, &upstream.uri, &stream_post(&rec)).env("RETAKE_ALLOW_ERRORS", "1"));
     assert_eq!(upstream.connections(), 1);
     assert_eq!(
         out.status.code(),
@@ -684,4 +696,85 @@ async fn unfinished_streams_are_not_replayed() {
             .unwrap()
             .contains("retake_no_match")
     );
+}
+
+/// A stream the provider cut off is a transient error (ADR 0004 item 6): retried
+/// successfully, it is marked dropped and not replayed.
+#[tokio::test(flavor = "multi_thread")]
+async fn cut_off_stream_retried_successfully_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    let upstream = SseUpstream::start_many(vec![
+        cut_off(),
+        vec![send(MESSAGE_START), send(MESSAGE_STOP)],
+    ])
+    .await;
+    let (first, retry) = (dir.path().join("first.sse"), dir.path().join("retry.sse"));
+    let script = stream_post(&first) + &stream_post(&retry);
+    let out = run(&mut record_cmd(&takes, &upstream.uri, &script));
+    assert_eq!(upstream.connections(), 2);
+    assert_ne!(curl_exit(&first), "0");
+    assert_eq!(curl_exit(&retry), "0");
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(
+        err.contains("dropped 1 exchange(s) that a successful retry superseded"),
+        "{err}"
+    );
+    assert!(
+        err.contains(
+            "#0 POST /v1/messages (stream cut off by the provider) (superseded by retry #1)"
+        ),
+        "{err}"
+    );
+
+    let lines = take_lines(&takes);
+    assert_eq!(
+        records(&lines, "dropped"),
+        [&json!({"type": "dropped", "exchange": 0, "retried_by": 1})]
+    );
+    assert_eq!(
+        records(&lines, "stream_end")[0]["outcome"],
+        "upstream_error"
+    );
+
+    // Replay serves only the successful retry, once.
+    drop(upstream);
+    let (out, rep) = replay_offline(&takes, None, "rep.sse").await;
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stderr(&out).contains("replayed 1 exchange(s)"));
+    assert_eq!(curl_exit(&rep), "0");
+    assert_eq!(
+        client_events(&std::fs::read(&rep).unwrap()),
+        client_events(&std::fs::read(&retry).unwrap())
+    );
+}
+
+/// Without a successful retry, a cut-off stream refuses the recording: the previous take
+/// stays and the new one is discarded.
+#[tokio::test(flavor = "multi_thread")]
+async fn cut_off_stream_without_retry_refuses_the_recording() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    std::fs::create_dir_all(&takes).unwrap();
+    std::fs::write(takes.join("_main.take"), "previous take\n").unwrap();
+    let upstream = SseUpstream::start(cut_off()).await;
+    let rec = dir.path().join("rec.sse");
+    let out = run(&mut record_cmd(&takes, &upstream.uri, &stream_post(&rec)));
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("recording refused"), "{err}");
+    assert!(
+        err.contains(
+            "transient error not retried successfully: #0 POST /v1/messages \
+             (stream cut off by the provider)"
+        ),
+        "{err}"
+    );
+    assert!(err.contains("--allow-errors"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(takes.join("_main.take")).unwrap(),
+        "previous take\n"
+    );
+    assert!(!takes.join("_main.take.partial").exists());
 }

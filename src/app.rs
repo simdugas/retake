@@ -2,6 +2,7 @@
 
 use crate::child;
 use crate::cli::{Cli, Command, CommonArgs, RecordArgs, ReplayArgs};
+use crate::errors::{ErrorTracker, Verdict};
 use crate::exchange::Provider;
 use crate::guard::{self, Decision};
 use crate::matcher::{MatcherCtor, MatcherReport, content::ContentMatcher};
@@ -93,6 +94,8 @@ async fn record(args: RecordArgs, backends: &Backends) -> anyhow::Result<i32> {
     };
     let writer = backends.store.create(&path, &header)?;
     let writer = Arc::new(Mutex::new(Some(writer)));
+    // ADR 0003 item 4, unless --allow-errors keeps everything as recorded.
+    let errors = (!args.allow_errors).then(|| Arc::new(Mutex::new(ErrorTracker::new())));
 
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -104,12 +107,28 @@ async fn record(args: RecordArgs, backends: &Backends) -> anyhow::Result<i32> {
             anthropic: destination.clone(),
         },
         writer: Arc::clone(&writer),
+        errors: errors.clone(),
     }));
 
     eprintln!("retake: Recording Anthropic traffic via {destination}");
     let code = run_command(&state, &args.common.command, &[]).await?;
 
+    let verdict = match &errors {
+        Some(e) => match e.lock() {
+            Ok(tracker) => tracker.verdict(),
+            Err(_) => Verdict {
+                dropped: Vec::new(),
+                refusals: vec!["the error tracker is unusable after an earlier panic".into()],
+            },
+        },
+        None => Verdict::default(),
+    };
+    let refused = !verdict.refusals.is_empty();
     let finished = match writer.lock().ok().and_then(|mut w| w.take()) {
+        Some(w) if refused => tokio::task::spawn_blocking(move || w.discard())
+            .await
+            .map_err(|e| anyhow::anyhow!("take writer panicked: {e}"))
+            .and_then(|r| r),
         Some(w) => tokio::task::spawn_blocking(move || w.finish(code))
             .await
             .map_err(|e| anyhow::anyhow!("take writer panicked: {e}"))
@@ -140,10 +159,31 @@ async fn record(args: RecordArgs, backends: &Backends) -> anyhow::Result<i32> {
         }
     }
     eprintln!("{summary}");
+    if !verdict.dropped.is_empty() {
+        eprintln!(
+            "retake: dropped {} exchange(s) that a successful retry superseded:",
+            verdict.dropped.len()
+        );
+        for line in &verdict.dropped {
+            eprintln!("retake:   {line}");
+        }
+    }
 
-    let mut failed = write_errors > 0;
+    let mut failed = write_errors > 0 || refused;
+    if refused {
+        eprintln!(
+            "retake: recording refused; {} was left unchanged and the new recording \
+             discarded:",
+            path.display()
+        );
+        for reason in &verdict.refusals {
+            eprintln!("retake:   {reason}");
+        }
+        eprintln!("retake: pass --allow-errors to keep error responses as recorded");
+    }
     if let Err(e) = finished {
-        eprintln!("retake: could not finish {}: {e:#}", path.display());
+        let action = if refused { "discard" } else { "finish" };
+        eprintln!("retake: could not {action} {}: {e:#}", path.display());
         failed = true;
     }
     Ok(fail_if(code, failed))

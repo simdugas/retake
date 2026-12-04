@@ -7,6 +7,7 @@
 //! ([`crate::stream`]). In replay mode it goes to the [`Matcher`] and nothing touches the
 //! network.
 
+use crate::errors::{Observed, SharedErrors, classify};
 use crate::exchange::{Exchange, Provider, Request, Response, ResponseBody, StreamOutcome};
 use crate::headers;
 use crate::matcher::{Matched, Matcher, NoMatch, NoMatchKind};
@@ -48,6 +49,8 @@ pub enum Mode {
         client: reqwest::Client,
         upstreams: Upstreams,
         writer: SharedWriter,
+        /// Error tracking (ADR 0003 item 4); `None` with `--allow-errors`.
+        errors: Option<SharedErrors>,
     },
     /// Replay holds no HTTP client at all, so it cannot contact the network.
     Replay {
@@ -205,7 +208,15 @@ async fn handle(
             client,
             upstreams,
             writer,
-        } => record(&state, client, upstreams, writer, &parts, request).await,
+            errors,
+        } => {
+            let ctx = RecordContext {
+                writer: Arc::clone(writer),
+                state: Arc::clone(&state),
+                errors: errors.clone(),
+            };
+            record(ctx, client, upstreams, &parts, request).await
+        }
         Mode::Replay { matcher, pacing } => replay(&state.counters, matcher, *pacing, request),
     }
 }
@@ -219,13 +230,13 @@ fn route(path: &str) -> Option<(Provider, String)> {
 }
 
 async fn record(
-    state: &Arc<ProxyState>,
+    ctx: RecordContext,
     client: &reqwest::Client,
     upstreams: &Upstreams,
-    writer: &SharedWriter,
     parts: &axum::http::request::Parts,
     request: Request,
 ) -> axum::response::Response {
+    let state = Arc::clone(&ctx.state);
     let counters = &state.counters;
     let mut url = format!("{}{}", upstreams.base(request.provider), request.path);
     if let Some(q) = &request.query {
@@ -252,10 +263,6 @@ async fn record(
     let status = upstream_resp.status();
     let resp_headers = upstream_resp.headers().clone();
     if is_event_stream(&resp_headers) {
-        let ctx = RecordContext {
-            writer: Arc::clone(writer),
-            state: Arc::clone(state),
-        };
         return relay_stream(ctx, request, upstream_resp, started).await;
     }
     let resp_body = match upstream_resp.bytes().await {
@@ -280,7 +287,7 @@ async fn record(
                 ),
                 body: ResponseBody::Full(resp_body.clone()),
             };
-            append(counters, writer, Exchange { request, response }).await;
+            append(&ctx, Exchange { request, response }).await;
         }
     }
 
@@ -415,10 +422,26 @@ fn unrecordable_reason(headers: &axum::http::HeaderMap) -> Option<&'static str> 
 
 /// Hands the exchange to the writer before the client gets its response, so every
 /// exchange is on disk by the time the wrapped command can exit.
-async fn append(counters: &Counters, writer: &SharedWriter, exchange: Exchange) {
+///
+/// Then the error tracker learns about it (ADR 0003 item 4).
+async fn append(ctx: &RecordContext, exchange: Exchange) {
+    let counters = &ctx.state.counters;
     let what = format!("{} {}", exchange.request.method, exchange.request.path);
-    match with_writer(writer, move |w| w.append(&exchange)).await {
-        Ok(_) => bump(&counters.recorded),
+    let status = exchange.response.status;
+    let key = ctx.retry_key(&exchange.request);
+    match with_writer(&ctx.writer, move |w| w.append(&exchange)).await {
+        Ok(id) => {
+            bump(&counters.recorded);
+            if let Some(key) = key {
+                ctx.track(Observed {
+                    id,
+                    key,
+                    class: classify(status, None),
+                    what: format!("#{} {what} ({status})", id.0),
+                })
+                .await;
+            }
+        }
         Err(e) => {
             bump(&counters.write_errors);
             eprintln!("retake: failed to record {what}: {e:#}");

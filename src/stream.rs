@@ -17,11 +17,12 @@
 //! time the client has seen an event it is on disk (as for non-streamed exchanges, whose
 //! records are written before the client gets the response).
 
+use crate::errors::{Observed, RetryKey, SharedErrors, classify};
 use crate::exchange::{Headers, RecordedStream, Request, StreamEnd, StreamEvent, StreamOutcome};
 use crate::proxy::{ProxyState, SharedWriter, bump};
 use crate::sse::SseParser;
 use crate::sse::{self, SseEvent};
-use crate::take::{StreamId, TakeWriter};
+use crate::take::{ExchangeId, StreamId, TakeWriter};
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -58,6 +59,68 @@ impl EventStage for PassThrough {
 pub struct RecordContext {
     pub writer: SharedWriter,
     pub state: Arc<ProxyState>,
+    /// `None` with `--allow-errors`: every exchange is kept as recorded.
+    pub errors: Option<SharedErrors>,
+}
+
+impl RecordContext {
+    /// The retry key of `request`, if errors are tracked.
+    pub fn retry_key(&self, request: &Request) -> Option<RetryKey> {
+        self.errors.as_ref().map(|_| RetryKey::of(request))
+    }
+
+    /// Tells the error tracker about a completed exchange and marks the exchanges it
+    /// supersedes as dropped in the take (ADR 0003 item 4).
+    pub async fn track(&self, observed: Observed) {
+        let retry = observed.id;
+        let drops = self.observe(observed);
+        if drops.is_empty() {
+            return;
+        }
+        let result = with_writer(&self.writer, move |w| {
+            drops.iter().try_for_each(|d| w.drop_exchange(*d, retry))
+        })
+        .await;
+        self.report_drop_error(result);
+    }
+
+    /// [`RecordContext::track`] for synchronous callers.
+    fn track_sync(&self, observed: Observed) {
+        let retry = observed.id;
+        let drops = self.observe(observed);
+        if drops.is_empty() {
+            return;
+        }
+        let result = match self.writer.lock() {
+            Ok(mut guard) => match guard.as_mut() {
+                Some(w) => drops.iter().try_for_each(|d| w.drop_exchange(*d, retry)),
+                None => Err(anyhow::anyhow!("take already finished")),
+            },
+            Err(_) => Err(anyhow::anyhow!(
+                "take writer is unusable after an earlier panic"
+            )),
+        };
+        self.report_drop_error(result);
+    }
+
+    fn observe(&self, observed: Observed) -> Vec<ExchangeId> {
+        match self.errors.as_ref().map(|e| e.lock()) {
+            Some(Ok(mut tracker)) => tracker.observe(observed),
+            Some(Err(_)) => {
+                bump(&self.state.counters.write_errors);
+                eprintln!("retake: error tracker is unusable after an earlier panic");
+                Vec::new()
+            }
+            None => Vec::new(),
+        }
+    }
+
+    fn report_drop_error(&self, result: anyhow::Result<()>) {
+        if let Err(e) = result {
+            bump(&self.state.counters.write_errors);
+            eprintln!("retake: failed to mark a retried exchange as dropped: {e:#}");
+        }
+    }
 }
 
 /// Records one stream as it passes through.
@@ -68,6 +131,8 @@ pub struct StreamRecorder {
     ctx: RecordContext,
     id: StreamId,
     what: String,
+    status: u16,
+    retry_key: Option<RetryKey>,
     started: Instant,
     parser: SseParser,
     stage: Box<dyn EventStage>,
@@ -88,6 +153,7 @@ impl StreamRecorder {
         stage: Box<dyn EventStage>,
     ) -> Option<StreamRecorder> {
         let what = format!("{} {}", request.method, request.path);
+        let retry_key = ctx.retry_key(&request);
         let result = with_writer(&ctx.writer, move |w| {
             w.begin_stream(&request, status, &headers)
         })
@@ -97,6 +163,8 @@ impl StreamRecorder {
                 ctx,
                 id,
                 what,
+                status,
+                retry_key,
                 started,
                 parser: SseParser::new(),
                 stage,
@@ -143,7 +211,9 @@ impl StreamRecorder {
     pub async fn end(&mut self, outcome: StreamOutcome) {
         if let Some(write) = self.prepare_end(outcome) {
             let result = with_writer(&self.ctx.writer, write).await;
-            self.finish(result, outcome);
+            if let Some(observed) = self.finish(result, outcome) {
+                self.ctx.track(observed).await;
+            }
         }
     }
 
@@ -176,14 +246,28 @@ impl StreamRecorder {
         })
     }
 
-    fn finish(&mut self, result: anyhow::Result<()>, outcome: StreamOutcome) {
-        if self.check(result) {
-            self.done = true;
-            bump(&self.ctx.state.counters.recorded);
-            if outcome != StreamOutcome::Complete {
-                bump(&self.ctx.state.counters.interrupted_streams);
-            }
+    /// Counts the ended stream; returns what the error tracker must be told, if errors
+    /// are tracked.
+    fn finish(&mut self, result: anyhow::Result<()>, outcome: StreamOutcome) -> Option<Observed> {
+        if !self.check(result) {
+            return None;
         }
+        self.done = true;
+        bump(&self.ctx.state.counters.recorded);
+        if outcome != StreamOutcome::Complete {
+            bump(&self.ctx.state.counters.interrupted_streams);
+        }
+        let detail = match outcome {
+            StreamOutcome::Complete => self.status.to_string(),
+            StreamOutcome::UpstreamError => "stream cut off by the provider".to_owned(),
+            StreamOutcome::ClientClosed => "stream closed by the client".to_owned(),
+        };
+        Some(Observed {
+            id: self.id.exchange(),
+            key: self.retry_key.take()?,
+            class: classify(self.status, Some(outcome)),
+            what: format!("#{} {} ({detail})", self.id.0, self.what),
+        })
     }
 
     /// Reports a write error once and stops recording. Returns whether `result` is `Ok`.
@@ -219,7 +303,9 @@ impl Drop for StreamRecorder {
                     "take writer is unusable after an earlier panic"
                 )),
             };
-            self.finish(result, outcome);
+            if let Some(observed) = self.finish(result, outcome) {
+                self.ctx.track_sync(observed);
+            }
         }
     }
 }

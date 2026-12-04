@@ -49,6 +49,17 @@ pub struct RecordArgs {
                 ANTHROPIC_BASE_URL, else https://api.anthropic.com. Not used by `retake replay`."
     )]
     pub record_anthropic_url: Option<String>,
+
+    /// Keep every error response as recorded. By default account errors (401, 402, 403)
+    /// refuse the recording, and transient errors (429, 500, 529, streams the provider
+    /// cut off) are dropped when retried successfully and otherwise refuse it.
+    #[arg(
+        long,
+        env = "RETAKE_ALLOW_ERRORS",
+        action = clap::ArgAction::SetTrue,
+        value_parser = clap::builder::FalseyValueParser::new()
+    )]
+    pub allow_errors: bool,
 }
 
 #[derive(Debug, Args)]
