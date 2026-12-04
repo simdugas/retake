@@ -28,7 +28,15 @@ pub struct RecordArgs {
     pub common: CommonArgs,
 
     /// Replace an existing `_main.take` without asking (required when not on a TTY).
-    #[arg(long, short = 'y', env = "RETAKE_ASSUME_YES")]
+    /// `RETAKE_ASSUME_YES` accepts `1`/`true`/`yes`/`on`; `0`/`false`/`no`/`off` or empty
+    /// mean no.
+    #[arg(
+        long,
+        short = 'y',
+        env = "RETAKE_ASSUME_YES",
+        action = clap::ArgAction::SetTrue,
+        value_parser = clap::builder::FalseyValueParser::new()
+    )]
     pub yes: bool,
 
     /// Base URL requests under `/anthropic` are forwarded to.
@@ -82,6 +90,18 @@ mod tests {
         };
         assert!(args.yes);
         assert_eq!(args.common.command, ["pytest", "-k", "x"]);
+    }
+
+    #[test]
+    fn assume_yes_env_accepts_one() {
+        // SAFETY: no other test in this binary reads or writes this variable.
+        unsafe { std::env::set_var("RETAKE_ASSUME_YES", "1") };
+        let cli = Cli::try_parse_from(["retake", "record", "--", "true"]).unwrap();
+        unsafe { std::env::remove_var("RETAKE_ASSUME_YES") };
+        let Command::Record(args) = cli.command else {
+            panic!("expected record")
+        };
+        assert!(args.yes);
     }
 
     #[test]

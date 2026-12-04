@@ -1,0 +1,342 @@
+//! End-to-end tests of the real `retake` binary.
+//!
+//! The wrapped command is `sh -c '<script>'` using `curl`, standing in for an SDK: it
+//! reads `ANTHROPIC_BASE_URL` like the Anthropic SDKs do. The upstream is a local
+//! `wiremock` server; nothing here contacts the internet.
+#![cfg(unix)]
+
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+use wiremock::matchers::{header, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const API_KEY: &str = "sk-ant-api03-SECRET-should-never-be-recorded";
+
+fn retake() -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_retake"));
+    for var in [
+        "RETAKE_ASSUME_YES",
+        "RETAKE_TAKES_DIR",
+        "RETAKE_ANTHROPIC_UPSTREAM",
+        "ANTHROPIC_BASE_URL",
+    ] {
+        cmd.env_remove(var);
+    }
+    // No TTY: these are headless runs (ADR 0002 item 6).
+    cmd.stdin(Stdio::null());
+    cmd
+}
+
+fn run(cmd: &mut Command) -> Output {
+    let out = cmd.output().expect("run retake");
+    eprintln!(
+        "--- retake stderr ---\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+fn messages_body(turn: &str) -> String {
+    json!({
+        "model": "claude-test",
+        "max_tokens": 1024,
+        "messages": [{"role": "user", "content": turn}],
+    })
+    .to_string()
+}
+
+/// A shell script that POSTs `body` to `/v1/messages` through the proxy, sending auth
+/// headers and a cookie, and saves the response body to `out` and the status to
+/// `out.status`.
+fn post(body: &str, out: &Path) -> String {
+    format!(
+        "curl -sS --noproxy '*' -o '{out}' -w '%{{http_code}}' -X POST \"$ANTHROPIC_BASE_URL/v1/messages\" \
+         -H 'x-api-key: {API_KEY}' -H 'authorization: Bearer tok-SECRET' -H 'cookie: session=SECRET' \
+         -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' \
+         --data-binary '{body}' > '{out}.status'\n",
+        out = out.display(),
+    )
+}
+
+fn read_json(path: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+fn read_status(path: &Path) -> String {
+    let mut p = path.as_os_str().to_owned();
+    p.push(".status");
+    std::fs::read_to_string(PathBuf::from(p)).unwrap()
+}
+
+fn reply(n: u32) -> Value {
+    json!({
+        "id": format!("msg_{n}"),
+        "type": "message",
+        "role": "assistant",
+        "content": [{"type": "text", "text": format!("answer {n}")}],
+        "usage": {"input_tokens": 12345678901234567890u128, "output_tokens": 1},
+    })
+}
+
+async fn mock_upstream() -> MockServer {
+    let server = MockServer::start().await;
+    for n in [1, 2] {
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .and(header("x-api-key", API_KEY))
+            .and(wiremock::matchers::body_json(
+                serde_json::from_str::<Value>(&messages_body(&format!("turn {n}"))).unwrap(),
+            ))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "application/json")
+                    .insert_header("request-id", format!("req_{n}"))
+                    .insert_header("set-cookie", "upstream=SECRET")
+                    .insert_header("x-internal-trace", "abc")
+                    .set_body_string(reply(n).to_string()),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    server
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn record_then_replay_with_upstream_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    let take = takes.join("_main.take");
+
+    // Record two exchanges against the mock upstream.
+    let upstream = mock_upstream().await;
+    let (r1, r2) = (dir.path().join("rec1.json"), dir.path().join("rec2.json"));
+    let script = post(&messages_body("turn 1"), &r1) + &post(&messages_body("turn 2"), &r2);
+    let out = run(retake().args(["record", "--takes-dir"]).arg(&takes).args([
+        "--anthropic-upstream",
+        &upstream.uri(),
+        "--",
+        "sh",
+        "-c",
+        &script,
+    ]));
+    assert_eq!(out.status.code(), Some(0));
+    assert!(
+        stderr(&out).contains("recorded 2 exchange(s)"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(read_json(&r1), reply(1));
+    assert_eq!(read_json(&r2), reply(2));
+    upstream.verify().await;
+    drop(upstream); // stop it: replay must not need it
+
+    // The take holds allow-listed headers only.
+    let text = std::fs::read_to_string(&take).unwrap();
+    for secret in [
+        "SECRET",
+        "x-api-key",
+        "authorization",
+        "cookie",
+        "x-internal-trace",
+    ] {
+        assert!(
+            !text.contains(secret),
+            "{secret} leaked into the take:\n{text}"
+        );
+    }
+    assert!(text.contains("request-id") && text.contains("anthropic-version"));
+    assert!(
+        text.contains("12345678901234567890"),
+        "number precision kept"
+    );
+    let lines: Vec<Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 5);
+    assert_eq!(lines[0]["type"], "header");
+    assert_eq!(lines[0]["test_id"], "_main");
+    assert_eq!(lines[0]["run_exit"], 0);
+    assert!(!takes.join("_main.take.partial").exists());
+
+    // Replay, in the opposite order, with a live "upstream" that must see no traffic.
+    let tripwire = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&tripwire)
+        .await;
+    let (p1, p2) = (dir.path().join("rep1.json"), dir.path().join("rep2.json"));
+    let script = post(&messages_body("turn 2"), &p2) + &post(&messages_body("turn 1"), &p1);
+    let out = run(retake()
+        .args(["replay", "--takes-dir"])
+        .arg(&takes)
+        .env("RETAKE_ANTHROPIC_UPSTREAM", tripwire.uri())
+        .args(["--", "sh", "-c", &script]));
+    assert_eq!(out.status.code(), Some(0));
+    assert!(
+        stderr(&out).contains("replayed 2 exchange(s)"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(read_json(&p1), reply(1));
+    assert_eq!(read_json(&p2), reply(2));
+    assert!(tripwire.received_requests().await.unwrap().is_empty());
+}
+
+/// Writes a take with one recorded exchange (turn 1) by recording against a mock.
+async fn record_one(takes: &Path, work: &Path) {
+    let upstream = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "application/json")
+                .set_body_string(reply(1).to_string()),
+        )
+        .mount(&upstream)
+        .await;
+    let script = post(&messages_body("turn 1"), &work.join("seed.json"));
+    let out = run(retake()
+        .args(["record", "--yes", "--takes-dir"])
+        .arg(takes)
+        .args([
+            "--anthropic-upstream",
+            &upstream.uri(),
+            "--",
+            "sh",
+            "-c",
+            &script,
+        ]));
+    assert_eq!(out.status.code(), Some(0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_without_match_returns_provider_style_400() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    record_one(&takes, dir.path()).await;
+
+    let out_file = dir.path().join("miss.json");
+    let script = post(&messages_body("turn 1, but different"), &out_file);
+    let out = run(retake()
+        .args(["replay", "--takes-dir"])
+        .arg(&takes)
+        .args(["--", "sh", "-c", &script]));
+    // curl itself succeeded, so the command exits 0; the request got a 400.
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(read_status(&out_file), "400");
+    let body = read_json(&out_file);
+    assert_eq!(body["type"], "error");
+    assert_eq!(body["error"]["type"], "retake_no_match");
+    let err = stderr(&out);
+    assert!(err.contains("retake_no_match"), "{err}");
+    assert!(
+        err.contains(r#"messages[0].content: recorded "turn 1", request "turn 1, but different""#),
+        "{err}"
+    );
+    assert!(err.contains("1 unmatched"), "{err}");
+    assert!(err.contains("never requested: #0"), "unused warning: {err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exit_codes_propagate_and_failed_runs_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+
+    let out = run(retake()
+        .args(["record", "--takes-dir"])
+        .arg(&takes)
+        .args(["--", "sh", "-c", "exit 7"]));
+    assert_eq!(out.status.code(), Some(7));
+    let take = std::fs::read_to_string(takes.join("_main.take")).unwrap();
+    let header: Value = serde_json::from_str(take.lines().next().unwrap()).unwrap();
+    assert_eq!(
+        header["run_exit"], 7,
+        "kept with the exit code (ADR 0002 item 6)"
+    );
+
+    let out = run(retake()
+        .args(["replay", "--takes-dir"])
+        .arg(&takes)
+        .args(["--", "sh", "-c", "exit 5"]));
+    assert_eq!(out.status.code(), Some(5));
+    assert!(
+        stderr(&out).contains("exited with 7"),
+        "warns about failed recording"
+    );
+
+    let out = run(retake()
+        .args(["replay", "--takes-dir"])
+        .arg(&takes)
+        .args(["--", "retake-no-such-command"]));
+    assert_eq!(out.status.code(), Some(127));
+}
+
+#[test]
+fn headless_run_refuses_to_replace_main_take_without_yes() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    std::fs::create_dir_all(&takes).unwrap();
+    let take = takes.join("_main.take");
+    std::fs::write(&take, "old take\n").unwrap();
+    let marker = dir.path().join("ran");
+    let script = format!("touch '{}'", marker.display());
+
+    let out = run(retake()
+        .args(["record", "--takes-dir"])
+        .arg(&takes)
+        .args(["--", "sh", "-c", &script]));
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("--yes"), "{}", stderr(&out));
+    assert_eq!(std::fs::read_to_string(&take).unwrap(), "old take\n");
+    assert!(!marker.exists(), "the command must not run");
+
+    for opt_in in [&["--yes"][..], &[]] {
+        std::fs::write(&take, "old take\n").unwrap();
+        let mut cmd = retake();
+        cmd.args(["record", "--takes-dir"]).arg(&takes).args(opt_in);
+        if opt_in.is_empty() {
+            cmd.env("RETAKE_ASSUME_YES", "1");
+        }
+        let out = run(cmd.args(["--", "sh", "-c", &script]));
+        assert_eq!(out.status.code(), Some(0));
+        assert!(marker.exists());
+        assert_ne!(std::fs::read_to_string(&take).unwrap(), "old take\n");
+        std::fs::remove_file(&marker).unwrap();
+    }
+}
+
+#[test]
+fn sigterm_is_forwarded_to_the_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let ready = dir.path().join("ready");
+    let script = format!(
+        "trap 'exit 42' TERM; touch '{}'; while :; do sleep 0.05; done",
+        ready.display()
+    );
+    let mut child = retake()
+        .args(["record", "--takes-dir"])
+        .arg(dir.path().join("takes"))
+        .args(["--", "sh", "-c", &script])
+        .spawn()
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !ready.exists() {
+        assert!(Instant::now() < deadline, "command never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let status = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(child.wait().unwrap().code(), Some(42));
+}
