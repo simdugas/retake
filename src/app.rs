@@ -172,15 +172,13 @@ async fn replay(args: ReplayArgs, backends: &Backends) -> anyhow::Result<i32> {
     };
 
     let c = &state.counters;
+    let (unmatched, exhausted) = (Counters::get(&c.unmatched), Counters::get(&c.exhausted));
     let mut summary = format!(
         "retake: replayed {} exchange(s) from {}",
         Counters::get(&c.replayed),
         path.display()
     );
-    for (n, what) in [
-        (Counters::get(&c.unmatched), "unmatched"),
-        (Counters::get(&c.exhausted), "exhausted"),
-    ] {
+    for (n, what) in [(unmatched, "unmatched"), (exhausted, "exhausted")] {
         if n > 0 {
             summary.push_str(&format!(", {n} {what}"));
         }
@@ -189,7 +187,15 @@ async fn replay(args: ReplayArgs, backends: &Backends) -> anyhow::Result<i32> {
     for line in &report.lines {
         eprintln!("retake: {line}");
     }
-    Ok(fail_if(code, report.failed))
+    // ADR 0007 items 7-8: a request without a recorded response fails the run.
+    let failed_requests = unmatched + exhausted;
+    if failed_requests > 0 {
+        eprintln!(
+            "retake: replay failed: {failed_requests} request(s) had no recorded response \
+             ({unmatched} unmatched, {exhausted} exhausted)"
+        );
+    }
+    Ok(fail_if(code, report.failed || failed_requests > 0))
 }
 
 /// Starts the proxy, runs the command against it, stops the proxy.

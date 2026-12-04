@@ -230,8 +230,9 @@ async fn replay_without_match_returns_provider_style_400() {
         .args(["replay", "--takes-dir"])
         .arg(&takes)
         .args(["--", "sh", "-c", &script]));
-    // curl itself succeeded, so the command exits 0; the request got a 400.
-    assert_eq!(out.status.code(), Some(0));
+    // curl itself succeeded, so the command exits 0, but an unmatched request fails
+    // the run (ADR 0007 item 8).
+    assert_eq!(out.status.code(), Some(1));
     assert_eq!(read_status(&out_file), "400");
     let body = read_json(&out_file);
     assert_eq!(body["type"], "error");
@@ -244,6 +245,42 @@ async fn replay_without_match_returns_provider_style_400() {
     );
     assert!(err.contains("1 unmatched"), "{err}");
     assert!(err.contains("never requested: #0"), "unused warning: {err}");
+    assert!(
+        err.contains(
+            "replay failed: 1 request(s) had no recorded response (1 unmatched, 0 exhausted)"
+        ),
+        "{err}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_exhausted_fails_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    record_one(&takes, dir.path()).await;
+
+    let (a, b) = (dir.path().join("a.json"), dir.path().join("b.json"));
+    let script = post(&messages_body("turn 1"), &a) + &post(&messages_body("turn 1"), &b);
+    let out = run(retake()
+        .args(["replay", "--takes-dir"])
+        .arg(&takes)
+        .args(["--", "sh", "-c", &script]));
+    assert_eq!(out.status.code(), Some(1), "ADR 0007 item 7");
+    assert_eq!(read_status(&a), "200");
+    assert_eq!(read_status(&b), "400");
+    assert_eq!(read_json(&b)["error"]["type"], "retake_exhausted");
+    let err = stderr(&out);
+    assert!(err.contains("1 exhausted"), "{err}");
+    assert!(err.contains("(0 unmatched, 1 exhausted)"), "{err}");
+
+    // The command's own failure code still wins over retake's 1.
+    let out = run(retake().args(["replay", "--takes-dir"]).arg(&takes).args([
+        "--",
+        "sh",
+        "-c",
+        &(script + "exit 9"),
+    ]));
+    assert_eq!(out.status.code(), Some(9));
 }
 
 #[tokio::test(flavor = "multi_thread")]
