@@ -179,7 +179,7 @@ async fn record(args: RecordArgs, backends: &Backends) -> anyhow::Result<i32> {
         for reason in &verdict.refusals {
             eprintln!("retake:   {reason}");
         }
-        eprintln!("retake: pass --allow-errors to keep error responses as recorded");
+        eprintln!("retake: pass --allow-errors to keep the recording despite these errors");
     }
     if let Err(e) = finished {
         let action = if refused { "discard" } else { "finish" };
