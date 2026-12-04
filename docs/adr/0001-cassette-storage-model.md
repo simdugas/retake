@@ -39,6 +39,9 @@ Several forces pull against each other:
    - `response`: status, allow-listed headers (ADR 0005), and body for non-streamed responses
    - `event`: one stream event (see ADR 0004)
    - `stream_end`: the end of a streamed response and how it ended (see ADR 0004)
+   - `dropped`: marks an earlier exchange as not to be replayed, e.g. a transient error
+     superseded by a successful retry (`{"type":"dropped","exchange":N,"retried_by":M}`,
+     ADR 0003)
    - `footer`: the last line of a finished take, holding facts only known at the end, such
      as `run_exit` (ADR 0002). A take without a footer is incomplete, and replay refuses
      it: since takes are only renamed from `.partial` after the footer is written (ADR
