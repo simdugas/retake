@@ -418,7 +418,7 @@ fn unrecordable_reason(headers: &axum::http::HeaderMap) -> Option<&'static str> 
 async fn append(counters: &Counters, writer: &SharedWriter, exchange: Exchange) {
     let what = format!("{} {}", exchange.request.method, exchange.request.path);
     match with_writer(writer, move |w| w.append(&exchange)).await {
-        Ok(()) => bump(&counters.recorded),
+        Ok(_) => bump(&counters.recorded),
         Err(e) => {
             bump(&counters.write_errors);
             eprintln!("retake: failed to record {what}: {e:#}");

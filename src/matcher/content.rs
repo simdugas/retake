@@ -430,6 +430,7 @@ mod tests {
             },
             footer: Some(crate::take::TakeFooter { run_exit: 0 }),
             unfinished_streams: 0,
+            dropped_exchanges: 0,
             exchanges: exchanges
                 .into_iter()
                 .map(|(request, id)| Exchange {

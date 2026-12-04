@@ -36,13 +36,22 @@
 //! recording stopped; the reader drops that exchange (ADR 0003 item 6, ADR 0006 item 12)
 //! and counts it in [`Take::unfinished_streams`].
 //!
+//! An exchange a later retry superseded (ADR 0003 item 4: a transient error followed by
+//! a successful retry of the same request) is marked by a `dropped` record after its own
+//! records, naming the retry. Its lines stay in the file; the reader leaves it out and
+//! counts it in [`Take::dropped_exchanges`]:
+//!
+//! ```text
+//! {"type":"dropped","exchange":1,"retried_by":2}
+//! ```
+//!
 //! Bodies that parse as JSON are stored as JSON values (`body`), so key order and
 //! whitespace are not preserved but values are, numbers included (serde_json's
 //! `arbitrary_precision` keeps their original text). Other UTF-8 bodies are stored as
 //! `body_text`; an empty body has neither key. Bodies that are not UTF-8 are refused
 //! (ADR 0005 item 9 says unscannable content is withheld; withholding is a later slice).
 
-use super::{StreamId, Take, TakeFooter, TakeHeader, TakeStore, TakeWriter};
+use super::{ExchangeId, StreamId, Take, TakeFooter, TakeHeader, TakeStore, TakeWriter};
 use crate::exchange::{
     Exchange, Headers, Provider, RecordedStream, Request, Response, ResponseBody, StreamEnd,
     StreamEvent, StreamOutcome,
@@ -109,6 +118,10 @@ enum Record {
         exchange: usize,
         offset_ms: u64,
         outcome: Outcome,
+    },
+    Dropped {
+        exchange: usize,
+        retried_by: usize,
     },
     Footer {
         run_exit: i32,
@@ -299,7 +312,7 @@ fn request_record(index: usize, request: &Request) -> anyhow::Result<Record> {
 }
 
 impl TakeWriter for JsonlTakeWriter {
-    fn append(&mut self, exchange: &Exchange) -> anyhow::Result<()> {
+    fn append(&mut self, exchange: &Exchange) -> anyhow::Result<ExchangeId> {
         let index = self.next_exchange;
         let Exchange { request, response } = exchange;
         let Some(body) = response.body.full() else {
@@ -318,7 +331,7 @@ impl TakeWriter for JsonlTakeWriter {
         // Hand the bytes to the OS now: a crash of retake loses nothing appended so far.
         self.out.flush()?;
         self.next_exchange += 1;
-        Ok(())
+        Ok(ExchangeId(index))
     }
 
     fn begin_stream(
@@ -369,6 +382,27 @@ impl TakeWriter for JsonlTakeWriter {
         Ok(())
     }
 
+    fn drop_exchange(&mut self, dropped: ExchangeId, retry: ExchangeId) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            dropped.0 < self.next_exchange && !self.open_streams.contains(&dropped.0),
+            "exchange {} is not a completed exchange",
+            dropped.0
+        );
+        self.write_line(&Record::Dropped {
+            exchange: dropped.0,
+            retried_by: retry.0,
+        })?;
+        self.out.flush()?;
+        Ok(())
+    }
+
+    fn discard(self: Box<Self>) -> anyhow::Result<()> {
+        let JsonlTakeWriter { partial, out, .. } = *self;
+        drop(out);
+        std::fs::remove_file(&partial)
+            .with_context(|| format!("cannot remove {}", partial.display()))
+    }
+
     /// Appends the footer, syncs the `.partial` to disk and renames it over `<path>`
     /// (ADR 0003 item 2).
     fn finish(mut self: Box<Self>, run_exit: i32) -> anyhow::Result<()> {
@@ -416,6 +450,7 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
     let mut header = None;
     let mut requests: BTreeMap<usize, Request> = BTreeMap::new();
     let mut responses: BTreeMap<usize, PendingResponse> = BTreeMap::new();
+    let mut dropped: BTreeMap<usize, usize> = BTreeMap::new();
     let mut footer = None;
 
     let mut line = Vec::new();
@@ -537,6 +572,19 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
                     outcome: outcome.into(),
                 });
             }
+            Record::Dropped {
+                exchange,
+                retried_by,
+            } => {
+                anyhow::ensure!(
+                    responses.contains_key(&exchange),
+                    "line {number}: dropped exchange {exchange} has no response before it"
+                );
+                anyhow::ensure!(
+                    dropped.insert(exchange, retried_by).is_none(),
+                    "line {number}: exchange {exchange} dropped twice"
+                );
+            }
             Record::Footer { run_exit } => footer = Some(TakeFooter { run_exit }),
         }
         if header.is_none() {
@@ -547,8 +595,13 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
     let header = header.context("take is empty (no header record)")?;
     let mut exchanges = Vec::with_capacity(requests.len());
     let mut unfinished_streams = 0;
+    let dropped_exchanges = dropped.len();
     let last = requests.keys().next_back().copied();
     for (index, request) in requests {
+        if dropped.contains_key(&index) {
+            responses.remove(&index);
+            continue;
+        }
         match responses.remove(&index) {
             Some(PendingResponse {
                 status,
@@ -586,6 +639,7 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
         exchanges,
         footer,
         unfinished_streams,
+        dropped_exchanges,
     })
 }
 
@@ -1014,6 +1068,76 @@ mod tests {
             json(&take.exchanges[0].request.body),
             json(&exchange(1).request.body)
         );
+    }
+
+    #[test]
+    fn dropped_exchanges_stay_in_the_file_and_are_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("_main.take");
+        let mut w = JsonlTakeStore
+            .create(&path, &header(SystemTime::now()))
+            .unwrap();
+        let first = w.append(&exchange(0)).unwrap();
+        let stream = w
+            .begin_stream(&exchange(1).request, 200, &sse_headers())
+            .unwrap();
+        assert!(
+            w.drop_exchange(stream.exchange(), first).is_err(),
+            "an open stream cannot be dropped"
+        );
+        w.end_stream(
+            stream,
+            &StreamEnd {
+                offset: Duration::from_millis(3),
+                outcome: StreamOutcome::UpstreamError,
+            },
+        )
+        .unwrap();
+        let retry = w.append(&exchange(1)).unwrap();
+        assert_eq!((first, retry), (ExchangeId(0), ExchangeId(2)));
+        w.drop_exchange(stream.exchange(), retry).unwrap();
+        assert!(w.drop_exchange(ExchangeId(9), retry).is_err());
+        w.finish(0).unwrap();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        let last_but_one: Value = serde_json::from_str(text.lines().rev().nth(1).unwrap()).unwrap();
+        assert_eq!(
+            last_but_one,
+            serde_json::json!({"type": "dropped", "exchange": 1, "retried_by": 2})
+        );
+        let take = JsonlTakeStore.load(&path).unwrap();
+        assert_eq!(take.dropped_exchanges, 1);
+        assert_eq!(take.exchanges.len(), 2);
+        assert!(
+            take.exchanges
+                .iter()
+                .all(|e| e.response.body.full().is_some())
+        );
+
+        // A dropped record must follow its exchange, once.
+        let lines: Vec<&str> = text.lines().collect();
+        let dropped = lines[lines.len() - 2];
+        let mut moved = lines.clone();
+        moved.remove(lines.len() - 2);
+        moved.insert(1, dropped);
+        assert!(parse(moved.join("\n").as_bytes()).is_err());
+        let mut twice = lines.clone();
+        twice.insert(lines.len() - 1, dropped);
+        assert!(parse(twice.join("\n").as_bytes()).is_err());
+    }
+
+    #[test]
+    fn discard_removes_the_partial_and_keeps_the_old_take() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("_main.take");
+        std::fs::write(&path, "old").unwrap();
+        let mut w = JsonlTakeStore
+            .create(&path, &header(SystemTime::now()))
+            .unwrap();
+        w.append(&exchange(0)).unwrap();
+        w.discard().unwrap();
+        assert!(!with_suffix(&path, ".partial").exists());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
     }
 
     #[test]
