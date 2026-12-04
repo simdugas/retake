@@ -39,7 +39,9 @@ Several forces pull against each other:
    - `response`: status, allow-listed headers (ADR 0005), and body for non-streamed responses
    - `event`: one stream event (see ADR 0004)
    - `footer`: the last line of a finished take, holding facts only known at the end, such
-     as `run_exit` (ADR 0002). A take without a footer is incomplete.
+     as `run_exit` (ADR 0002). A take without a footer is incomplete, and replay refuses
+     it: since takes are only renamed from `.partial` after the footer is written (ADR
+     0003), a missing footer means damage, a hand edit, a bad merge or another writer.
    - `resource`: a server-side resource the recording created (file, stored response,
      session, batch, ...), with its provider, kind, ID and the exchange that created it,
      and whether a later exchange in the recording deleted it (see ADR 0003)

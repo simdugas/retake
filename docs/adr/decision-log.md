@@ -166,3 +166,4 @@ All matcher decisions captured in ADR 0008.
 | W5 | Number comparison | Exact number text (`1.0` != `1`) | Accepted |
 | W6 | Record destination | Defaults to the `ANTHROPIC_BASE_URL` retake was started with, else https://api.anthropic.com; override `--record-anthropic-url` / `RETAKE_RECORD_ANTHROPIC_URL`; record summary prints the destination | Accepted |
 | W7 | Other defaults | `--takes-dir tests/takes` (`RETAKE_TAKES_DIR`), 10 s in-flight grace after the command exits, `test_id: "_main"` | Accepted |
+| W8 | Take without a footer | Replay fails with a clear message (re-record or repair), not a warning | Accepted → ADR 0001 |
