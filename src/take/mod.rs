@@ -1,7 +1,7 @@
 //! Take storage interface (ADR 0001, 0002, 0003).
 //!
-//! **Owned by the project owner.** This module only defines the boundary the proxy talks
-//! to. The production implementation lives in [`jsonl`] and is left as `todo!()` stubs.
+//! This module defines the boundary the proxy talks to; the JSONL implementation is in
+//! [`jsonl`].
 //!
 //! The proxy uses it like this:
 //!
