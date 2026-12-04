@@ -1,7 +1,7 @@
 //! Replay matching interface (ADR 0007, 0008).
 //!
-//! **Owned by the project owner.** This module only defines the boundary the proxy talks
-//! to. The production implementation lives in [`content`] and is left as `todo!()` stubs.
+//! This module defines the boundary the proxy talks to; the implementation is
+//! [`content::ContentMatcher`].
 //!
 //! Replay builds one matcher per loaded take with a [`MatcherCtor`], calls
 //! [`Matcher::find`] once per incoming request (serially: the proxy holds a mutex), and
