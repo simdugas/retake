@@ -224,7 +224,7 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 ///
 /// A finished take ends with a footer, and every exchange in it must be complete. A take
 /// without a footer is incomplete (ADR 0001 item 4): it still loads, with
-/// [`Take::footer`] `None`, so replay can warn. In that case a last line without a
+/// [`Take::footer`] `None`, so the caller decides (replay refuses it). In that case a last line without a
 /// trailing newline that does not parse (an interrupted write) is dropped, and so is a
 /// trailing exchange whose response never made it to disk. Any other bad line, or any
 /// record after the footer, is an error.

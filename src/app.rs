@@ -154,19 +154,20 @@ async fn replay(args: ReplayArgs, backends: &Backends) -> anyhow::Result<i32> {
         .store
         .load(&path)
         .map_err(|e| e.context(format!("cannot load {}", path.display())))?;
-    match &take.footer {
-        None => eprintln!(
-            "retake: warning: {} is incomplete (no footer record): its recording did not \
-             finish; replaying the {} complete exchange(s) it holds",
-            path.display(),
-            take.exchanges.len()
-        ),
-        Some(footer) if footer.run_exit != 0 => eprintln!(
+    // ADR 0001 item 4: takes are renamed from `.partial` only after the footer is
+    // written, so a missing footer means damage, a hand edit or another writer.
+    let Some(footer) = &take.footer else {
+        anyhow::bail!(
+            "{} is incomplete (no footer record); re-record it or repair the file",
+            path.display()
+        );
+    };
+    if footer.run_exit != 0 {
+        eprintln!(
             "retake: warning: {} was recorded from a run that exited with {}",
             path.display(),
             footer.run_exit
-        ),
-        Some(_) => {}
+        );
     }
     let matcher = (backends.matcher)(take)?;
     let matcher = Arc::new(Mutex::new(matcher));
