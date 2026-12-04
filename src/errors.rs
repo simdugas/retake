@@ -3,8 +3,8 @@
 //! Every recorded exchange is classified when it completes:
 //!
 //! - *Account errors* (`401`, `402`, `403`) refuse the recording.
-//! - *Transient errors* (`429`, `500`, `529`, and streams the provider cut off,
-//!   `upstream_error`) are dropped from the take when the same request (method, path,
+//! - *Transient errors* (`429`, `500`, `529`, streams the provider cut off,
+//!   `upstream_error`, and requests that failed to reach the provider) are dropped from the take when the same request (method, path,
 //!   query and canonical body) is later retried successfully, and listed in the summary.
 //!   If no successful retry follows, the recording is refused.
 //! - Everything else is kept as recorded: other `4xx` (request errors a test may cover),
@@ -14,6 +14,10 @@
 //! appended as usual, and a `dropped` record is appended once the retry succeeds
 //! ([`crate::take::TakeWriter::drop_exchange`]). Only the retry keys of unresolved
 //! transient errors are kept in memory.
+//!
+//! A request that failed to reach the provider has no response, so nothing is written
+//! for it: it is tracked in memory only ([`ErrorTracker::observe_unreached`]), and a
+//! successful retry lists it in the summary without a `dropped` record.
 //!
 //! `--allow-errors` turns all of this off: the proxy then has no tracker.
 
@@ -86,7 +90,8 @@ pub struct Observed {
 
 #[derive(Debug)]
 struct Pending {
-    id: ExchangeId,
+    /// `None` for a request that never reached the provider and so is not in the take.
+    id: Option<ExchangeId>,
     key: RetryKey,
     what: String,
 }
@@ -126,7 +131,7 @@ impl ErrorTracker {
                 let retry = exchange.id.0;
                 resolved
                     .into_iter()
-                    .map(|p| {
+                    .filter_map(|p| {
                         self.dropped
                             .push(format!("{} (superseded by retry #{retry})", p.what));
                         p.id
@@ -139,7 +144,7 @@ impl ErrorTracker {
             }
             ErrorClass::Transient => {
                 self.pending.push(Pending {
-                    id: exchange.id,
+                    id: Some(exchange.id),
                     key: exchange.key,
                     what: exchange.what,
                 });
@@ -147,6 +152,17 @@ impl ErrorTracker {
             }
             ErrorClass::Kept => Vec::new(),
         }
+    }
+
+    /// Records a request that failed to reach the provider (connection, DNS or TLS
+    /// failure, or the connection dropped before a complete response): a transient error
+    /// with nothing in the take.
+    pub fn observe_unreached(&mut self, key: RetryKey, what: String) {
+        self.pending.push(Pending {
+            id: None,
+            key,
+            what,
+        });
     }
 
     pub fn verdict(&self) -> Verdict {
@@ -271,6 +287,31 @@ mod tests {
                 == 1
         );
         assert!(t.verdict().refusals.is_empty());
+    }
+
+    #[test]
+    fn unreached_requests_are_transient_with_nothing_to_drop() {
+        let mut t = ErrorTracker::new();
+        t.observe_unreached(RetryKey::of(&request(r#"{"a":1}"#)), "POST x".into());
+        t.observe_unreached(RetryKey::of(&request(r#"{"a":2}"#)), "POST y".into());
+        assert_eq!(
+            t.verdict().refusals,
+            [
+                "transient error not retried successfully: POST x",
+                "transient error not retried successfully: POST y"
+            ]
+        );
+        assert!(
+            t.observe(observed(0, r#"{"a":1}"#, ErrorClass::Success))
+                .is_empty(),
+            "nothing in the take to mark dropped"
+        );
+        let v = t.verdict();
+        assert_eq!(v.dropped, ["POST x (superseded by retry #0)"]);
+        assert_eq!(
+            v.refusals,
+            ["transient error not retried successfully: POST y"]
+        );
     }
 
     #[test]

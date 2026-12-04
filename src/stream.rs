@@ -103,6 +103,22 @@ impl RecordContext {
         self.report_drop_error(result);
     }
 
+    /// Tells the error tracker about a request that failed to reach the provider.
+    pub fn track_unreached(&self, request: &Request) {
+        let Some(errors) = &self.errors else { return };
+        let what = format!(
+            "{} {} (could not reach the provider)",
+            request.method, request.path
+        );
+        match errors.lock() {
+            Ok(mut tracker) => tracker.observe_unreached(RetryKey::of(request), what),
+            Err(_) => {
+                bump(&self.state.counters.write_errors);
+                eprintln!("retake: error tracker is unusable after an earlier panic");
+            }
+        }
+    }
+
     fn observe(&self, observed: Observed) -> Vec<ExchangeId> {
         match self.errors.as_ref().map(|e| e.lock()) {
             Some(Ok(mut tracker)) => tracker.observe(observed),

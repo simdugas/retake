@@ -254,3 +254,119 @@ async fn allow_errors_keeps_everything() {
         assert_eq!(statuses, [401, 529, 200]);
     }
 }
+
+/// A port with nothing listening on it: every connection is refused.
+async fn unreachable() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let uri = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    uri
+}
+
+/// An upstream that closes its first connection after reading the request, before
+/// sending any response headers, and answers later ones with `ok()`'s body.
+async fn drops_first_connection() -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let uri = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let mut first = true;
+        while let Ok((mut socket, _)) = listener.accept().await {
+            // Read the head and body of the request.
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let n = socket.read(&mut chunk).await.unwrap_or(0);
+                buf.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&buf).to_lowercase();
+                let done = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                    let length = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .map_or(0, |v| v.trim().parse().unwrap());
+                    body.len() >= length
+                });
+                if n == 0 || done {
+                    break;
+                }
+            }
+            if std::mem::take(&mut first) {
+                continue; // dropping the socket closes the connection
+            }
+            let body = r#"{"id":"msg_ok","content":[]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                 content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+            let _ = socket.shutdown().await;
+        }
+    });
+    (uri, task)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unreachable_provider_refuses_and_keeps_the_previous_take() {
+    let (dir, takes) = setup();
+    let upstream = unreachable().await;
+    let script = post(dir.path(), "a1", "a") + &post(dir.path(), "a2", "a");
+    // `retake` passes `--yes`: the previous take is still kept.
+    let (out, err) = run(&mut retake(&takes, &upstream, &script));
+    assert_eq!(status(dir.path(), "a1"), "502");
+    assert_refused(
+        &takes,
+        &out,
+        &err,
+        "transient error not retried successfully: POST /v1/messages \
+         (could not reach the provider)",
+    );
+    assert!(err.contains("2 upstream error(s)"), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connection_dropped_before_headers_then_retried_successfully() {
+    let (dir, takes) = setup();
+    let (upstream, _server) = drops_first_connection().await;
+    let script = post(dir.path(), "a1", "a") + &post(dir.path(), "a2", "a");
+    let (out, err) = run(&mut retake(&takes, &upstream, &script));
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert_eq!(status(dir.path(), "a1"), "502");
+    assert_eq!(status(dir.path(), "a2"), "200");
+    assert!(
+        err.contains("dropped 1 exchange(s) that a successful retry superseded"),
+        "{err}"
+    );
+    assert!(
+        err.contains("POST /v1/messages (could not reach the provider) (superseded by retry #0)"),
+        "{err}"
+    );
+    let lines = take_lines(&takes);
+    let types: Vec<&str> = lines.iter().map(|l| l["type"].as_str().unwrap()).collect();
+    assert_eq!(
+        types,
+        ["header", "request", "response", "footer"],
+        "only the successful exchange is in the take"
+    );
+    assert_eq!(lines[2]["status"], 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn allow_errors_writes_the_take_when_the_provider_is_unreachable() {
+    let (dir, takes) = setup();
+    let upstream = unreachable().await;
+    let script = post(dir.path(), "a1", "a");
+    let (out, err) = run(retake(&takes, &upstream, &script).env("RETAKE_ALLOW_ERRORS", "1"));
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert_eq!(status(dir.path(), "a1"), "502");
+    assert!(!err.contains("refused"), "{err}");
+    let types: Vec<String> = take_lines(&takes)
+        .iter()
+        .map(|l| l["type"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        types,
+        ["header", "footer"],
+        "nothing recorded for the request"
+    );
+}
