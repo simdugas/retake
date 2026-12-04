@@ -396,7 +396,7 @@ fn excerpt(v: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::exchange::Provider;
+    use crate::exchange::{Provider, ResponseBody};
     use crate::take::TakeHeader;
     use std::time::SystemTime;
 
@@ -418,7 +418,7 @@ mod tests {
         Response {
             status: 200,
             headers: vec![],
-            body: Bytes::from(format!(r#"{{"id":"{id}"}}"#)),
+            body: ResponseBody::Full(Bytes::from(format!(r#"{{"id":"{id}"}}"#))),
         }
     }
 
@@ -429,6 +429,7 @@ mod tests {
                 test_id: test_id.map(str::to_owned),
             },
             footer: Some(crate::take::TakeFooter { run_exit: 0 }),
+            unfinished_streams: 0,
             exchanges: exchanges
                 .into_iter()
                 .map(|(request, id)| Exchange {
@@ -441,7 +442,7 @@ mod tests {
 
     fn served(m: &mut ContentMatcher, req: &Request) -> String {
         let matched = m.find(req).expect("should match");
-        let v: Value = serde_json::from_slice(&matched.response.body).unwrap();
+        let v: Value = serde_json::from_slice(matched.response.body.full().unwrap()).unwrap();
         v["id"].as_str().unwrap().to_owned()
     }
 

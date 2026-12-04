@@ -5,7 +5,7 @@
 //! forwarded upstream and the completed exchange goes to the [`TakeWriter`]. In replay
 //! mode it goes to the [`Matcher`] and nothing touches the network.
 
-use crate::exchange::{Exchange, Provider, Request, Response};
+use crate::exchange::{Exchange, Provider, Request, Response, ResponseBody};
 use crate::headers;
 use crate::matcher::{Matched, Matcher, NoMatch, NoMatchKind};
 use crate::take::TakeWriter;
@@ -244,7 +244,7 @@ async fn record(
                     &resp_headers,
                     headers::response_allow_list(request.provider),
                 ),
-                body: resp_body.clone(),
+                body: ResponseBody::Full(resp_body.clone()),
             };
             append(counters, writer, Exchange { request, response }).await;
         }
@@ -356,8 +356,12 @@ fn recorded_response(response: Response) -> axum::response::Response {
         };
         builder = builder.header(name, value);
     }
+    let body = match response.body {
+        ResponseBody::Full(bytes) => Body::from(bytes),
+        ResponseBody::Stream(_) => return internal_error("streamed replay is not supported yet"),
+    };
     builder
-        .body(Body::from(response.body))
+        .body(body)
         .unwrap_or_else(|e| internal_error(&e.to_string()))
 }
 

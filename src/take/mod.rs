@@ -6,13 +6,17 @@
 //! The proxy uses it like this:
 //!
 //! - record: [`TakeStore::create`] once at run start (after the replace guard, ADR 0002
-//!   item 6), then [`TakeWriter::append`] once per completed exchange, in completion order,
-//!   then [`TakeWriter::finish`] once after the wrapped command has exited.
+//!   item 6), then [`TakeWriter::append`] once per completed non-streamed exchange, in
+//!   completion order, and for each streamed exchange [`TakeWriter::begin_stream`] when the
+//!   response headers arrive, [`TakeWriter::append_event`] per event as it completes and
+//!   [`TakeWriter::end_stream`] when it ends (ADR 0003 item 1, ADR 0004). Streams may
+//!   interleave with each other and with other exchanges. Then [`TakeWriter::finish`] once
+//!   after the wrapped command has exited.
 //! - replay: [`TakeStore::load`] once at run start; the result goes to the matcher.
 
 pub mod jsonl;
 
-use crate::exchange::Exchange;
+use crate::exchange::{Exchange, Headers, Request, StreamEnd, StreamEvent};
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -47,7 +51,15 @@ pub struct Take {
     /// `None` when the take has no footer: it is incomplete (ADR 0001 item 4), e.g. the
     /// recording crashed or the file was cut short.
     pub footer: Option<TakeFooter>,
+    /// Streamed exchanges whose stream never ended (no end record). They are left out of
+    /// [`Take::exchanges`]: an exchange still in flight when the recording ended is
+    /// dropped (ADR 0003 item 6, ADR 0006 item 12).
+    pub unfinished_streams: usize,
 }
+
+/// Identifies an open stream within one [`TakeWriter`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct StreamId(pub usize);
 
 /// Opens takes for writing and reading.
 ///
@@ -100,6 +112,27 @@ pub trait TakeWriter: Send {
     /// Headers are already filtered to the allow-list (ADR 0005 item 2). An error is
     /// reported on stderr and makes the run fail; the client still gets its response.
     fn append(&mut self, exchange: &Exchange) -> anyhow::Result<()>;
+
+    /// Starts a streamed exchange when its response headers arrive: `request` with the
+    /// response `status` and allow-listed `headers` (ADR 0004).
+    ///
+    /// Same rules as [`TakeWriter::append`]; the request and response head are on disk
+    /// before returning. The stream stays open until [`TakeWriter::end_stream`]; a stream
+    /// still open at [`TakeWriter::finish`] is unfinished, and readers drop it.
+    fn begin_stream(
+        &mut self,
+        request: &Request,
+        status: u16,
+        headers: &Headers,
+    ) -> anyhow::Result<StreamId>;
+
+    /// Appends one event of an open stream, on disk before returning (ADR 0003 item 1).
+    /// Events arrive in stream order; they are already through any processing stage
+    /// (e.g. redaction, ADR 0005 item 4), so the writer stores them as given.
+    fn append_event(&mut self, stream: StreamId, event: &StreamEvent) -> anyhow::Result<()>;
+
+    /// Ends an open stream. No events may follow.
+    fn end_stream(&mut self, stream: StreamId, end: &StreamEnd) -> anyhow::Result<()>;
 
     /// Ends the recording after the wrapped command exited with `run_exit`.
     ///

@@ -12,19 +12,45 @@
 //! The footer is written last, when the recording finishes; a take without one is
 //! incomplete (ADR 0001 item 4).
 //!
+//! A streamed exchange (ADR 0004) has a `response` record marked `"stream":true` and no
+//! body, written when the response headers arrive, then one `event` record per server-sent
+//! event as it completes, then a `stream_end` record:
+//!
+//! ```text
+//! {"type":"request","exchange":1,"provider":"anthropic","method":"POST","path":"/v1/messages","headers":[...],"body":{...,"stream":true}}
+//! {"type":"response","exchange":1,"status":200,"headers":[["content-type","text/event-stream"]],"stream":true}
+//! {"type":"event","exchange":1,"offset_ms":0,"event":"message_start","data":{"type":"message_start",...}}
+//! {"type":"event","exchange":1,"offset_ms":412,"data_text":"[DONE]"}
+//! {"type":"stream_end","exchange":1,"offset_ms":415,"outcome":"complete"}
+//! ```
+//!
+//! `offset_ms` counts from the moment the response headers arrived. An event's `data` is
+//! stored like a body: `data` when it parses as JSON, `data_text` otherwise, neither when
+//! the event had no `data:` line; `event` is left out when the event had no name.
+//! Records of concurrent exchanges may interleave (ADR 0003 item 7).
+//!
+//! `stream_end` is Retake's own addition: the ADRs do not say how a reader knows a stream
+//! is complete. Its `outcome` is `complete`, `upstream_error` or `client_closed`
+//! ([`StreamOutcome`]). A stream without a `stream_end` was still in flight when the
+//! recording stopped; the reader drops that exchange (ADR 0003 item 6, ADR 0006 item 12)
+//! and counts it in [`Take::unfinished_streams`].
+//!
 //! Bodies that parse as JSON are stored as JSON values (`body`), so key order and
 //! whitespace are not preserved but values are, numbers included (serde_json's
 //! `arbitrary_precision` keeps their original text). Other UTF-8 bodies are stored as
 //! `body_text`; an empty body has neither key. Bodies that are not UTF-8 are refused
 //! (ADR 0005 item 9 says unscannable content is withheld; withholding is a later slice).
 
-use super::{Take, TakeFooter, TakeHeader, TakeStore, TakeWriter};
-use crate::exchange::{Exchange, Headers, Provider, Request, Response};
+use super::{StreamId, Take, TakeFooter, TakeHeader, TakeStore, TakeWriter};
+use crate::exchange::{
+    Exchange, Headers, Provider, RecordedStream, Request, Response, ResponseBody, StreamEnd,
+    StreamEvent, StreamOutcome,
+};
 use anyhow::{Context, bail};
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
@@ -62,8 +88,24 @@ enum Record {
         exchange: usize,
         status: u16,
         headers: Headers,
+        /// A streamed response: its body is the `event` records that follow.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stream: bool,
         #[serde(flatten)]
         body: StoredBody,
+    },
+    Event {
+        exchange: usize,
+        offset_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        event: Option<String>,
+        #[serde(flatten)]
+        data: StoredData,
+    },
+    StreamEnd {
+        exchange: usize,
+        offset_ms: u64,
+        outcome: Outcome,
     },
     Footer {
         run_exit: i32,
@@ -110,6 +152,76 @@ impl StoredBody {
     }
 }
 
+/// An event's `data` as stored: JSON when it parses as JSON, text otherwise (ADR 0004
+/// item 1). A JSON `null` is stored as the text `null`, which replays identically.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct StoredData {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    data: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    data_text: Option<String>,
+}
+
+impl StoredData {
+    fn encode(data: Option<&str>) -> StoredData {
+        let Some(text) = data else {
+            return StoredData::default();
+        };
+        match serde_json::from_str::<Value>(text) {
+            Ok(value) if !value.is_null() => StoredData {
+                data: Some(value),
+                data_text: None,
+            },
+            _ => StoredData {
+                data: None,
+                data_text: Some(text.to_owned()),
+            },
+        }
+    }
+
+    fn decode(self) -> anyhow::Result<Option<String>> {
+        Ok(match (self.data, self.data_text) {
+            (Some(value), None) => Some(serde_json::to_string(&value)?),
+            (None, Some(text)) => Some(text),
+            (None, None) => None,
+            (Some(_), Some(_)) => bail!("record has both data and data_text"),
+        })
+    }
+}
+
+/// [`StreamOutcome`] as stored.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Outcome {
+    Complete,
+    UpstreamError,
+    ClientClosed,
+}
+
+impl From<StreamOutcome> for Outcome {
+    fn from(o: StreamOutcome) -> Outcome {
+        match o {
+            StreamOutcome::Complete => Outcome::Complete,
+            StreamOutcome::UpstreamError => Outcome::UpstreamError,
+            StreamOutcome::ClientClosed => Outcome::ClientClosed,
+        }
+    }
+}
+
+impl From<Outcome> for StreamOutcome {
+    fn from(o: Outcome) -> StreamOutcome {
+        match o {
+            Outcome::Complete => StreamOutcome::Complete,
+            Outcome::UpstreamError => StreamOutcome::UpstreamError,
+            Outcome::ClientClosed => StreamOutcome::ClientClosed,
+        }
+    }
+}
+
+fn to_millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
 /// The take store the `retake` binary uses.
 #[derive(Debug, Default)]
 pub struct JsonlTakeStore;
@@ -124,6 +236,7 @@ impl TakeStore for JsonlTakeStore {
             partial,
             out: BufWriter::new(file),
             next_exchange: 0,
+            open_streams: BTreeSet::new(),
         };
         writer.write_line(&header_record(header)?)?;
         writer.out.flush()?;
@@ -147,6 +260,8 @@ pub struct JsonlTakeWriter {
     partial: PathBuf,
     out: BufWriter<File>,
     next_exchange: usize,
+    /// Exchange indices of streams begun and not yet ended.
+    open_streams: BTreeSet<usize>,
 }
 
 impl JsonlTakeWriter {
@@ -157,32 +272,96 @@ impl JsonlTakeWriter {
         self.out.write_all(&line)?;
         Ok(())
     }
+
+    fn open_stream(&self, stream: StreamId) -> anyhow::Result<usize> {
+        anyhow::ensure!(
+            self.open_streams.contains(&stream.0),
+            "stream {} is not open",
+            stream.0
+        );
+        Ok(stream.0)
+    }
+}
+
+fn request_record(index: usize, request: &Request) -> anyhow::Result<Record> {
+    Ok(Record::Request {
+        exchange: index,
+        provider: request.provider.prefix().to_owned(),
+        method: request.method.clone(),
+        path: request.path.clone(),
+        query: request.query.clone(),
+        headers: request.headers.clone(),
+        body: StoredBody::encode(&request.body).context("request")?,
+    })
 }
 
 impl TakeWriter for JsonlTakeWriter {
     fn append(&mut self, exchange: &Exchange) -> anyhow::Result<()> {
         let index = self.next_exchange;
         let Exchange { request, response } = exchange;
-        let request_record = Record::Request {
-            exchange: index,
-            provider: request.provider.prefix().to_owned(),
-            method: request.method.clone(),
-            path: request.path.clone(),
-            query: request.query.clone(),
-            headers: request.headers.clone(),
-            body: StoredBody::encode(&request.body).context("request")?,
+        let Some(body) = response.body.full() else {
+            bail!("streamed responses are recorded with begin_stream, not append");
         };
+        let request_record = request_record(index, request)?;
         let response_record = Record::Response {
             exchange: index,
             status: response.status,
             headers: response.headers.clone(),
-            body: StoredBody::encode(&response.body).context("response")?,
+            stream: false,
+            body: StoredBody::encode(body).context("response")?,
         };
         self.write_line(&request_record)?;
         self.write_line(&response_record)?;
         // Hand the bytes to the OS now: a crash of retake loses nothing appended so far.
         self.out.flush()?;
         self.next_exchange += 1;
+        Ok(())
+    }
+
+    fn begin_stream(
+        &mut self,
+        request: &Request,
+        status: u16,
+        headers: &Headers,
+    ) -> anyhow::Result<StreamId> {
+        let index = self.next_exchange;
+        let request_record = request_record(index, request)?;
+        let response_record = Record::Response {
+            exchange: index,
+            status,
+            headers: headers.clone(),
+            stream: true,
+            body: StoredBody::default(),
+        };
+        self.write_line(&request_record)?;
+        self.write_line(&response_record)?;
+        self.out.flush()?;
+        self.next_exchange += 1;
+        self.open_streams.insert(index);
+        Ok(StreamId(index))
+    }
+
+    fn append_event(&mut self, stream: StreamId, event: &StreamEvent) -> anyhow::Result<()> {
+        let exchange = self.open_stream(stream)?;
+        self.write_line(&Record::Event {
+            exchange,
+            offset_ms: to_millis(event.offset),
+            event: event.event.clone(),
+            data: StoredData::encode(event.data.as_deref()),
+        })?;
+        self.out.flush()?;
+        Ok(())
+    }
+
+    fn end_stream(&mut self, stream: StreamId, end: &StreamEnd) -> anyhow::Result<()> {
+        let exchange = self.open_stream(stream)?;
+        self.write_line(&Record::StreamEnd {
+            exchange,
+            offset_ms: to_millis(end.offset),
+            outcome: end.outcome.into(),
+        })?;
+        self.out.flush()?;
+        self.open_streams.remove(&exchange);
         Ok(())
     }
 
@@ -226,12 +405,13 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 /// without a footer is incomplete (ADR 0001 item 4): it still loads, with
 /// [`Take::footer`] `None`, so the caller decides (replay refuses it). In that case a last line without a
 /// trailing newline that does not parse (an interrupted write) is dropped, and so is a
-/// trailing exchange whose response never made it to disk. Any other bad line, or any
-/// record after the footer, is an error.
+/// trailing exchange whose response never made it to disk. Streamed exchanges without a
+/// `stream_end` are dropped and counted, footer or not. Any other bad line, or any record
+/// after the footer, is an error.
 fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
     let mut header = None;
     let mut requests: BTreeMap<usize, Request> = BTreeMap::new();
-    let mut responses: BTreeMap<usize, Response> = BTreeMap::new();
+    let mut responses: BTreeMap<usize, PendingResponse> = BTreeMap::new();
     let mut footer = None;
 
     let mut line = Vec::new();
@@ -300,16 +480,56 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
                 exchange,
                 status,
                 headers,
+                stream,
                 body,
             } => {
-                let response = Response {
+                let body = body.decode().with_context(|| format!("line {number}"))?;
+                let body = if stream {
+                    anyhow::ensure!(
+                        body.is_empty(),
+                        "line {number}: streamed response with a body"
+                    );
+                    PendingBody::Stream {
+                        events: Vec::new(),
+                        end: None,
+                    }
+                } else {
+                    PendingBody::Full(body)
+                };
+                let response = PendingResponse {
                     status,
                     headers,
-                    body: body.decode().with_context(|| format!("line {number}"))?,
+                    body,
                 };
                 if responses.insert(exchange, response).is_some() {
                     bail!("line {number}: duplicate response for exchange {exchange}");
                 }
+            }
+            Record::Event {
+                exchange,
+                offset_ms,
+                event,
+                data,
+            } => {
+                let (events, _) = open_stream(&mut responses, exchange)
+                    .with_context(|| format!("line {number}: event"))?;
+                events.push(StreamEvent {
+                    offset: Duration::from_millis(offset_ms),
+                    event,
+                    data: data.decode().with_context(|| format!("line {number}"))?,
+                });
+            }
+            Record::StreamEnd {
+                exchange,
+                offset_ms,
+                outcome,
+            } => {
+                let (_, end) = open_stream(&mut responses, exchange)
+                    .with_context(|| format!("line {number}: stream_end"))?;
+                *end = Some(StreamEnd {
+                    offset: Duration::from_millis(offset_ms),
+                    outcome: outcome.into(),
+                });
             }
             Record::Footer { run_exit } => footer = Some(TakeFooter { run_exit }),
         }
@@ -320,10 +540,33 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
 
     let header = header.context("take is empty (no header record)")?;
     let mut exchanges = Vec::with_capacity(requests.len());
+    let mut unfinished_streams = 0;
     let last = requests.keys().next_back().copied();
     for (index, request) in requests {
         match responses.remove(&index) {
-            Some(response) => exchanges.push(Exchange { request, response }),
+            Some(PendingResponse {
+                status,
+                headers,
+                body,
+            }) => {
+                let body = match body {
+                    PendingBody::Full(bytes) => ResponseBody::Full(bytes),
+                    PendingBody::Stream {
+                        events,
+                        end: Some(end),
+                    } => ResponseBody::Stream(RecordedStream { events, end }),
+                    PendingBody::Stream { end: None, .. } => {
+                        unfinished_streams += 1;
+                        continue;
+                    }
+                };
+                let response = Response {
+                    status,
+                    headers,
+                    body,
+                };
+                exchanges.push(Exchange { request, response });
+            }
             // An interrupted recording can stop between request and response.
             None if footer.is_none() && Some(index) == last => {}
             None => bail!("exchange {index} has a request but no response"),
@@ -336,7 +579,36 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
         header,
         exchanges,
         footer,
+        unfinished_streams,
     })
+}
+
+/// A response being rebuilt from its records.
+struct PendingResponse {
+    status: u16,
+    headers: Headers,
+    body: PendingBody,
+}
+
+enum PendingBody {
+    Full(Bytes),
+    Stream {
+        events: Vec<StreamEvent>,
+        end: Option<StreamEnd>,
+    },
+}
+
+/// The events and end slot of `exchange`'s stream, if it is streamed and not yet ended.
+fn open_stream(
+    responses: &mut BTreeMap<usize, PendingResponse>,
+    exchange: usize,
+) -> anyhow::Result<(&mut Vec<StreamEvent>, &mut Option<StreamEnd>)> {
+    match responses.get_mut(&exchange).map(|r| &mut r.body) {
+        Some(PendingBody::Stream { events, end }) if end.is_none() => Ok((events, end)),
+        Some(PendingBody::Stream { .. }) => bail!("exchange {exchange}'s stream already ended"),
+        Some(PendingBody::Full(_)) => bail!("exchange {exchange} is not streamed"),
+        None => bail!("exchange {exchange} has no response record before it"),
+    }
 }
 
 /// `2026-12-04T10:00:00.123Z` (UTC, millisecond precision).
@@ -422,7 +694,9 @@ mod tests {
             response: Response {
                 status: 200,
                 headers: vec![("request-id".into(), format!("req_{n}"))],
-                body: Bytes::from(format!(r#"{{"id":"msg_{n}","content":[]}}"#)),
+                body: ResponseBody::Full(Bytes::from(format!(
+                    r#"{{"id":"msg_{n}","content":[]}}"#
+                ))),
             },
         }
     }
@@ -461,7 +735,10 @@ mod tests {
             assert_eq!(got.request.headers, want.request.headers);
             assert_eq!(got.response.headers, want.response.headers);
             assert_eq!(json(&got.request.body), json(&want.request.body));
-            assert_eq!(json(&got.response.body), json(&want.response.body));
+            assert_eq!(
+                json(got.response.body.full().unwrap()),
+                json(want.response.body.full().unwrap())
+            );
         }
     }
 
@@ -569,6 +846,200 @@ mod tests {
         std::fs::write(&path, [0x28, 0xB5, 0x2F, 0xFD, 0]).unwrap();
         let err = JsonlTakeStore.load(&path).unwrap_err();
         assert!(err.to_string().contains("compressed"));
+    }
+
+    fn stream_event(ms: u64, event: Option<&str>, data: Option<&str>) -> StreamEvent {
+        StreamEvent {
+            offset: Duration::from_millis(ms),
+            event: event.map(str::to_owned),
+            data: data.map(str::to_owned),
+        }
+    }
+
+    fn sse_headers() -> Headers {
+        vec![("content-type".into(), "text/event-stream".into())]
+    }
+
+    #[test]
+    fn streamed_exchange_round_trips_and_interleaves() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("_main.take");
+        let events = vec![
+            stream_event(
+                0,
+                Some("message_start"),
+                Some(r#"{"type":"message_start","n":12345678901234567890123}"#),
+            ),
+            stream_event(250, Some("ping"), None),
+            stream_event(251, None, Some("[DONE]")),
+            stream_event(252, None, Some(r#""a JSON string""#)),
+            stream_event(253, None, Some("null")),
+            stream_event(254, None, Some("two\nlines")),
+            stream_event(255, None, Some("")),
+        ];
+        let end = StreamEnd {
+            offset: Duration::from_millis(300),
+            outcome: StreamOutcome::Complete,
+        };
+
+        let mut w = JsonlTakeStore
+            .create(&path, &header(SystemTime::now()))
+            .unwrap();
+        let streamed = exchange(0).request;
+        let id = w.begin_stream(&streamed, 200, &sse_headers()).unwrap();
+        w.append_event(id, &events[0]).unwrap();
+        // A non-streamed exchange completes while the stream is open.
+        w.append(&exchange(1)).unwrap();
+        for e in &events[1..] {
+            w.append_event(id, e).unwrap();
+        }
+        w.end_stream(id, &end).unwrap();
+        assert!(w.append_event(id, &events[0]).is_err(), "stream is closed");
+        w.finish(0).unwrap();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(
+            lines[2],
+            serde_json::json!({"type": "response", "exchange": 0, "status": 200,
+                "headers": [["content-type", "text/event-stream"]], "stream": true})
+        );
+        assert_eq!(lines[3]["type"], "event");
+        assert_eq!(lines[3]["event"], "message_start");
+        assert_eq!(
+            lines[3]["data"]["type"], "message_start",
+            "JSON stored as JSON"
+        );
+        assert!(text.contains("12345678901234567890123"), "number precision");
+        assert_eq!(lines[4]["type"], "request", "exchange 1 interleaves");
+        assert_eq!(
+            lines[6],
+            serde_json::json!({"type": "event", "exchange": 0, "offset_ms": 250, "event": "ping"})
+        );
+        assert_eq!(lines[7]["data_text"], "[DONE]");
+        assert_eq!(lines[8]["data"], "a JSON string");
+        assert_eq!(lines[9]["data_text"], "null");
+        assert_eq!(
+            lines[12],
+            serde_json::json!({"type": "stream_end", "exchange": 0, "offset_ms": 300,
+                "outcome": "complete"})
+        );
+
+        let take = JsonlTakeStore.load(&path).unwrap();
+        assert_eq!(take.unfinished_streams, 0);
+        assert_eq!(take.exchanges.len(), 2);
+        let ResponseBody::Stream(got) = &take.exchanges[0].response.body else {
+            panic!("exchange 0 is streamed");
+        };
+        assert_eq!(got.end, end);
+        assert_eq!(got.events.len(), events.len());
+        for (got, want) in got.events.iter().zip(&events) {
+            assert_eq!(got.offset, want.offset);
+            assert_eq!(got.event, want.event);
+            match want.data.as_deref() {
+                Some(d) if d.starts_with('{') => {
+                    assert_eq!(
+                        json(got.data.as_ref().unwrap().as_bytes()),
+                        json(d.as_bytes())
+                    )
+                }
+                _ => assert_eq!(got.data, want.data),
+            }
+        }
+        assert_eq!(take.exchanges[0].response.headers, sse_headers());
+        assert!(take.exchanges[1].response.body.full().is_some());
+    }
+
+    #[test]
+    fn interrupted_streams_keep_their_outcome() {
+        for outcome in [StreamOutcome::UpstreamError, StreamOutcome::ClientClosed] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("_main.take");
+            let mut w = JsonlTakeStore
+                .create(&path, &header(SystemTime::now()))
+                .unwrap();
+            let id = w
+                .begin_stream(&exchange(0).request, 200, &sse_headers())
+                .unwrap();
+            w.append_event(id, &stream_event(5, Some("a"), Some("{}")))
+                .unwrap();
+            let end = StreamEnd {
+                offset: Duration::from_millis(9),
+                outcome,
+            };
+            w.end_stream(id, &end).unwrap();
+            w.finish(0).unwrap();
+            let take = JsonlTakeStore.load(&path).unwrap();
+            let ResponseBody::Stream(got) = &take.exchanges[0].response.body else {
+                panic!("streamed");
+            };
+            assert_eq!(got.end, end);
+            assert_eq!(got.events.len(), 1);
+        }
+    }
+
+    #[test]
+    fn unfinished_streams_are_dropped_and_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("_main.take");
+        let mut w = JsonlTakeStore
+            .create(&path, &header(SystemTime::now()))
+            .unwrap();
+        let id = w
+            .begin_stream(&exchange(0).request, 200, &sse_headers())
+            .unwrap();
+        w.append_event(id, &stream_event(1, None, Some("x")))
+            .unwrap();
+        w.append(&exchange(1)).unwrap();
+        // The recording ends with the stream still open.
+        w.finish(0).unwrap();
+        let take = JsonlTakeStore.load(&path).unwrap();
+        assert_eq!(take.footer, Some(TakeFooter { run_exit: 0 }));
+        assert_eq!(take.unfinished_streams, 1);
+        assert_eq!(take.exchanges.len(), 1);
+        assert_eq!(
+            json(&take.exchanges[0].request.body),
+            json(&exchange(1).request.body)
+        );
+    }
+
+    #[test]
+    fn misplaced_stream_records_are_errors() {
+        let head = r#"{"type":"header","format":1,"test_id":"_main","recorded_at":"2026-12-04T10:00:00.000Z"}"#;
+        let req = r#"{"type":"request","exchange":0,"provider":"anthropic","method":"POST","path":"/v1/messages","headers":[]}"#;
+        let streamed =
+            r#"{"type":"response","exchange":0,"status":200,"headers":[],"stream":true}"#;
+        let full = r#"{"type":"response","exchange":0,"status":200,"headers":[],"body":{}}"#;
+        let event = r#"{"type":"event","exchange":0,"offset_ms":1,"data_text":"x"}"#;
+        let end = r#"{"type":"stream_end","exchange":0,"offset_ms":2,"outcome":"complete"}"#;
+        let footer = r#"{"type":"footer","run_exit":0}"#;
+        let take = |lines: &[&str]| parse(format!("{}\n", lines.join("\n")).as_bytes());
+
+        assert!(take(&[head, req, streamed, event, end, footer]).is_ok());
+        assert!(
+            take(&[head, req, event, streamed, end, footer]).is_err(),
+            "event first"
+        );
+        assert!(
+            take(&[head, req, full, event, footer]).is_err(),
+            "not streamed"
+        );
+        assert!(
+            take(&[head, req, streamed, end, event, footer]).is_err(),
+            "after end"
+        );
+        assert!(
+            take(&[head, req, streamed, end, end, footer]).is_err(),
+            "two ends"
+        );
+        let with_body =
+            r#"{"type":"response","exchange":0,"status":200,"headers":[],"stream":true,"body":{}}"#;
+        assert!(take(&[head, req, with_body, end, footer]).is_err());
+        let bad = r#"{"type":"stream_end","exchange":0,"offset_ms":2,"outcome":"meh"}"#;
+        assert!(take(&[head, req, streamed, bad, footer]).is_err());
     }
 
     #[test]
