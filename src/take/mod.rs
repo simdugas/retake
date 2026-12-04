@@ -75,7 +75,7 @@ pub trait TakeStore: Send + Sync {
     ///   bytes (key order and whitespace may differ, number precision may not).
     /// - ADR 0001 item 6: detect zstd by magic bytes first, extension second.
     /// - ADR 0001 item 4: a take without a footer is incomplete ([`Take::footer`] is
-    ///   `None`); loading still succeeds so replay can warn. A truncated last line is
+    ///   `None`); loading still succeeds (replay refuses it; other tooling may inspect it). A truncated last line is
     ///   dropped rather than failing the load.
     ///
     /// Returns an error (not a panic) when the take does not exist or cannot be parsed;

@@ -323,7 +323,7 @@ async fn inherited_anthropic_base_url_is_the_record_destination() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn replay_warns_about_take_without_footer() {
+async fn replay_refuses_take_without_footer() {
     let dir = tempfile::tempdir().unwrap();
     let takes = dir.path().join("takes");
     record_one(&takes, dir.path()).await;
@@ -332,18 +332,22 @@ async fn replay_warns_about_take_without_footer() {
     let without_footer: Vec<&str> = text.lines().take(text.lines().count() - 1).collect();
     std::fs::write(&take, without_footer.join("\n") + "\n").unwrap();
 
-    let out_file = dir.path().join("out.json");
-    let script = post(&messages_body("turn 1"), &out_file);
+    let marker = dir.path().join("ran");
+    let script = format!("touch '{}'", marker.display());
     let out = run(retake()
         .args(["replay", "--takes-dir"])
         .arg(&takes)
         .args(["--", "sh", "-c", &script]));
-    assert_eq!(out.status.code(), Some(0));
-    assert_eq!(read_json(&out_file), reply(1));
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "setup failure (ADR 0001 item 4)"
+    );
+    assert!(!marker.exists(), "the command must not run");
     let err = stderr(&out);
     assert!(
         err.contains(&format!(
-            "warning: {} is incomplete (no footer record)",
+            "retake: {} is incomplete (no footer record); re-record it or repair the file",
             take.display()
         )),
         "{err}"
