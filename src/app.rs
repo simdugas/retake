@@ -170,11 +170,20 @@ async fn replay(args: ReplayArgs, backends: &Backends) -> anyhow::Result<i32> {
             footer.run_exit
         );
     }
+    if take.unfinished_streams > 0 {
+        eprintln!(
+            "retake: warning: {} holds {} streamed exchange(s) that never finished; \
+             they are not replayed",
+            path.display(),
+            take.unfinished_streams
+        );
+    }
     let matcher = (backends.matcher)(take)?;
     let matcher = Arc::new(Mutex::new(matcher));
 
     let state = Arc::new(ProxyState::new(Mode::Replay {
         matcher: Arc::clone(&matcher),
+        pacing: args.pacing,
     }));
 
     let mut env = Vec::new();

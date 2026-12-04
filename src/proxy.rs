@@ -10,7 +10,7 @@
 use crate::exchange::{Exchange, Provider, Request, Response, ResponseBody, StreamOutcome};
 use crate::headers;
 use crate::matcher::{Matched, Matcher, NoMatch, NoMatchKind};
-use crate::stream::{PassThrough, RecordContext, StreamRecorder, with_writer};
+use crate::stream::{Pacing, PassThrough, RecordContext, StreamRecorder, replay_body, with_writer};
 use crate::take::TakeWriter;
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -50,7 +50,11 @@ pub enum Mode {
         writer: SharedWriter,
     },
     /// Replay holds no HTTP client at all, so it cannot contact the network.
-    Replay { matcher: SharedMatcher },
+    Replay {
+        matcher: SharedMatcher,
+        /// How recorded streams are paced (ADR 0004 item 4).
+        pacing: Pacing,
+    },
 }
 
 /// Run counters for the summary.
@@ -202,7 +206,7 @@ async fn handle(
             upstreams,
             writer,
         } => record(&state, client, upstreams, writer, &parts, request).await,
-        Mode::Replay { matcher } => replay(&state.counters, matcher, request),
+        Mode::Replay { matcher, pacing } => replay(&state.counters, matcher, *pacing, request),
     }
 }
 
@@ -425,6 +429,7 @@ async fn append(counters: &Counters, writer: &SharedWriter, exchange: Exchange) 
 fn replay(
     counters: &Counters,
     matcher: &SharedMatcher,
+    pacing: Pacing,
     request: Request,
 ) -> axum::response::Response {
     let result = match matcher.lock() {
@@ -437,7 +442,7 @@ fn replay(
             for w in warnings {
                 eprintln!("retake: warning: {w}");
             }
-            recorded_response(response)
+            recorded_response(response, pacing)
         }
         Err(NoMatch { kind, message }) => {
             let error_type = match kind {
@@ -459,7 +464,7 @@ fn replay(
     }
 }
 
-fn recorded_response(response: Response) -> axum::response::Response {
+fn recorded_response(response: Response, pacing: Pacing) -> axum::response::Response {
     let mut builder = axum::http::Response::builder().status(response.status);
     for (name, value) in &response.headers {
         let (Ok(name), Ok(value)) = (
@@ -472,7 +477,7 @@ fn recorded_response(response: Response) -> axum::response::Response {
     }
     let body = match response.body {
         ResponseBody::Full(bytes) => Body::from(bytes),
-        ResponseBody::Stream(_) => return internal_error("streamed replay is not supported yet"),
+        ResponseBody::Stream(stream) => replay_body(stream, pacing),
     };
     builder
         .body(body)
