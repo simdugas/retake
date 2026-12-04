@@ -98,16 +98,13 @@ async fn record(args: RecordArgs, backends: &Backends) -> anyhow::Result<i32> {
         .no_proxy()
         .build()
         .map_err(|e| anyhow::anyhow!("cannot build HTTP client: {e}"))?;
-    let state = Arc::new(ProxyState {
-        mode: Mode::Record {
-            client,
-            upstreams: Upstreams {
-                anthropic: destination.clone(),
-            },
-            writer: Arc::clone(&writer),
+    let state = Arc::new(ProxyState::new(Mode::Record {
+        client,
+        upstreams: Upstreams {
+            anthropic: destination.clone(),
         },
-        counters: Counters::default(),
-    });
+        writer: Arc::clone(&writer),
+    }));
 
     eprintln!("retake: Recording Anthropic traffic via {destination}");
     let code = run_command(&state, &args.common.command, &[]).await?;
@@ -130,6 +127,10 @@ async fn record(args: RecordArgs, backends: &Backends) -> anyhow::Result<i32> {
         path.display()
     );
     for (n, what) in [
+        (
+            Counters::get(&c.interrupted_streams),
+            "stream(s) recorded as interrupted",
+        ),
         (Counters::get(&c.not_recorded), "not recorded (unsupported)"),
         (Counters::get(&c.upstream_errors), "upstream error(s)"),
         (write_errors, "write error(s)"),
@@ -172,12 +173,9 @@ async fn replay(args: ReplayArgs, backends: &Backends) -> anyhow::Result<i32> {
     let matcher = (backends.matcher)(take)?;
     let matcher = Arc::new(Mutex::new(matcher));
 
-    let state = Arc::new(ProxyState {
-        mode: Mode::Replay {
-            matcher: Arc::clone(&matcher),
-        },
-        counters: Counters::default(),
-    });
+    let state = Arc::new(ProxyState::new(Mode::Replay {
+        matcher: Arc::clone(&matcher),
+    }));
 
     let mut env = Vec::new();
     if std::env::var_os("ANTHROPIC_API_KEY").is_none() {

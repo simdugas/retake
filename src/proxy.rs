@@ -2,21 +2,24 @@
 //!
 //! Provider traffic lives under Retake-owned prefixes (ADR 0006 item 1): a request to
 //! `/anthropic/v1/messages` is the provider request `/v1/messages`. In record mode it is
-//! forwarded upstream and the completed exchange goes to the [`TakeWriter`]. In replay
-//! mode it goes to the [`Matcher`] and nothing touches the network.
+//! forwarded upstream and the completed exchange goes to the [`TakeWriter`]; a streamed
+//! response is passed to the client as it arrives and recorded event by event
+//! ([`crate::stream`]). In replay mode it goes to the [`Matcher`] and nothing touches the
+//! network.
 
-use crate::exchange::{Exchange, Provider, Request, Response, ResponseBody};
+use crate::exchange::{Exchange, Provider, Request, Response, ResponseBody, StreamOutcome};
 use crate::headers;
 use crate::matcher::{Matched, Matcher, NoMatch, NoMatchKind};
+use crate::stream::{PassThrough, RecordContext, StreamRecorder, with_writer};
 use crate::take::TakeWriter;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderName, HeaderValue, StatusCode, header::CONTENT_TYPE};
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
@@ -54,7 +57,9 @@ pub enum Mode {
 #[derive(Debug, Default)]
 pub struct Counters {
     pub recorded: AtomicUsize,
-    /// Forwarded but not handed to the writer (streaming or compressed responses).
+    /// Recorded streams that did not end normally (also counted in `recorded`).
+    pub interrupted_streams: AtomicUsize,
+    /// Forwarded but not handed to the writer (compressed responses).
     pub not_recorded: AtomicUsize,
     pub write_errors: AtomicUsize,
     pub upstream_errors: AtomicUsize,
@@ -69,17 +74,31 @@ impl Counters {
     }
 }
 
-fn bump(counter: &AtomicUsize) {
+pub(crate) fn bump(counter: &AtomicUsize) {
     counter.fetch_add(1, Ordering::SeqCst);
 }
 
 pub struct ProxyState {
     pub mode: Mode,
     pub counters: Counters,
+    /// Set when [`Proxy::stop`] gives up on in-flight requests. Streams cut off by that
+    /// are left unfinished in the take, so readers drop them (ADR 0003 item 6).
+    pub abandoned: AtomicBool,
+}
+
+impl ProxyState {
+    pub fn new(mode: Mode) -> ProxyState {
+        ProxyState {
+            mode,
+            counters: Counters::default(),
+            abandoned: AtomicBool::new(false),
+        }
+    }
 }
 
 /// A running proxy.
 pub struct Proxy {
+    state: Arc<ProxyState>,
     addr: SocketAddr,
     shutdown: oneshot::Sender<()>,
     task: JoinHandle<std::io::Result<()>>,
@@ -93,7 +112,7 @@ impl Proxy {
         let app = Router::new()
             .fallback(handle)
             .layer(DefaultBodyLimit::disable())
-            .with_state(state);
+            .with_state(Arc::clone(&state));
         let (shutdown, rx) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
             axum::serve(listener, app)
@@ -103,6 +122,7 @@ impl Proxy {
                 .await
         });
         Ok(Proxy {
+            state,
             addr,
             shutdown,
             task,
@@ -131,6 +151,7 @@ impl Proxy {
                     "retake: requests still in flight {}s after the command exited; dropping them",
                     SHUTDOWN_GRACE.as_secs()
                 );
+                self.state.abandoned.store(true, Ordering::SeqCst);
                 task.abort();
             }
         }
@@ -180,7 +201,7 @@ async fn handle(
             client,
             upstreams,
             writer,
-        } => record(&state.counters, client, upstreams, writer, &parts, request).await,
+        } => record(&state, client, upstreams, writer, &parts, request).await,
         Mode::Replay { matcher } => replay(&state.counters, matcher, request),
     }
 }
@@ -194,13 +215,14 @@ fn route(path: &str) -> Option<(Provider, String)> {
 }
 
 async fn record(
-    counters: &Counters,
+    state: &Arc<ProxyState>,
     client: &reqwest::Client,
     upstreams: &Upstreams,
     writer: &SharedWriter,
     parts: &axum::http::request::Parts,
     request: Request,
 ) -> axum::response::Response {
+    let counters = &state.counters;
     let mut url = format!("{}{}", upstreams.base(request.provider), request.path);
     if let Some(q) = &request.query {
         url.push('?');
@@ -222,8 +244,16 @@ async fn record(
         Ok(r) => r,
         Err(e) => return upstream_error(counters, &url, &e),
     };
+    let started = Instant::now();
     let status = upstream_resp.status();
     let resp_headers = upstream_resp.headers().clone();
+    if is_event_stream(&resp_headers) {
+        let ctx = RecordContext {
+            writer: Arc::clone(writer),
+            state: Arc::clone(state),
+        };
+        return relay_stream(ctx, request, upstream_resp, started).await;
+    }
     let resp_body = match upstream_resp.bytes().await {
         Ok(b) => b,
         Err(e) => return upstream_error(counters, &url, &e),
@@ -250,26 +280,125 @@ async fn record(
         }
     }
 
+    forwarded_response(status, &resp_headers, Body::from(resp_body))
+}
+
+/// The upstream response for the client: status, headers minus hop-by-hop ones, `body`.
+fn forwarded_response(
+    status: StatusCode,
+    resp_headers: &axum::http::HeaderMap,
+    body: Body,
+) -> axum::response::Response {
     let mut builder = axum::http::Response::builder().status(status);
-    for (name, value) in &resp_headers {
+    for (name, value) in resp_headers {
         if !headers::is_dropped_from_response(name.as_str()) {
             builder = builder.header(name, value);
         }
     }
     builder
-        .body(Body::from(resp_body))
+        .body(body)
         .unwrap_or_else(|e| internal_error(&e.to_string()))
+}
+
+fn is_event_stream(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| {
+            ct.split(';')
+                .next()
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case("text/event-stream"))
+        })
+}
+
+/// Passes a streamed response to the client chunk by chunk, recording its events
+/// (ADR 0004). Nothing is buffered beyond the chunk in hand.
+///
+/// The stream ends as the upstream's does: a clean end is `complete`; an upstream error
+/// is recorded as `upstream_error` and breaks the client's connection too, so the
+/// client sees what it would have seen without Retake. If the client goes away first,
+/// the body is dropped and the recorder records `client_closed`.
+async fn relay_stream(
+    ctx: RecordContext,
+    request: Request,
+    upstream: reqwest::Response,
+    started: Instant,
+) -> axum::response::Response {
+    let status = upstream.status();
+    let resp_headers = upstream.headers().clone();
+    let what = format!("{} {}", request.method, request.path);
+    let state = Arc::clone(&ctx.state);
+    let recorder = match unrecordable_reason(&resp_headers) {
+        Some(reason) => {
+            bump(&state.counters.not_recorded);
+            eprintln!("retake: not recording {what}: {reason} (not supported yet)");
+            None
+        }
+        None => {
+            let allow = headers::response_allow_list(request.provider);
+            let stored_headers = headers::allow_listed(&resp_headers, allow);
+            StreamRecorder::begin(
+                ctx,
+                request,
+                status.as_u16(),
+                stored_headers,
+                started,
+                Box::new(PassThrough),
+            )
+            .await
+        }
+    };
+
+    struct Relay {
+        upstream: reqwest::Response,
+        recorder: Option<StreamRecorder>,
+        state: Arc<ProxyState>,
+        what: String,
+        failed: bool,
+    }
+    let relay = Relay {
+        upstream,
+        recorder,
+        state,
+        what,
+        failed: false,
+    };
+    let body = futures_util::stream::unfold(relay, |mut relay| async move {
+        if relay.failed {
+            return None;
+        }
+        match relay.upstream.chunk().await {
+            Ok(Some(chunk)) => {
+                if let Some(r) = &mut relay.recorder {
+                    r.chunk(&chunk).await;
+                }
+                Some((Ok(chunk), relay))
+            }
+            Ok(None) => {
+                if let Some(r) = &mut relay.recorder {
+                    r.end(StreamOutcome::Complete).await;
+                }
+                None
+            }
+            Err(e) => {
+                bump(&relay.state.counters.upstream_errors);
+                eprintln!(
+                    "retake: upstream stream for {} failed: {e}; ending the client's stream too",
+                    relay.what
+                );
+                if let Some(r) = &mut relay.recorder {
+                    r.end(StreamOutcome::UpstreamError).await;
+                }
+                relay.failed = true;
+                Some((Err(std::io::Error::other(e)), relay))
+            }
+        }
+    });
+    forwarded_response(status, &resp_headers, Body::from_stream(body))
 }
 
 /// Responses this slice forwards but cannot store faithfully.
 fn unrecordable_reason(headers: &axum::http::HeaderMap) -> Option<&'static str> {
-    let content_type = headers
-        .get(CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if content_type.starts_with("text/event-stream") {
-        return Some("streamed response");
-    }
     let encoding = headers
         .get(axum::http::header::CONTENT_ENCODING)
         .and_then(|v| v.to_str().ok())
@@ -283,27 +412,12 @@ fn unrecordable_reason(headers: &axum::http::HeaderMap) -> Option<&'static str> 
 /// Hands the exchange to the writer before the client gets its response, so every
 /// exchange is on disk by the time the wrapped command can exit.
 async fn append(counters: &Counters, writer: &SharedWriter, exchange: Exchange) {
-    let writer = Arc::clone(writer);
     let what = format!("{} {}", exchange.request.method, exchange.request.path);
-    let result = tokio::task::spawn_blocking(move || {
-        let mut guard = writer
-            .lock()
-            .map_err(|_| anyhow::anyhow!("take writer is unusable after an earlier panic"))?;
-        match guard.as_mut() {
-            Some(w) => w.append(&exchange),
-            None => Err(anyhow::anyhow!("take already finished")),
-        }
-    })
-    .await;
-    match result {
-        Ok(Ok(())) => bump(&counters.recorded),
-        Ok(Err(e)) => {
-            bump(&counters.write_errors);
-            eprintln!("retake: failed to record {what}: {e:#}");
-        }
+    match with_writer(writer, move |w| w.append(&exchange)).await {
+        Ok(()) => bump(&counters.recorded),
         Err(e) => {
             bump(&counters.write_errors);
-            eprintln!("retake: take writer panicked while recording {what}: {e}");
+            eprintln!("retake: failed to record {what}: {e:#}");
         }
     }
 }
@@ -430,16 +544,23 @@ mod tests {
     }
 
     #[test]
-    fn streamed_and_compressed_responses_are_not_recorded() {
+    fn compressed_responses_are_not_recorded() {
         let mut h = axum::http::HeaderMap::new();
         assert_eq!(unrecordable_reason(&h), None);
-        h.insert(
-            CONTENT_TYPE,
-            HeaderValue::from_static("text/event-stream; charset=utf-8"),
-        );
-        assert!(unrecordable_reason(&h).is_some());
         h.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         h.insert("content-encoding", HeaderValue::from_static("gzip"));
         assert!(unrecordable_reason(&h).is_some());
+    }
+
+    #[test]
+    fn recognises_event_streams() {
+        let mut h = axum::http::HeaderMap::new();
+        assert!(!is_event_stream(&h));
+        for ct in ["text/event-stream", "Text/Event-Stream; charset=utf-8"] {
+            h.insert(CONTENT_TYPE, HeaderValue::from_static(ct));
+            assert!(is_event_stream(&h), "{ct}");
+        }
+        h.insert(CONTENT_TYPE, HeaderValue::from_static("text/event-streams"));
+        assert!(!is_event_stream(&h));
     }
 }

@@ -1,0 +1,423 @@
+//! End-to-end tests of streamed (SSE) responses through the real `retake` binary
+//! (ADR 0004).
+//!
+//! The upstream is a small hand-written HTTP server that sends a scripted, chunked SSE
+//! response with pauses, so tests control exactly when each byte leaves it. The wrapped
+//! command is `curl --no-buffer`, standing in for an SDK. Nothing here contacts the
+//! internet.
+#![cfg(unix)]
+
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
+
+const API_KEY: &str = "sk-ant-api03-SECRET-should-never-be-recorded";
+
+/// One step of the upstream's scripted response.
+#[derive(Clone)]
+enum Step {
+    /// Write these bytes as one HTTP chunk and flush.
+    Send(Vec<u8>),
+    Sleep(Duration),
+    /// Wait until the test calls `notify_one` on this gate.
+    Wait(Arc<Notify>),
+    /// Close the connection without ending the chunked body (an upstream failure).
+    Abort,
+}
+
+fn send(s: &str) -> Step {
+    Step::Send(s.as_bytes().to_vec())
+}
+
+fn sleep(ms: u64) -> Step {
+    Step::Sleep(Duration::from_millis(ms))
+}
+
+/// A scripted SSE upstream. Dropping it stops it.
+struct SseUpstream {
+    uri: String,
+    connections: Arc<AtomicUsize>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for SseUpstream {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl SseUpstream {
+    async fn start(script: Vec<Step>) -> SseUpstream {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uri = format!("http://{}", listener.local_addr().unwrap());
+        let connections = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&connections);
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((socket, _)) = listener.accept().await else {
+                    return;
+                };
+                counter.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(serve(socket, script.clone()));
+            }
+        });
+        SseUpstream {
+            uri,
+            connections,
+            task,
+        }
+    }
+
+    fn connections(&self) -> usize {
+        self.connections.load(Ordering::SeqCst)
+    }
+}
+
+async fn serve(mut socket: TcpStream, script: Vec<Step>) {
+    socket.set_nodelay(true).unwrap();
+    // Read the request head and body; the content is not checked.
+    let mut buf = Vec::new();
+    let head_end = loop {
+        let mut chunk = [0u8; 4096];
+        let n = socket.read(&mut chunk).await.unwrap();
+        assert!(n > 0, "client closed before sending a request");
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i + 4;
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).to_lowercase();
+    assert!(head.contains(&format!("x-api-key: {}", API_KEY.to_lowercase())));
+    let length: usize = head
+        .lines()
+        .find_map(|l| l.strip_prefix("content-length:"))
+        .map(|v| v.trim().parse().unwrap())
+        .unwrap_or(0);
+    while buf.len() < head_end + length {
+        let mut chunk = [0u8; 4096];
+        let n = socket.read(&mut chunk).await.unwrap();
+        buf.extend_from_slice(&chunk[..n]);
+    }
+
+    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream; charset=utf-8\r\n\
+                request-id: req_stream\r\nx-internal-trace: abc\r\n\
+                transfer-encoding: chunked\r\nconnection: close\r\n\r\n";
+    if socket.write_all(head.as_bytes()).await.is_err() {
+        return;
+    }
+    for step in script {
+        match step {
+            Step::Send(bytes) => {
+                let mut chunk = format!("{:x}\r\n", bytes.len()).into_bytes();
+                chunk.extend_from_slice(&bytes);
+                chunk.extend_from_slice(b"\r\n");
+                if socket.write_all(&chunk).await.is_err() || socket.flush().await.is_err() {
+                    return; // the proxy went away
+                }
+            }
+            Step::Sleep(d) => tokio::time::sleep(d).await,
+            Step::Wait(gate) => gate.notified().await,
+            Step::Abort => return,
+        }
+    }
+    let _ = socket.write_all(b"0\r\n\r\n").await;
+    let _ = socket.shutdown().await;
+}
+
+fn retake() -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_retake"));
+    for var in [
+        "RETAKE_ASSUME_YES",
+        "RETAKE_TAKES_DIR",
+        "RETAKE_RECORD_ANTHROPIC_URL",
+        "RETAKE_PACING",
+        "ANTHROPIC_BASE_URL",
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd.stdin(Stdio::null());
+    cmd
+}
+
+fn record_cmd(takes: &Path, upstream: &str, script: &str) -> Command {
+    let mut cmd = retake();
+    cmd.args(["record", "--yes", "--takes-dir"])
+        .arg(takes)
+        .args(["--record-anthropic-url", upstream, "--", "sh", "-c", script]);
+    cmd
+}
+
+fn run(cmd: &mut Command) -> Output {
+    let out = cmd.output().expect("run retake");
+    eprintln!(
+        "--- retake stderr ---\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+fn stream_body() -> String {
+    json!({
+        "model": "claude-test",
+        "max_tokens": 1024,
+        "stream": true,
+        "messages": [{"role": "user", "content": "stream please"}],
+    })
+    .to_string()
+}
+
+/// A script that streams `/v1/messages` through the proxy with curl, unbuffered, saving
+/// the body to `out`, curl's exit code to `out.exit` and its total time to `out.time`.
+fn stream_post(out: &Path) -> String {
+    format!(
+        "curl -sS -N --noproxy '*' -o '{out}' -w '%{{time_total}}' -X POST \
+         \"$ANTHROPIC_BASE_URL/v1/messages\" \
+         -H 'x-api-key: {API_KEY}' -H 'anthropic-version: 2023-06-01' \
+         -H 'content-type: application/json' -H 'accept: text/event-stream' \
+         --data-binary '{body}' > '{out}.time'; echo $? > '{out}.exit'\n",
+        out = out.display(),
+        body = stream_body(),
+    )
+}
+
+fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(suffix);
+    PathBuf::from(p)
+}
+
+fn curl_exit(out: &Path) -> String {
+    std::fs::read_to_string(sibling(out, ".exit"))
+        .unwrap()
+        .trim()
+        .to_owned()
+}
+
+fn take_lines(takes: &Path) -> Vec<Value> {
+    std::fs::read_to_string(takes.join("_main.take"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+fn records<'a>(lines: &'a [Value], kind: &str) -> Vec<&'a Value> {
+    lines.iter().filter(|l| l["type"] == kind).collect()
+}
+
+fn wait_for(child: &mut Child, what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("retake exited ({status}) while waiting for {what}");
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+const MESSAGE_START: &str = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":12345678901234567890}}}\n\n";
+const BLOCK_START: &str = "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n";
+const DELTA_1: &str = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hel\"}}\n\n";
+const DELTA_2: &str = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"lo\"}}\n\n";
+const PING: &str = "event: ping\ndata: {\"type\": \"ping\"}\n\n";
+const BLOCK_STOP: &str =
+    "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n";
+const MESSAGE_STOP: &str = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn streams_through_unbuffered_and_records_events_with_offsets() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    let gate = Arc::new(Notify::new());
+    let upstream = SseUpstream::start(vec![
+        send(MESSAGE_START),
+        // The upstream does not go on until the client has seen the first event.
+        Step::Wait(Arc::clone(&gate)),
+        sleep(300),
+        send(BLOCK_START),
+        send(PING),
+        sleep(200),
+        send(DELTA_1),
+        send(DELTA_2),
+        send(BLOCK_STOP),
+        send(MESSAGE_STOP),
+    ])
+    .await;
+
+    let rec = dir.path().join("rec.sse");
+    let mut child = record_cmd(&takes, &upstream.uri, &stream_post(&rec))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for(&mut child, "the first event at the client", || {
+        std::fs::read(&rec).is_ok_and(|b| b.windows(13).any(|w| w == b"message_start"))
+    });
+    // The client has the first event and the upstream has not finished: no buffering.
+    let seen_early = std::fs::read_to_string(&rec).unwrap();
+    assert!(!seen_early.contains("content_block_start"), "{seen_early}");
+    // The first event is already on disk too.
+    let partial = std::fs::read_to_string(takes.join("_main.take.partial")).unwrap();
+    assert!(partial.contains("\"event\":\"message_start\""), "{partial}");
+    gate.notify_one();
+    let out = child.wait_with_output().unwrap();
+    eprintln!("{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(curl_exit(&rec), "0");
+    assert!(
+        stderr(&out).contains("recorded 1 exchange(s)"),
+        "{}",
+        stderr(&out)
+    );
+
+    let sent = [
+        MESSAGE_START,
+        BLOCK_START,
+        PING,
+        DELTA_1,
+        DELTA_2,
+        BLOCK_STOP,
+        MESSAGE_STOP,
+    ]
+    .concat();
+    let received = std::fs::read(&rec).unwrap();
+    assert_eq!(
+        received,
+        sent.as_bytes(),
+        "the client gets the upstream's bytes"
+    );
+
+    let lines = take_lines(&takes);
+    let text = lines
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    for secret in ["SECRET", "x-api-key", "x-internal-trace"] {
+        assert!(!text.contains(secret), "{secret} leaked:\n{text}");
+    }
+    assert!(text.contains("12345678901234567890"), "number precision");
+    let response = records(&lines, "response");
+    assert_eq!(response.len(), 1);
+    assert_eq!(response[0]["stream"], true);
+    assert_eq!(
+        response[0]["headers"],
+        json!([
+            ["content-type", "text/event-stream; charset=utf-8"],
+            ["request-id", "req_stream"]
+        ])
+    );
+    let events = records(&lines, "event");
+    let names: Vec<&str> = events
+        .iter()
+        .map(|e| e["event"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "message_start",
+            "content_block_start",
+            "ping",
+            "content_block_delta",
+            "content_block_delta",
+            "content_block_stop",
+            "message_stop"
+        ]
+    );
+    assert_eq!(events[3]["data"]["delta"]["text"], "Hel");
+    assert_eq!(events[2]["data"], json!({"type": "ping"}));
+
+    // Offsets: the first event came at once, the second after the gate and a 300 ms
+    // pause, the fourth 200 ms after that.
+    let ms: Vec<u64> = events
+        .iter()
+        .map(|e| e["offset_ms"].as_u64().unwrap())
+        .collect();
+    assert!(ms.windows(2).all(|w| w[0] <= w[1]), "{ms:?}");
+    assert!(ms[1] >= ms[0] + 300, "{ms:?}");
+    assert!(ms[3] >= ms[2] + 200, "{ms:?}");
+    let end = records(&lines, "stream_end");
+    assert_eq!(end.len(), 1);
+    assert_eq!(end[0]["outcome"], "complete");
+    assert!(end[0]["offset_ms"].as_u64().unwrap() >= ms[6]);
+    assert_eq!(
+        lines.last().unwrap(),
+        &json!({"type": "footer", "run_exit": 0})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn upstream_failure_mid_stream_is_recorded_as_interrupted() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    let upstream = SseUpstream::start(vec![
+        send(MESSAGE_START),
+        sleep(50),
+        // The connection drops in the middle of an event.
+        send("event: content_block_start\ndata: {\"type\":"),
+        Step::Abort,
+    ])
+    .await;
+    let rec = dir.path().join("rec.sse");
+    let out = run(&mut record_cmd(&takes, &upstream.uri, &stream_post(&rec)));
+    assert_eq!(upstream.connections(), 1);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "curl's failure is in its own exit file"
+    );
+    assert_ne!(curl_exit(&rec), "0", "the client sees the stream break");
+    let err = stderr(&out);
+    assert!(err.contains("stopped in the middle of an event"), "{err}");
+    assert!(err.contains("1 stream(s) recorded as interrupted"), "{err}");
+
+    let lines = take_lines(&takes);
+    let events = records(&lines, "event");
+    assert_eq!(events.len(), 1, "the partial event is not recorded");
+    assert_eq!(events[0]["event"], "message_start");
+    let end = records(&lines, "stream_end");
+    assert_eq!(end[0]["outcome"], "upstream_error");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn client_going_away_mid_stream_is_recorded_as_client_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    let upstream = SseUpstream::start(vec![
+        send(MESSAGE_START),
+        sleep(1500),
+        send(BLOCK_START),
+        sleep(1500),
+        send(MESSAGE_STOP),
+    ])
+    .await;
+    let rec = dir.path().join("rec.sse");
+    // curl gives up after 0.7 s, in the middle of the stream.
+    let script = stream_post(&rec).replace("curl -sS", "curl -sS --max-time 0.7");
+    let out = run(&mut record_cmd(&takes, &upstream.uri, &script));
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(curl_exit(&rec), "28", "curl timed out");
+    let err = stderr(&out);
+    assert!(err.contains("1 stream(s) recorded as interrupted"), "{err}");
+
+    let lines = take_lines(&takes);
+    let end = records(&lines, "stream_end");
+    assert_eq!(end.len(), 1, "{lines:?}");
+    assert_eq!(end[0]["outcome"], "client_closed");
+    let events = records(&lines, "event");
+    // The proxy only notices the client has gone when it next writes, so the event that
+    // arrived after the client left may be recorded too.
+    assert!((1..=2).contains(&events.len()), "{events:?}");
+    assert_eq!(events[0]["event"], "message_start");
+    assert!(!events.iter().any(|e| e["event"] == "message_stop"));
+}
