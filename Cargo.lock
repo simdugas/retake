@@ -1195,6 +1195,7 @@ dependencies = [
  "axum",
  "bytes",
  "clap",
+ "futures-util",
  "libc",
  "reqwest",
  "serde",
