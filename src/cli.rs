@@ -1,0 +1,92 @@
+//! Command-line interface.
+
+use clap::{Args, Parser, Subcommand};
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+/// Record real LLM API exchanges and replay them deterministically.
+#[derive(Debug, Parser)]
+#[command(name = "retake", version)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Run a command through the proxy, forwarding to the provider and recording every
+    /// exchange to `_main.take`.
+    Record(RecordArgs),
+    /// Run a command through the proxy, answering every request from `_main.take`
+    /// without contacting the network.
+    Replay(ReplayArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct RecordArgs {
+    #[command(flatten)]
+    pub common: CommonArgs,
+
+    /// Replace an existing `_main.take` without asking (required when not on a TTY).
+    #[arg(long, short = 'y', env = "RETAKE_ASSUME_YES")]
+    pub yes: bool,
+
+    /// Base URL requests under `/anthropic` are forwarded to.
+    #[arg(
+        long,
+        env = "RETAKE_ANTHROPIC_UPSTREAM",
+        default_value = "https://api.anthropic.com",
+        value_name = "URL"
+    )]
+    pub anthropic_upstream: String,
+}
+
+#[derive(Debug, Args)]
+pub struct ReplayArgs {
+    #[command(flatten)]
+    pub common: CommonArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct CommonArgs {
+    /// Directory holding take files.
+    #[arg(
+        long,
+        env = "RETAKE_TAKES_DIR",
+        default_value = "tests/takes",
+        value_name = "DIR"
+    )]
+    pub takes_dir: PathBuf,
+
+    /// The command to run, after `--`.
+    #[arg(last = true, required = true, num_args = 1.., value_name = "COMMAND")]
+    pub command: Vec<OsString>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn cli_is_well_formed() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn parses_command_after_double_dash() {
+        let cli =
+            Cli::try_parse_from(["retake", "record", "--yes", "--", "pytest", "-k", "x"]).unwrap();
+        let Command::Record(args) = cli.command else {
+            panic!("expected record")
+        };
+        assert!(args.yes);
+        assert_eq!(args.common.command, ["pytest", "-k", "x"]);
+    }
+
+    #[test]
+    fn requires_a_command() {
+        assert!(Cli::try_parse_from(["retake", "replay"]).is_err());
+        assert!(Cli::try_parse_from(["retake", "replay", "--"]).is_err());
+    }
+}

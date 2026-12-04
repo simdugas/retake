@@ -1,0 +1,441 @@
+//! The local HTTP proxy the wrapped command talks to.
+//!
+//! Provider traffic lives under Retake-owned prefixes (ADR 0006 item 1): a request to
+//! `/anthropic/v1/messages` is the provider request `/v1/messages`. In record mode it is
+//! forwarded upstream and the completed exchange goes to the [`TakeWriter`]. In replay
+//! mode it goes to the [`Matcher`] and nothing touches the network.
+
+use crate::exchange::{Exchange, Provider, Request, Response};
+use crate::headers;
+use crate::matcher::{Matched, Matcher, NoMatch, NoMatchKind};
+use crate::take::TakeWriter;
+use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::{HeaderName, HeaderValue, StatusCode, header::CONTENT_TYPE};
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+/// How long to wait for in-flight requests after the wrapped command exits.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+
+/// Upstream base URLs, without trailing slash.
+#[derive(Debug, Clone)]
+pub struct Upstreams {
+    pub anthropic: String,
+}
+
+impl Upstreams {
+    fn base(&self, provider: Provider) -> &str {
+        match provider {
+            Provider::Anthropic => &self.anthropic,
+        }
+    }
+}
+
+pub type SharedWriter = Arc<Mutex<Option<Box<dyn TakeWriter>>>>;
+pub type SharedMatcher = Arc<Mutex<Box<dyn Matcher>>>;
+
+pub enum Mode {
+    Record {
+        client: reqwest::Client,
+        upstreams: Upstreams,
+        writer: SharedWriter,
+    },
+    /// Replay holds no HTTP client at all, so it cannot contact the network.
+    Replay { matcher: SharedMatcher },
+}
+
+/// Run counters for the summary.
+#[derive(Debug, Default)]
+pub struct Counters {
+    pub recorded: AtomicUsize,
+    /// Forwarded but not handed to the writer (streaming or compressed responses).
+    pub not_recorded: AtomicUsize,
+    pub write_errors: AtomicUsize,
+    pub upstream_errors: AtomicUsize,
+    pub replayed: AtomicUsize,
+    pub unmatched: AtomicUsize,
+    pub exhausted: AtomicUsize,
+}
+
+impl Counters {
+    pub fn get(counter: &AtomicUsize) -> usize {
+        counter.load(Ordering::SeqCst)
+    }
+}
+
+fn bump(counter: &AtomicUsize) {
+    counter.fetch_add(1, Ordering::SeqCst);
+}
+
+pub struct ProxyState {
+    pub mode: Mode,
+    pub counters: Counters,
+}
+
+/// A running proxy.
+pub struct Proxy {
+    addr: SocketAddr,
+    shutdown: oneshot::Sender<()>,
+    task: JoinHandle<std::io::Result<()>>,
+}
+
+impl Proxy {
+    /// Binds `127.0.0.1:0` and starts serving.
+    pub async fn start(state: Arc<ProxyState>) -> std::io::Result<Proxy> {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let addr = listener.local_addr()?;
+        let app = Router::new()
+            .fallback(handle)
+            .layer(DefaultBodyLimit::disable())
+            .with_state(state);
+        let (shutdown, rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = rx.await;
+                })
+                .await
+        });
+        Ok(Proxy {
+            addr,
+            shutdown,
+            task,
+        })
+    }
+
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// The base URL an SDK for `provider` should use, e.g. `http://127.0.0.1:PORT/anthropic`.
+    pub fn base_url(&self, provider: Provider) -> String {
+        format!("http://{}/{}", self.addr, provider.prefix())
+    }
+
+    /// Stops accepting connections and waits (bounded) for in-flight requests.
+    pub async fn stop(self) {
+        let _ = self.shutdown.send(());
+        let mut task = self.task;
+        match tokio::time::timeout(SHUTDOWN_GRACE, &mut task).await {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(e))) => eprintln!("retake: proxy error: {e}"),
+            Ok(Err(e)) => eprintln!("retake: proxy task failed: {e}"),
+            Err(_) => {
+                eprintln!(
+                    "retake: requests still in flight {}s after the command exited; dropping them",
+                    SHUTDOWN_GRACE.as_secs()
+                );
+                task.abort();
+            }
+        }
+    }
+}
+
+async fn handle(
+    State(state): State<Arc<ProxyState>>,
+    req: axum::extract::Request,
+) -> axum::response::Response {
+    let (parts, body) = req.into_parts();
+
+    let Some((provider, path)) = route(parts.uri.path()) else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "retake_unknown_route",
+            &format!(
+                "Retake has no route for {}; provider requests go under /anthropic/",
+                parts.uri.path()
+            ),
+        );
+    };
+    let query = parts.uri.query().map(str::to_owned);
+
+    let body = match axum::body::to_bytes(body, usize::MAX).await {
+        Ok(b) => b,
+        Err(e) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "retake_bad_request",
+                &format!("could not read request body: {e}"),
+            );
+        }
+    };
+
+    let request = Request {
+        provider,
+        method: parts.method.as_str().to_owned(),
+        path,
+        query,
+        headers: headers::allow_listed(&parts.headers, headers::request_allow_list(provider)),
+        body,
+    };
+
+    match &state.mode {
+        Mode::Record {
+            client,
+            upstreams,
+            writer,
+        } => record(&state.counters, client, upstreams, writer, &parts, request).await,
+        Mode::Replay { matcher } => replay(&state.counters, matcher, request),
+    }
+}
+
+/// Splits `/anthropic/v1/messages` into the provider and `/v1/messages`.
+fn route(path: &str) -> Option<(Provider, String)> {
+    let rest = path.strip_prefix('/')?;
+    let (prefix, tail) = rest.split_once('/').unwrap_or((rest, ""));
+    let provider = Provider::from_prefix(prefix)?;
+    Some((provider, format!("/{tail}")))
+}
+
+async fn record(
+    counters: &Counters,
+    client: &reqwest::Client,
+    upstreams: &Upstreams,
+    writer: &SharedWriter,
+    parts: &axum::http::request::Parts,
+    request: Request,
+) -> axum::response::Response {
+    let mut url = format!("{}{}", upstreams.base(request.provider), request.path);
+    if let Some(q) = &request.query {
+        url.push('?');
+        url.push_str(q);
+    }
+
+    let mut upstream_req = client.request(parts.method.clone(), &url);
+    for (name, value) in &parts.headers {
+        if !headers::is_dropped_from_request(name.as_str()) {
+            upstream_req = upstream_req.header(name, value);
+        }
+    }
+    // Ask for an uncompressed body so it can be scanned and stored (ADR 0005 item 9).
+    upstream_req = upstream_req
+        .header("accept-encoding", "identity")
+        .body(request.body.clone());
+
+    let upstream_resp = match upstream_req.send().await {
+        Ok(r) => r,
+        Err(e) => return upstream_error(counters, &url, &e),
+    };
+    let status = upstream_resp.status();
+    let resp_headers = upstream_resp.headers().clone();
+    let resp_body = match upstream_resp.bytes().await {
+        Ok(b) => b,
+        Err(e) => return upstream_error(counters, &url, &e),
+    };
+
+    match unrecordable_reason(&resp_headers) {
+        Some(reason) => {
+            bump(&counters.not_recorded);
+            eprintln!(
+                "retake: not recording {} {}: {reason} (not supported yet)",
+                request.method, request.path
+            );
+        }
+        None => {
+            let response = Response {
+                status: status.as_u16(),
+                headers: headers::allow_listed(
+                    &resp_headers,
+                    headers::response_allow_list(request.provider),
+                ),
+                body: resp_body.clone(),
+            };
+            append(counters, writer, Exchange { request, response }).await;
+        }
+    }
+
+    let mut builder = axum::http::Response::builder().status(status);
+    for (name, value) in &resp_headers {
+        if !headers::is_dropped_from_response(name.as_str()) {
+            builder = builder.header(name, value);
+        }
+    }
+    builder
+        .body(Body::from(resp_body))
+        .unwrap_or_else(|e| internal_error(&e.to_string()))
+}
+
+/// Responses this slice forwards but cannot store faithfully.
+fn unrecordable_reason(headers: &axum::http::HeaderMap) -> Option<&'static str> {
+    let content_type = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if content_type.starts_with("text/event-stream") {
+        return Some("streamed response");
+    }
+    let encoding = headers
+        .get(axum::http::header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("identity");
+    if !encoding.eq_ignore_ascii_case("identity") {
+        return Some("compressed response body");
+    }
+    None
+}
+
+/// Hands the exchange to the writer before the client gets its response, so every
+/// exchange is on disk by the time the wrapped command can exit.
+async fn append(counters: &Counters, writer: &SharedWriter, exchange: Exchange) {
+    let writer = Arc::clone(writer);
+    let what = format!("{} {}", exchange.request.method, exchange.request.path);
+    let result = tokio::task::spawn_blocking(move || {
+        let mut guard = writer
+            .lock()
+            .map_err(|_| anyhow::anyhow!("take writer is unusable after an earlier panic"))?;
+        match guard.as_mut() {
+            Some(w) => w.append(&exchange),
+            None => Err(anyhow::anyhow!("take already finished")),
+        }
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => bump(&counters.recorded),
+        Ok(Err(e)) => {
+            bump(&counters.write_errors);
+            eprintln!("retake: failed to record {what}: {e:#}");
+        }
+        Err(e) => {
+            bump(&counters.write_errors);
+            eprintln!("retake: take writer panicked while recording {what}: {e}");
+        }
+    }
+}
+
+fn replay(
+    counters: &Counters,
+    matcher: &SharedMatcher,
+    request: Request,
+) -> axum::response::Response {
+    let result = match matcher.lock() {
+        Ok(mut m) => m.find(&request),
+        Err(_) => return internal_error("matcher is unusable after an earlier panic"),
+    };
+    match result {
+        Ok(Matched { response, warnings }) => {
+            bump(&counters.replayed);
+            for w in warnings {
+                eprintln!("retake: warning: {w}");
+            }
+            recorded_response(response)
+        }
+        Err(NoMatch { kind, message }) => {
+            let error_type = match kind {
+                NoMatchKind::Unmatched => {
+                    bump(&counters.unmatched);
+                    "retake_no_match"
+                }
+                NoMatchKind::Exhausted => {
+                    bump(&counters.exhausted);
+                    "retake_exhausted"
+                }
+            };
+            eprintln!(
+                "retake: no recorded response for {} {} ({error_type}):\n{message}",
+                request.method, request.path
+            );
+            error_response(StatusCode::BAD_REQUEST, error_type, &message)
+        }
+    }
+}
+
+fn recorded_response(response: Response) -> axum::response::Response {
+    let mut builder = axum::http::Response::builder().status(response.status);
+    for (name, value) in &response.headers {
+        let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(value),
+        ) else {
+            return internal_error(&format!("recorded header {name:?} is invalid"));
+        };
+        builder = builder.header(name, value);
+    }
+    builder
+        .body(Body::from(response.body))
+        .unwrap_or_else(|e| internal_error(&e.to_string()))
+}
+
+fn upstream_error(counters: &Counters, url: &str, e: &reqwest::Error) -> axum::response::Response {
+    bump(&counters.upstream_errors);
+    eprintln!("retake: upstream request to {url} failed: {e}");
+    error_response(
+        StatusCode::BAD_GATEWAY,
+        "retake_upstream_error",
+        &format!("Retake could not reach the provider: {e}"),
+    )
+}
+
+fn internal_error(message: &str) -> axum::response::Response {
+    eprintln!("retake: internal error: {message}");
+    error_response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "retake_internal_error",
+        message,
+    )
+}
+
+/// A provider-style (Anthropic) JSON error body.
+pub fn error_body(error_type: &str, message: &str) -> Bytes {
+    let body = serde_json::json!({
+        "type": "error",
+        "error": { "type": error_type, "message": message },
+    });
+    Bytes::from(body.to_string())
+}
+
+fn error_response(status: StatusCode, error_type: &str, message: &str) -> axum::response::Response {
+    axum::http::Response::builder()
+        .status(status)
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(error_body(error_type, message)))
+        .expect("static error response is valid")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn routes_provider_prefixes() {
+        assert_eq!(
+            route("/anthropic/v1/messages"),
+            Some((Provider::Anthropic, "/v1/messages".to_owned()))
+        );
+        assert_eq!(
+            route("/anthropic"),
+            Some((Provider::Anthropic, "/".to_owned()))
+        );
+        assert_eq!(route("/v1/messages"), None);
+        assert_eq!(route("/openai/v1/chat/completions"), None);
+        assert_eq!(route("/_retake/hello"), None);
+    }
+
+    #[test]
+    fn error_body_is_provider_shaped() {
+        let v: serde_json::Value =
+            serde_json::from_slice(&error_body("retake_no_match", "nope")).unwrap();
+        assert_eq!(v["type"], "error");
+        assert_eq!(v["error"]["type"], "retake_no_match");
+        assert_eq!(v["error"]["message"], "nope");
+    }
+
+    #[test]
+    fn streamed_and_compressed_responses_are_not_recorded() {
+        let mut h = axum::http::HeaderMap::new();
+        assert_eq!(unrecordable_reason(&h), None);
+        h.insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("text/event-stream; charset=utf-8"),
+        );
+        assert!(unrecordable_reason(&h).is_some());
+        h.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        h.insert("content-encoding", HeaderValue::from_static("gzip"));
+        assert!(unrecordable_reason(&h).is_some());
+    }
+}
