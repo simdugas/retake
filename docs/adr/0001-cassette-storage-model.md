@@ -38,6 +38,8 @@ Several forces pull against each other:
    - `request`: method, path, allow-listed headers (ADR 0005), body
    - `response`: status, allow-listed headers (ADR 0005), and body for non-streamed responses
    - `event`: one stream event (see ADR 0004)
+   - `footer`: the last line of a finished take, holding facts only known at the end, such
+     as `run_exit` (ADR 0002). A take without a footer is incomplete.
    - `resource`: a server-side resource the recording created (file, stored response,
      session, batch, ...), with its provider, kind, ID and the exchange that created it,
      and whether a later exchange in the recording deleted it (see ADR 0003)
