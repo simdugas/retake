@@ -116,6 +116,8 @@ pub struct StreamEvent {
     pub offset: Duration,
     /// The `event:` field, if any.
     pub event: Option<String>,
+    /// The `id:` field, if the event had one.
+    pub id: Option<String>,
     /// The `data:` lines joined with `\n`, exactly as received, if any. Parsing it into
     /// JSON for storage is the take writer's job, as for bodies.
     pub data: Option<String>,
