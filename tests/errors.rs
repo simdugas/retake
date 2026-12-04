@@ -106,6 +106,10 @@ fn assert_refused(takes: &Path, out: &Output, err: &str, reason: &str) {
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains("recording refused"), "{err}");
     assert!(err.contains(reason), "{err}");
+    assert!(
+        err.contains("pass --allow-errors to keep the recording despite these errors"),
+        "{err}"
+    );
     assert_eq!(
         std::fs::read_to_string(takes.join("_main.take")).unwrap(),
         "previous take\n",
