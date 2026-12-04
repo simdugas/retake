@@ -1,7 +1,7 @@
 //! Content matcher (ADR 0007).
 //!
-//! Every request, recorded or incoming, goes through [`prepare`] into a [`Prepared`]
-//! form; two requests match when their prepared [`Key`]s are equal. The body passes
+//! Every request, recorded or incoming, goes through `prepare` into a `Prepared`
+//! form; two requests match when their prepared `Key`s are equal. The body passes
 //! through a [`Normalizer`] on both sides first: today that is [`NoRules`] (canonical JSON
 //! equality only), and ADR 0008's five-step pipeline (item 15) plugs in there later.
 
