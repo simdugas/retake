@@ -177,3 +177,4 @@ All matcher decisions captured in ADR 0008.
 | S2-3 | Dropped exchanges' lines | Stay in the file, ignored by readers; no rewrite at finalization | Accepted → ADR 0006 |
 | S2-4 | Format version | Stays 1 until the first release; versioning policy decided before v0.1 | Accepted |
 | S2-5 | SSE `id` field | Stored; `retry:` and comments not stored | Accepted → ADR 0004 |
+| S2-6 | Superseded transient errors | Marked with a `dropped` record (`exchange`, `retried_by`) instead of held in memory | Accepted → ADR 0001, 0003 |

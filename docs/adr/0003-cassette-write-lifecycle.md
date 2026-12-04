@@ -37,8 +37,9 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
    discarded). Tests opt out per status with the `expect_errors` option in `begin`
    (ADR 0006), e.g. `expect_errors: [429]` keeps a real `429` and its retry. In `_main.take`
    mode, `--allow-errors` does the same for the whole run.
-   Transient-error exchanges are held in memory until their retry resolves; error bodies are
-   small, so memory stays bounded.
+   Transient-error exchanges are appended like any other; when a retry succeeds, a `dropped`
+   record marks the earlier exchange so replay ignores it (ADR 0001). No rewrite and no
+   in-memory holding are needed.
 5. **Leftover `.partial` files are kept** until `retake clean` removes them, for debugging.
    `retake init` adds `*.take.partial` to `.gitignore`.
 6. **The plugin tells the proxy when a test ends, and its outcome, through an HTTP control
