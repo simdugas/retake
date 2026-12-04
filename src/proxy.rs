@@ -257,7 +257,7 @@ async fn record(
 
     let upstream_resp = match upstream_req.send().await {
         Ok(r) => r,
-        Err(e) => return upstream_error(counters, &url, &e),
+        Err(e) => return upstream_error(&ctx, &request, &url, &e),
     };
     let started = Instant::now();
     let status = upstream_resp.status();
@@ -267,7 +267,7 @@ async fn record(
     }
     let resp_body = match upstream_resp.bytes().await {
         Ok(b) => b,
-        Err(e) => return upstream_error(counters, &url, &e),
+        Err(e) => return upstream_error(&ctx, &request, &url, &e),
     };
 
     match unrecordable_reason(&resp_headers) {
@@ -507,9 +507,18 @@ fn recorded_response(response: Response, pacing: Pacing) -> axum::response::Resp
         .unwrap_or_else(|e| internal_error(&e.to_string()))
 }
 
-fn upstream_error(counters: &Counters, url: &str, e: &reqwest::Error) -> axum::response::Response {
-    bump(&counters.upstream_errors);
+/// The provider could not be reached, or the connection broke before the response was
+/// complete. Nothing is recorded; the error tracker counts it as a transient error of
+/// `request` (ADR 0003 item 4), and the client gets a 502.
+fn upstream_error(
+    ctx: &RecordContext,
+    request: &Request,
+    url: &str,
+    e: &reqwest::Error,
+) -> axum::response::Response {
+    bump(&ctx.state.counters.upstream_errors);
     eprintln!("retake: upstream request to {url} failed: {e}");
+    ctx.track_unreached(request);
     error_response(
         StatusCode::BAD_GATEWAY,
         "retake_upstream_error",
