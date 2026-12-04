@@ -26,7 +26,8 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
 4. **Errors caused by the recording environment are not stored as truth.** Errors are
    classified by status:
    - *Account errors* (`401`, `402`, `403`, quota exhausted): the recording is **refused**.
-   - *Transient errors* (`429`, `500`, `529`): if the same request (same path, canonical body)
+   - *Transient errors* (`429`, `500`, `529`, and streams the provider cut off, ADR 0004):
+     if the same request (same path, canonical body)
      is then retried successfully, the error exchange is **dropped** from the cassette and
      listed in the recording summary. If it is not retried successfully, the recording is
      refused.

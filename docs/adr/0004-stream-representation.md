@@ -18,15 +18,31 @@ cancellation. Replay must give the agent's streaming code real material to work 
    - the event name
    - the exact `data` payload: parsed JSON when it is JSON, a string otherwise (e.g.
      `[DONE]`)
-   - a millisecond offset from the start of the response
+   - the SSE `id` field, when present (`retry:` fields and comment lines are not stored)
+   - a millisecond offset from when the response headers arrived
+
+   A streamed `response` record carries `"stream": true` and has no body.
 2. **Events are verbatim, except where redaction changed text across event boundaries.**
    When a secret spans events N and N+1, the whole placeholder goes into event N and the
    rest of the secret is trimmed from N+1 (see ADR 0005). In that case the split points
    differ from what the provider sent.
 3. **Network chunk boundaries are not recorded.** Bugs caused by an event being split across
    two network chunks are out of scope.
-4. **Replay sends the recorded events in order.** Pacing is selectable: `instant` (default),
-   `realtime`, or a speed-up factor.
+4. **Replay sends the recorded events in order.** Pacing is selectable with `--pacing`
+   (`RETAKE_PACING`): `instant` (default), `realtime`, or a speed-up factor.
+5. **Every stream ends with a `stream_end` record** whose `outcome` is `complete`,
+   `upstream_error` (the provider's connection broke) or `client_closed` (the client stopped
+   reading). A stream with no `stream_end` was still in flight when recording stopped; it is
+   not replayed, and replay warns.
+6. **Interrupted streams:**
+   - `client_closed` streams are kept, and replay reproduces the break: an agent cancelling
+     a stream is its own behaviour and worth testing. The record may include an event the
+     client never received, because the proxy only notices the client is gone on its next
+     write.
+   - `upstream_error` streams are treated as transient errors (ADR 0003 decision 4): if the
+     same request is then retried successfully, the interrupted exchange is dropped;
+     otherwise the recording is refused, unless the test opts in with `expect_errors` /
+     `--allow-errors`.
 
 ## Alternatives considered
 
@@ -44,4 +60,5 @@ cancellation. Replay must give the agent's streaming code real material to work 
 - Negative: streamed cassettes are larger than final messages; the verbatim guarantee has a
   documented exception for redaction.
 - Follow-ups: representation of non-SSE streaming formats (e.g. Bedrock event streams);
+  recording compressed streams (currently passed through but not recorded);
   recording of streams cut off by the client.

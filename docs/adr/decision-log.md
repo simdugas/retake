@@ -167,3 +167,13 @@ All matcher decisions captured in ADR 0008.
 | W6 | Record destination | Defaults to the `ANTHROPIC_BASE_URL` retake was started with, else https://api.anthropic.com; override `--record-anthropic-url` / `RETAKE_RECORD_ANTHROPIC_URL`; record summary prints the destination | Accepted |
 | W7 | Other defaults | `--takes-dir tests/takes` (`RETAKE_TAKES_DIR`), 10 s in-flight grace after the command exits, `test_id: "_main"` | Accepted |
 | W8 | Take without a footer | Replay fails with a clear message (re-record or repair), not a warning | Accepted → ADR 0001 |
+
+## Streaming slice review (2026-12-04)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| S2-1 | Stream completion marker | `stream_end` record with `outcome: complete | upstream_error | client_closed`; streamed `response` carries `"stream": true`; streams without `stream_end` are not replayed (warning) | Accepted → ADR 0001, 0004 |
+| S2-2 | Interrupted streams | `client_closed` kept and reproduced on replay; `upstream_error` treated as a transient error (ADR 0003 #4): dropped if retried successfully, otherwise the recording is refused unless `expect_errors` / `--allow-errors` | Accepted → ADR 0003, 0004 |
+| S2-3 | Dropped exchanges' lines | Stay in the file, ignored by readers; no rewrite at finalization | Accepted → ADR 0006 |
+| S2-4 | Format version | Stays 1 until the first release; versioning policy decided before v0.1 | Accepted |
+| S2-5 | SSE `id` field | Stored; `retry:` and comments not stored | Accepted → ADR 0004 |
