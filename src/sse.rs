@@ -12,6 +12,10 @@ pub struct SseEvent {
     /// The `event:` field, if the event had one. `None` is not the same as `"message"`:
     /// replay leaves the field out, as the provider did.
     pub event: Option<String>,
+    /// The `id:` field, if the event had one (ADR 0004 item 1). Only the event's own
+    /// `id:` line counts: the last-event-ID a browser carries over to later events is not
+    /// repeated on them.
+    pub id: Option<String>,
     /// The `data:` lines joined with `\n`, if the event had any. `Some("")` is an event
     /// with an empty `data:` line.
     pub data: Option<String>,
@@ -24,8 +28,8 @@ const BOM: &[u8] = b"\xEF\xBB\xBF";
 /// Differences from the WHATWG rules, chosen to keep what SDK parsers see:
 /// - An event with an `event:` field but no `data:` line is dispatched (with `data`
 ///   `None`) instead of being dropped. The Anthropic SDKs dispatch such events too.
-/// - `id:` and `retry:` fields are ignored. Anthropic does not send them; storing them
-///   would need a format change (listed as an open question).
+/// - An event with only an `id:` field is dispatched too.
+/// - `retry:` fields are ignored (ADR 0004 item 1 does not store them).
 ///
 /// Comment lines (starting with `:`) are ignored, as are unknown fields. An event that
 /// is not terminated by a blank line when the stream ends is not dispatched, as in the
@@ -37,6 +41,7 @@ pub struct SseParser {
     after_cr: bool,
     first_line_done: bool,
     event: Option<String>,
+    id: Option<String>,
     data: Option<String>,
 }
 
@@ -63,7 +68,7 @@ impl SseParser {
 
     /// Whether bytes of an unfinished event are pending (the stream stopped mid-event).
     pub fn has_partial_event(&self) -> bool {
-        !self.line.is_empty() || self.event.is_some() || self.data.is_some()
+        !self.line.is_empty() || self.event.is_some() || self.id.is_some() || self.data.is_some()
     }
 
     fn end_line(&mut self, out: &mut Vec<SseEvent>) {
@@ -72,9 +77,10 @@ impl SseParser {
             line.drain(..BOM.len());
         }
         if line.is_empty() {
-            if self.event.is_some() || self.data.is_some() {
+            if self.event.is_some() || self.id.is_some() || self.data.is_some() {
                 out.push(SseEvent {
                     event: self.event.take(),
+                    id: self.id.take(),
                     data: self.data.take(),
                 });
             }
@@ -91,6 +97,8 @@ impl SseParser {
         };
         match field {
             "event" => self.event = Some(value.to_owned()),
+            // As in the WHATWG rules, an id containing NUL is ignored.
+            "id" if !value.contains('\0') => self.id = Some(value.to_owned()),
             "data" => match &mut self.data {
                 Some(data) => {
                     data.push('\n');
@@ -104,7 +112,8 @@ impl SseParser {
 }
 
 /// Encodes one event in the canonical form replay serves:
-/// `event: <name>\n`, one `data: <line>\n` per line of data, then a blank line.
+/// `event: <name>\n`, `id: <id>\n`, one `data: <line>\n` per line of data, then a
+/// blank line.
 ///
 /// Parsing the result with [`SseParser`] gives back `event` exactly.
 pub fn encode(event: &SseEvent) -> String {
@@ -112,6 +121,11 @@ pub fn encode(event: &SseEvent) -> String {
     if let Some(name) = &event.event {
         out.push_str("event: ");
         out.push_str(name);
+        out.push('\n');
+    }
+    if let Some(id) = &event.id {
+        out.push_str("id: ");
+        out.push_str(id);
         out.push('\n');
     }
     if let Some(data) = &event.data {
@@ -132,8 +146,14 @@ mod tests {
     fn ev(event: Option<&str>, data: Option<&str>) -> SseEvent {
         SseEvent {
             event: event.map(str::to_owned),
+            id: None,
             data: data.map(str::to_owned),
         }
+    }
+
+    fn with_id(mut event: SseEvent, id: &str) -> SseEvent {
+        event.id = Some(id.to_owned());
+        event
     }
 
     fn parse_chunks(chunks: &[&[u8]]) -> Vec<SseEvent> {
@@ -172,7 +192,7 @@ mod tests {
                     "{\"type\":\"message_start\",\"message\":{\"text\":\"h\u{e9}llo \u{1F600}\"}}",
                 ),
             ),
-            ev(Some("ping"), Some("{\"type\": \"ping\"}")),
+            with_id(ev(Some("ping"), Some("{\"type\": \"ping\"}")), "7"),
             ev(None, Some("first line\n second line")),
             ev(Some("content_block_stop"), None),
             ev(None, Some("[DONE]\n")),
@@ -208,6 +228,19 @@ mod tests {
     }
 
     #[test]
+    fn id_belongs_to_its_own_event() {
+        let out = parse_chunks(&[b"id: 1\ndata: a\n\ndata: b\n\nid: x\0y\ndata: c\n\n"]);
+        assert_eq!(
+            out,
+            vec![
+                with_id(ev(None, Some("a")), "1"),
+                ev(None, Some("b")),
+                ev(None, Some("c"))
+            ]
+        );
+    }
+
+    #[test]
     fn crlf_split_across_chunks_is_one_line_ending() {
         let out = parse_chunks(&[b"data: a\r", b"\n\r", b"\ndata: b\r\n\r\n"]);
         assert_eq!(out, vec![ev(None, Some("a")), ev(None, Some("b"))]);
@@ -219,6 +252,8 @@ mod tests {
             ev(Some(" spaced"), Some(" leading space")),
             ev(None, Some("")),
             ev(Some("error"), Some("{\"type\":\"error\"}")),
+            with_id(ev(None, None), "only-an-id"),
+            with_id(ev(Some("a"), Some("b")), ""),
         ]) {
             let encoded = encode(&event);
             assert_eq!(parse_chunks(&[encoded.as_bytes()]), vec![event]);

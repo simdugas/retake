@@ -123,6 +123,7 @@ impl StreamRecorder {
             let event = StreamEvent {
                 offset,
                 event: sse.event,
+                id: sse.id,
                 data: sse.data,
             };
             self.stage.push(event, &mut ready);
@@ -326,6 +327,7 @@ pub fn replay_body(stream: RecordedStream, pacing: Pacing) -> axum::body::Body {
             tokio::time::sleep_until(r.start + r.pacing.delay(event.offset)).await;
             let encoded = sse::encode(&SseEvent {
                 event: event.event,
+                id: event.id,
                 data: event.data,
             });
             return Some((Ok(bytes::Bytes::from(encoded)), r));
@@ -397,6 +399,7 @@ mod tests {
         let ev = |n: u64| StreamEvent {
             offset: Duration::from_millis(n),
             event: None,
+            id: None,
             data: Some(n.to_string()),
         };
         for stage in [
@@ -423,11 +426,13 @@ mod tests {
                 StreamEvent {
                     offset: Duration::from_millis(0),
                     event: Some("a".into()),
+                    id: Some("e1".into()),
                     data: Some("{}".into()),
                 },
                 StreamEvent {
                     offset: Duration::from_millis(150),
                     event: None,
+                    id: None,
                     data: Some("[DONE]".into()),
                 },
             ],
@@ -448,7 +453,10 @@ mod tests {
         .await
         .unwrap();
         assert!(t.elapsed() < Duration::from_millis(100));
-        assert_eq!(&bytes[..], b"event: a\ndata: {}\n\ndata: [DONE]\n\n");
+        assert_eq!(
+            &bytes[..],
+            b"event: a\nid: e1\ndata: {}\n\ndata: [DONE]\n\n"
+        );
 
         let t = std::time::Instant::now();
         let bytes = collect(replay_body(

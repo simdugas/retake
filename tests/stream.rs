@@ -222,16 +222,19 @@ fn curl_seconds(out: &Path) -> f64 {
         .unwrap()
 }
 
-/// What a client's SSE parser makes of `bytes`, with JSON data parsed for comparison.
-fn client_events(bytes: &[u8]) -> Vec<(Option<String>, Option<Value>)> {
+type ClientEvent = (Option<String>, Option<String>, Option<Value>);
+
+/// What a client's SSE parser makes of `bytes` (name, id, data), with JSON data parsed
+/// for comparison.
+fn client_events(bytes: &[u8]) -> Vec<ClientEvent> {
     let mut parser = SseParser::new();
     let mut events = Vec::new();
     parser.feed(bytes, &mut events);
     events
         .into_iter()
-        .map(|SseEvent { event, data }| {
+        .map(|SseEvent { event, id, data }| {
             let data = data.map(|d| serde_json::from_str(&d).unwrap_or(Value::String(d)));
-            (event, data)
+            (event, id, data)
         })
         .collect()
 }
@@ -529,7 +532,7 @@ async fn odd_payloads_and_chunk_splits_round_trip() {
         sleep(40),
         send("\n\r\ndata: plain text, not JSON\n\ndata: \"a JSON string\"\n\ndata: line one\nda"),
         sleep(40),
-        send("ta: line two\n\nevent: no_data\n\ndata:\n\ndata: null\n\ndata: [DONE]"),
+        send("ta: line two\n\nevent: no_data\n\nid: evt_9\nretry: 3000\ndata:\n\ndata: null\n\ndata: [DONE]"),
         sleep(40),
         send("\n\n"),
     ])
@@ -559,7 +562,7 @@ async fn odd_payloads_and_chunk_splits_round_trip() {
             json!({"data": "a JSON string"}),
             json!({"data_text": "line one\nline two"}),
             json!({"event": "no_data"}),
-            json!({"data_text": ""}),
+            json!({"id": "evt_9", "data_text": ""}),
             json!({"data_text": "null"}),
             json!({"data_text": "[DONE]"}),
         ]
@@ -579,6 +582,8 @@ async fn odd_payloads_and_chunk_splits_round_trip() {
         "{replayed}"
     );
     assert!(replayed.contains("event: no_data\n\n"), "{replayed}");
+    assert!(replayed.contains("id: evt_9\ndata: \n\n"), "{replayed}");
+    assert!(!replayed.contains("retry"), "{replayed}");
 }
 
 /// Writes a take with one streamed exchange whose events span 900 ms.

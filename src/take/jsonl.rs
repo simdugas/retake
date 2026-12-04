@@ -26,7 +26,8 @@
 //!
 //! `offset_ms` counts from the moment the response headers arrived. An event's `data` is
 //! stored like a body: `data` when it parses as JSON, `data_text` otherwise, neither when
-//! the event had no `data:` line; `event` is left out when the event had no name.
+//! the event had no `data:` line; `event` and `id` are left out when the event had no
+//! `event:` or `id:` field.
 //! Records of concurrent exchanges may interleave (ADR 0003 item 7).
 //!
 //! `stream_end` is Retake's own addition: the ADRs do not say how a reader knows a stream
@@ -99,6 +100,8 @@ enum Record {
         offset_ms: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         event: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
         #[serde(flatten)]
         data: StoredData,
     },
@@ -347,6 +350,7 @@ impl TakeWriter for JsonlTakeWriter {
             exchange,
             offset_ms: to_millis(event.offset),
             event: event.event.clone(),
+            id: event.id.clone(),
             data: StoredData::encode(event.data.as_deref()),
         })?;
         self.out.flush()?;
@@ -509,6 +513,7 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
                 exchange,
                 offset_ms,
                 event,
+                id,
                 data,
             } => {
                 let (events, _) = open_stream(&mut responses, exchange)
@@ -516,6 +521,7 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
                 events.push(StreamEvent {
                     offset: Duration::from_millis(offset_ms),
                     event,
+                    id,
                     data: data.decode().with_context(|| format!("line {number}"))?,
                 });
             }
@@ -852,6 +858,7 @@ mod tests {
         StreamEvent {
             offset: Duration::from_millis(ms),
             event: event.map(str::to_owned),
+            id: None,
             data: data.map(str::to_owned),
         }
     }
@@ -864,7 +871,7 @@ mod tests {
     fn streamed_exchange_round_trips_and_interleaves() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("_main.take");
-        let events = vec![
+        let mut events = vec![
             stream_event(
                 0,
                 Some("message_start"),
@@ -877,6 +884,7 @@ mod tests {
             stream_event(254, None, Some("two\nlines")),
             stream_event(255, None, Some("")),
         ];
+        events[1].id = Some("evt_7".into());
         let end = StreamEnd {
             offset: Duration::from_millis(300),
             outcome: StreamOutcome::Complete,
@@ -917,7 +925,8 @@ mod tests {
         assert_eq!(lines[4]["type"], "request", "exchange 1 interleaves");
         assert_eq!(
             lines[6],
-            serde_json::json!({"type": "event", "exchange": 0, "offset_ms": 250, "event": "ping"})
+            serde_json::json!({"type": "event", "exchange": 0, "offset_ms": 250, "event": "ping",
+                "id": "evt_7"})
         );
         assert_eq!(lines[7]["data_text"], "[DONE]");
         assert_eq!(lines[8]["data"], "a JSON string");
@@ -939,6 +948,7 @@ mod tests {
         for (got, want) in got.events.iter().zip(&events) {
             assert_eq!(got.offset, want.offset);
             assert_eq!(got.event, want.event);
+            assert_eq!(got.id, want.id);
             match want.data.as_deref() {
                 Some(d) if d.starts_with('{') => {
                     assert_eq!(
