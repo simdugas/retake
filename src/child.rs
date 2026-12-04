@@ -13,9 +13,11 @@ pub const NOT_EXECUTABLE: i32 = 126;
 ///
 /// Signals (Unix):
 /// - `SIGTERM` and `SIGHUP` sent to `retake` are forwarded to the command.
-/// - `SIGINT` is not forwarded: Ctrl-C in a terminal is delivered by the kernel to the
-///   whole foreground process group, which includes the command, so forwarding it would
-///   deliver it twice. `retake` just keeps waiting for the command to exit.
+/// - `SIGINT` is forwarded only when `retake` is not in its controlling terminal's
+///   foreground process group, or has no controlling terminal. Interactive Ctrl-C is
+///   delivered by the kernel to the whole foreground process group, which includes the
+///   command, so forwarding it as well would deliver it twice. Either way `retake`
+///   itself does not die on it; it keeps waiting for the command to exit.
 ///
 /// A command killed by a signal is reported as `128 + signal number`.
 pub async fn run(command: &[OsString], env: &[(&str, String)]) -> anyhow::Result<i32> {
@@ -108,11 +110,24 @@ mod unix {
         /// The next signal to forward (`None` for one that is only absorbed).
         pub async fn next(&mut self) -> Option<i32> {
             tokio::select! {
-                _ = self.int.recv() => None,
+                _ = self.int.recv() => (!in_terminal_foreground()).then_some(libc::SIGINT),
                 _ = self.term.recv() => Some(libc::SIGTERM),
                 _ = self.hup.recv() => Some(libc::SIGHUP),
             }
         }
+    }
+
+    /// Whether this process is in the foreground process group of its controlling
+    /// terminal, i.e. a terminal Ctrl-C already reached the command directly.
+    fn in_terminal_foreground() -> bool {
+        use std::os::fd::AsRawFd;
+        // Opening /dev/tty fails when there is no controlling terminal.
+        let Ok(tty) = std::fs::File::open("/dev/tty") else {
+            return false;
+        };
+        // SAFETY: plain syscalls on a file descriptor we own for the duration of the call.
+        let (foreground, ours) = unsafe { (libc::tcgetpgrp(tty.as_raw_fd()), libc::getpgrp()) };
+        foreground != -1 && foreground == ours
     }
 
     pub fn forward(pid: u32, sig: i32) {
