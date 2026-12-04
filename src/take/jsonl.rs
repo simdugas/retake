@@ -3,10 +3,14 @@
 //! One record per line:
 //!
 //! ```text
-//! {"type":"header","format":1,"test_id":"_main","recorded_at":"2026-12-04T10:00:00.000Z","run_exit":0}
+//! {"type":"header","format":1,"test_id":"_main","recorded_at":"2026-12-04T10:00:00.000Z"}
 //! {"type":"request","exchange":0,"provider":"anthropic","method":"POST","path":"/v1/messages","headers":[["content-type","application/json"]],"body":{...}}
 //! {"type":"response","exchange":0,"status":200,"headers":[["content-type","application/json"]],"body":{...}}
+//! {"type":"footer","run_exit":0}
 //! ```
+//!
+//! The footer is written last, when the recording finishes; a take without one is
+//! incomplete (ADR 0001 item 4).
 //!
 //! Bodies that parse as JSON are stored as JSON values (`body`), so key order and
 //! whitespace are not preserved but values are, numbers included (serde_json's
@@ -14,7 +18,7 @@
 //! `body_text`; an empty body has neither key. Bodies that are not UTF-8 are refused
 //! (ADR 0005 item 9 says unscannable content is withheld; withholding is a later slice).
 
-use super::{Take, TakeHeader, TakeStore, TakeWriter};
+use super::{Take, TakeFooter, TakeHeader, TakeStore, TakeWriter};
 use crate::exchange::{Exchange, Headers, Provider, Request, Response};
 use anyhow::{Context, bail};
 use bytes::Bytes;
@@ -42,7 +46,6 @@ enum Record {
         format: u32,
         test_id: String,
         recorded_at: String,
-        run_exit: Option<i32>,
     },
     Request {
         exchange: usize,
@@ -61,6 +64,9 @@ enum Record {
         headers: Headers,
         #[serde(flatten)]
         body: StoredBody,
+    },
+    Footer {
+        run_exit: i32,
     },
 }
 
@@ -117,7 +123,6 @@ impl TakeStore for JsonlTakeStore {
             path: path.to_owned(),
             partial,
             out: BufWriter::new(file),
-            header: header.clone(),
             next_exchange: 0,
         };
         writer.write_line(&header_record(header)?)?;
@@ -141,7 +146,6 @@ pub struct JsonlTakeWriter {
     path: PathBuf,
     partial: PathBuf,
     out: BufWriter<File>,
-    header: TakeHeader,
     next_exchange: usize,
 }
 
@@ -182,40 +186,19 @@ impl TakeWriter for JsonlTakeWriter {
         Ok(())
     }
 
-    /// Writes the final take: the header again, now with `run_exit`, followed by every
-    /// other line of the `.partial`, streamed (not loaded into memory). The result goes
-    /// to `<path>.finishing` and is renamed over `<path>`; the `.partial` is then removed.
+    /// Appends the footer, syncs the `.partial` to disk and renames it over `<path>`
+    /// (ADR 0003 item 2).
     fn finish(mut self: Box<Self>, run_exit: i32) -> anyhow::Result<()> {
+        self.write_line(&Record::Footer { run_exit })?;
         self.out.flush()?;
         self.out.get_ref().sync_all()?;
-
-        let finishing = with_suffix(&self.path, ".finishing");
-        {
-            let mut header = self.header.clone();
-            header.run_exit = Some(run_exit);
-            let mut out = BufWriter::new(
-                File::create(&finishing)
-                    .with_context(|| format!("cannot create {}", finishing.display()))?,
-            );
-            let mut line = serde_json::to_vec(&header_record(&header)?)?;
-            line.push(b'\n');
-            out.write_all(&line)?;
-
-            let mut input = BufReader::new(File::open(&self.partial)?);
-            let mut skipped = Vec::new();
-            input.read_until(b'\n', &mut skipped)?; // the provisional header
-            std::io::copy(&mut input, &mut out)?;
-            out.flush()?;
-            out.get_ref().sync_all()?;
-        }
-        std::fs::rename(&finishing, &self.path).with_context(|| {
+        std::fs::rename(&self.partial, &self.path).with_context(|| {
             format!(
                 "cannot rename {} to {}",
-                finishing.display(),
+                self.partial.display(),
                 self.path.display()
             )
         })?;
-        std::fs::remove_file(&self.partial)?;
         Ok(())
     }
 }
@@ -228,7 +211,6 @@ fn header_record(header: &TakeHeader) -> anyhow::Result<Record> {
             .clone()
             .unwrap_or_else(|| MAIN_TEST_ID.to_owned()),
         recorded_at: format_time(header.recorded_at)?,
-        run_exit: header.run_exit,
     })
 }
 
@@ -238,13 +220,19 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// Parses a take. A last line without a trailing newline that does not parse is a
-/// truncated write and is dropped (ADR 0001 consequences); so is a trailing exchange
-/// whose response record never made it to disk. Any other bad line is an error.
+/// Parses a take.
+///
+/// A finished take ends with a footer, and every exchange in it must be complete. A take
+/// without a footer is incomplete (ADR 0001 item 4): it still loads, with
+/// [`Take::footer`] `None`, so replay can warn. In that case a last line without a
+/// trailing newline that does not parse (an interrupted write) is dropped, and so is a
+/// trailing exchange whose response never made it to disk. Any other bad line, or any
+/// record after the footer, is an error.
 fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
     let mut header = None;
     let mut requests: BTreeMap<usize, Request> = BTreeMap::new();
     let mut responses: BTreeMap<usize, Response> = BTreeMap::new();
+    let mut footer = None;
 
     let mut line = Vec::new();
     let mut number = 0;
@@ -259,6 +247,9 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
         if text.is_empty() {
             continue;
         }
+        if footer.is_some() {
+            bail!("line {number}: records after the footer");
+        }
         let record: Record = match serde_json::from_slice(text) {
             Ok(r) => r,
             Err(_) if !complete => break,
@@ -269,7 +260,6 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
                 format,
                 test_id,
                 recorded_at,
-                run_exit,
             } => {
                 if number != 1 {
                     bail!("line {number}: header record must be the first line");
@@ -281,7 +271,6 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
                     recorded_at: parse_time(&recorded_at)
                         .with_context(|| format!("line {number}: recorded_at"))?,
                     test_id: (test_id != MAIN_TEST_ID).then_some(test_id),
-                    run_exit,
                 });
             }
             Record::Request {
@@ -322,6 +311,7 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
                     bail!("line {number}: duplicate response for exchange {exchange}");
                 }
             }
+            Record::Footer { run_exit } => footer = Some(TakeFooter { run_exit }),
         }
         if header.is_none() {
             bail!("line 1 is not a header record");
@@ -334,14 +324,19 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
     for (index, request) in requests {
         match responses.remove(&index) {
             Some(response) => exchanges.push(Exchange { request, response }),
-            None if Some(index) == last => {} // truncated final exchange
+            // An interrupted recording can stop between request and response.
+            None if footer.is_none() && Some(index) == last => {}
             None => bail!("exchange {index} has a request but no response"),
         }
     }
     if let Some(index) = responses.keys().next() {
         bail!("exchange {index} has a response but no request");
     }
-    Ok(Take { header, exchanges })
+    Ok(Take {
+        header,
+        exchanges,
+        footer,
+    })
 }
 
 /// `2026-12-04T10:00:00.123Z` (UTC, millisecond precision).
@@ -436,7 +431,6 @@ mod tests {
         TakeHeader {
             recorded_at: at,
             test_id: None,
-            run_exit: None,
         }
     }
 
@@ -460,7 +454,7 @@ mod tests {
         let take = store.load(&path).unwrap();
         assert_eq!(take.header.recorded_at, at);
         assert_eq!(take.header.test_id, None);
-        assert_eq!(take.header.run_exit, Some(3));
+        assert_eq!(take.footer, Some(TakeFooter { run_exit: 3 }));
         assert_eq!(take.exchanges.len(), 2);
         for (i, got) in take.exchanges.iter().enumerate() {
             let want = exchange(i as u32);
@@ -483,7 +477,7 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("12345678901234567890123"), "{text}");
         assert!(text.contains("0.10"), "{text}");
-        assert_eq!(text.lines().count(), 3);
+        assert_eq!(text.lines().count(), 4, "header, request, response, footer");
     }
 
     #[test]
@@ -507,7 +501,30 @@ mod tests {
     }
 
     #[test]
-    fn tolerates_truncated_last_line_and_exchange() {
+    fn footer_is_last_line_and_marks_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("_main.take");
+        let mut w = JsonlTakeStore
+            .create(&path, &header(SystemTime::now()))
+            .unwrap();
+        w.append(&exchange(0)).unwrap();
+        w.finish(5).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let last: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        assert_eq!(last, serde_json::json!({"type": "footer", "run_exit": 5}));
+        let first: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        assert!(
+            first.get("run_exit").is_none(),
+            "header carries no run_exit"
+        );
+
+        // Records after the footer are an error.
+        let extra = format!("{text}{}\n", text.lines().nth(1).unwrap());
+        assert!(parse(extra.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn take_without_footer_is_incomplete_and_tolerates_truncation() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("_main.take");
         let mut w = JsonlTakeStore
@@ -515,12 +532,17 @@ mod tests {
             .unwrap();
         w.append(&exchange(0)).unwrap();
         w.append(&exchange(1)).unwrap();
-        w.finish(0).unwrap();
-        let full = std::fs::read(&path).unwrap();
+        // Simulate a crash: never finish, read the .partial.
+        drop(w);
+        let full = std::fs::read(with_suffix(&path, ".partial")).unwrap();
 
-        // Cut inside the last (response) line: exchange 1 is incomplete and dropped.
-        let cut = &full[..full.len() - 10];
-        let take = parse(cut).unwrap();
+        let take = parse(&full[..]).unwrap();
+        assert_eq!(take.footer, None);
+        assert_eq!(take.exchanges.len(), 2);
+
+        // Cut inside the last (response) line: no crash, exchange 1 is dropped.
+        let take = parse(&full[..full.len() - 10]).unwrap();
+        assert_eq!(take.footer, None);
         assert_eq!(take.exchanges.len(), 1);
 
         // A complete but corrupt line in the middle is an error.

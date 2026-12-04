@@ -70,7 +70,6 @@ async fn record(args: RecordArgs, backends: &Backends) -> anyhow::Result<i32> {
     let header = TakeHeader {
         recorded_at: SystemTime::now(),
         test_id: None,
-        run_exit: None,
     };
     let writer = backends.store.create(&path, &header)?;
     let writer = Arc::new(Mutex::new(Some(writer)));
@@ -134,11 +133,19 @@ async fn replay(args: ReplayArgs, backends: &Backends) -> anyhow::Result<i32> {
         .store
         .load(&path)
         .map_err(|e| e.context(format!("cannot load {}", path.display())))?;
-    if let Some(exit) = take.header.run_exit.filter(|&c| c != 0) {
-        eprintln!(
-            "retake: warning: {} was recorded from a run that exited with {exit}",
-            path.display()
-        );
+    match &take.footer {
+        None => eprintln!(
+            "retake: warning: {} is incomplete (no footer record): its recording did not \
+             finish; replaying the {} complete exchange(s) it holds",
+            path.display(),
+            take.exchanges.len()
+        ),
+        Some(footer) if footer.run_exit != 0 => eprintln!(
+            "retake: warning: {} was recorded from a run that exited with {}",
+            path.display(),
+            footer.run_exit
+        ),
+        Some(_) => {}
     }
     let matcher = (backends.matcher)(take)?;
     let matcher = Arc::new(Mutex::new(matcher));

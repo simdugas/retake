@@ -26,10 +26,15 @@ pub struct TakeHeader {
     pub recorded_at: SystemTime,
     /// The runner's full test ID (ADR 0002 item 3). `None` for `_main.take`.
     pub test_id: Option<String>,
-    /// Exit code of the wrapped command (ADR 0002 item 6). `None` while recording; the
-    /// writer learns it in [`TakeWriter::finish`]. A command killed by a signal reports
-    /// `128 + signal number`.
-    pub run_exit: Option<i32>,
+}
+
+/// What the footer record (ADR 0001 item 4) holds: facts only known when the recording
+/// ends. Its presence marks a finished take.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TakeFooter {
+    /// Exit code of the wrapped command (ADR 0002 item 6). A command killed by a signal
+    /// reports `128 + signal number`.
+    pub run_exit: i32,
 }
 
 /// A fully loaded take, as replay needs it.
@@ -39,6 +44,9 @@ pub struct Take {
     /// Exchanges in recorded (file) order. The position in this vector is the exchange's
     /// identity for the matcher (ADR 0007 item 6: earliest recorded is served first).
     pub exchanges: Vec<Exchange>,
+    /// `None` when the take has no footer: it is incomplete (ADR 0001 item 4), e.g. the
+    /// recording crashed or the file was cut short.
+    pub footer: Option<TakeFooter>,
 }
 
 /// Opens takes for writing and reading.
@@ -52,10 +60,7 @@ pub trait TakeStore: Send + Sync {
     /// Must honour:
     /// - ADR 0003 item 2: write to `<path>.partial`; the existing take at `path` stays
     ///   untouched until [`TakeWriter::finish`].
-    /// - ADR 0001 item 4: the header record is the first line. `header.run_exit` is `None`
-    ///   here; it is only known in [`TakeWriter::finish`], so how it reaches a header that
-    ///   is already on disk (e.g. rewriting the first line while renaming) is the
-    ///   writer's choice.
+    /// - ADR 0001 item 4: the header record is the first line.
     /// - ADR 0001 item 6: `--compress zstd` (not plumbed yet) selects `.take.zst`.
     ///
     /// The caller has already applied the replace guard (ADR 0002 item 6); `create` must
@@ -69,7 +74,9 @@ pub trait TakeStore: Send + Sync {
     ///   records sharing an exchange index; JSON bodies come back as semantically equal
     ///   bytes (key order and whitespace may differ, number precision may not).
     /// - ADR 0001 item 6: detect zstd by magic bytes first, extension second.
-    /// - ADR 0001 consequences: a truncated last line is detected and dropped.
+    /// - ADR 0001 item 4: a take without a footer is incomplete ([`Take::footer`] is
+    ///   `None`); loading still succeeds so replay can warn. A truncated last line is
+    ///   dropped rather than failing the load.
     ///
     /// Returns an error (not a panic) when the take does not exist or cannot be parsed;
     /// replay reports it and exits.
@@ -97,8 +104,8 @@ pub trait TakeWriter: Send {
     /// Ends the recording after the wrapped command exited with `run_exit`.
     ///
     /// Must honour:
-    /// - ADR 0002 item 6: `_main.take` is always kept, even when `run_exit != 0`, and
-    ///   `run_exit` is recorded in the header.
+    /// - ADR 0001 item 4, ADR 0002 item 6: append the footer record with `run_exit`;
+    ///   `_main.take` is always kept, even when `run_exit != 0`.
     /// - ADR 0003 item 2: rename `<path>.partial` to `<path>`, replacing the old take.
     /// - ADR 0005 item 8 (later slice): final secret scan before the rename.
     fn finish(self: Box<Self>, run_exit: i32) -> anyhow::Result<()>;

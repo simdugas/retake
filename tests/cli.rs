@@ -160,10 +160,11 @@ async fn record_then_replay_with_upstream_stopped() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(lines.len(), 5);
+    assert_eq!(lines.len(), 6);
     assert_eq!(lines[0]["type"], "header");
     assert_eq!(lines[0]["test_id"], "_main");
-    assert_eq!(lines[0]["run_exit"], 0);
+    assert!(lines[0].get("run_exit").is_none());
+    assert_eq!(lines[5], json!({"type": "footer", "run_exit": 0}));
     assert!(!takes.join("_main.take.partial").exists());
 
     // Replay, in the opposite order, with a live "upstream" that must see no traffic.
@@ -246,6 +247,34 @@ async fn replay_without_match_returns_provider_style_400() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn replay_warns_about_take_without_footer() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    record_one(&takes, dir.path()).await;
+    let take = takes.join("_main.take");
+    let text = std::fs::read_to_string(&take).unwrap();
+    let without_footer: Vec<&str> = text.lines().take(text.lines().count() - 1).collect();
+    std::fs::write(&take, without_footer.join("\n") + "\n").unwrap();
+
+    let out_file = dir.path().join("out.json");
+    let script = post(&messages_body("turn 1"), &out_file);
+    let out = run(retake()
+        .args(["replay", "--takes-dir"])
+        .arg(&takes)
+        .args(["--", "sh", "-c", &script]));
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(read_json(&out_file), reply(1));
+    let err = stderr(&out);
+    assert!(
+        err.contains(&format!(
+            "warning: {} is incomplete (no footer record)",
+            take.display()
+        )),
+        "{err}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn exit_codes_propagate_and_failed_runs_are_kept() {
     let dir = tempfile::tempdir().unwrap();
     let takes = dir.path().join("takes");
@@ -256,9 +285,10 @@ async fn exit_codes_propagate_and_failed_runs_are_kept() {
         .args(["--", "sh", "-c", "exit 7"]));
     assert_eq!(out.status.code(), Some(7));
     let take = std::fs::read_to_string(takes.join("_main.take")).unwrap();
-    let header: Value = serde_json::from_str(take.lines().next().unwrap()).unwrap();
+    let footer: Value = serde_json::from_str(take.lines().last().unwrap()).unwrap();
     assert_eq!(
-        header["run_exit"], 7,
+        footer,
+        json!({"type": "footer", "run_exit": 7}),
         "kept with the exit code (ADR 0002 item 6)"
     );
 
