@@ -1,6 +1,6 @@
 # 0003. Cassette write lifecycle
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-11-30
 - Deciders: project owner
 

@@ -1,6 +1,6 @@
 # 0006. Plugin–proxy control protocol
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-01
 - Deciders: project owner
 

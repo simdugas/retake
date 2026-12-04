@@ -1,6 +1,6 @@
 # 0002. Cassette granularity and naming
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-11-30
 - Deciders: project owner
 
