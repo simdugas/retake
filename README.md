@@ -1,0 +1,170 @@
+# Retake
+
+Retake records real LLM API exchanges into "take" files and replays them
+deterministically in tests, for any language or SDK.
+
+Tests of LLM agents that call a live API are flaky (the model answers differently from
+run to run), slow, cost money on every run, and need an API key wherever they run,
+including CI. Retake runs your test command once against the real API and records every
+request and response. After that, the same command replays from the recording: no
+network, no API key, and the same responses every time.
+
+Retake is early. It is not yet ready for real projects: in particular, redaction is not
+implemented yet, so review take files before committing them. See [Status](#status).
+
+## Quick start
+
+The repository includes a small Anthropic agent, [`examples/refund/main.rs`](examples/refund/main.rs),
+that uses tools to look up and refund an order, and a take recorded from it,
+[`examples/refund/_main.take`](examples/refund/_main.take).
+
+Build Retake and the example:
+
+```sh
+cargo build --examples
+```
+
+### Replay (no API key)
+
+```sh
+env -u ANTHROPIC_API_KEY ANTHROPIC_MODEL=claude-haiku-5-5 \
+  ./target/debug/retake replay --takes-dir examples/refund -- ./target/debug/examples/refund
+```
+
+The agent runs as usual, but every API response comes from the take:
+
+```text
+> refund half of order 100
+> (thinking)
+> [get_order {"id":100}]
+>  {"id":100,"status":"Arrived","total":8000,"refund":0}
+> (thinking)
+> [refund_order {"amount":4000,"id":100}]
+>  order 100 refunded 4000 cents
+> I refunded half of order 100: $40.00 (4000 cents) of its $80.00 total. The order had no previous refunds.
+retake: replayed 3 exchange(s) from examples/refund/_main.take
+```
+
+`ANTHROPIC_MODEL` must match the recording because the model is part of each request.
+If a request differs from what was recorded, Retake answers it with an error, explains
+the difference, and the run exits non-zero. For example, with
+`ANTHROPIC_MODEL=claude-sonnet-5-5`:
+
+```text
+retake: no recorded response for POST /v1/messages (retake_no_match):
+closest recorded exchange is #0 (first 1 of 1 message(s) identical); it differs in:
+  body model: recorded "claude-haiku-5-5", request "claude-sonnet-5-5"
+...
+retake: replay failed: 1 request(s) had no recorded response (1 unmatched, 0 exhausted)
+```
+
+### Record (needs an API key)
+
+```sh
+ANTHROPIC_API_KEY=... ANTHROPIC_MODEL=claude-haiku-5-5 \
+  ./target/debug/retake record --takes-dir my-takes -- ./target/debug/examples/refund
+```
+
+This makes real, billed API calls and writes `my-takes/_main.take`. Recording over an
+existing take asks for confirmation on a terminal; elsewhere it needs `--yes` (or
+`RETAKE_ASSUME_YES=1`).
+
+### The take file
+
+A take is a JSON Lines file, one record per line:
+
+- a **header** with the format version, the test ID and when it was recorded;
+- for each exchange, a **request** record (method, path, allow-listed headers, JSON body)
+  and a **response** record (status, allow-listed headers, body);
+- a **footer** with the wrapped command's exit code. A take without a footer is
+  incomplete, and replay refuses it.
+
+Abridged, from `examples/refund/_main.take`:
+
+```text
+{"type":"header","format":1,"test_id":"_main","recorded_at":"2026-12-04T16:08:38.386Z"}
+{"type":"request","exchange":0,"provider":"anthropic","method":"POST","path":"/v1/messages","headers":[["anthropic-version","2026-10-21"],["content-type","application/json"],["accept","*/*"]],"body":{"max_tokens":1024,"messages":[...],"model":"claude-haiku-5-5","tools":[...]}}
+{"type":"response","exchange":0,"status":200,"headers":[["content-type","application/json"],["request-id","req_..."]],"body":{...}}
+...
+{"type":"footer","run_exit":0}
+```
+
+## How it works
+
+`retake record -- <cmd>` and `retake replay -- <cmd>` start a local HTTP proxy, then run
+`<cmd>` with `ANTHROPIC_BASE_URL` pointing at it. Anthropic SDKs, and the example agent,
+read that variable, so the command needs no changes and can be in any language: a test
+runner, a script, or a binary.
+
+- **Record**: the proxy forwards each request to the real API (your
+  `ANTHROPIC_BASE_URL` if you had one set, else `https://api.anthropic.com`) and appends
+  the request and response to the take.
+- **Replay**: the proxy never contacts the network. It matches each incoming request
+  against the recorded ones by content (method, path, query, the relevant headers and
+  the JSON body, ignoring key order and whitespace) and returns the recorded response.
+  A request with no match, or more requests than were recorded, fails the run with a
+  description of the closest recorded exchange. If `ANTHROPIC_API_KEY` is unset, the
+  command gets a placeholder so SDKs that require a key still start.
+- **Headers**: only allow-listed headers are stored. API keys, other authentication
+  headers and cookies are never written to a take.
+
+The exit code is the wrapped command's, or non-zero when the command succeeded but
+Retake's part of the run failed.
+
+## Status
+
+Slice 1 supports today:
+
+- `retake record` and `retake replay` wrapping any command, with one take per run
+  (`_main.take`) in `--takes-dir` (default `tests/takes`).
+- The Anthropic Messages API, without streaming.
+- Content matching with mismatch descriptions, and the header allow-list.
+
+Roadmap, in order:
+
+1. Streaming responses.
+2. A pytest plugin, with one take per test.
+3. Redaction of secrets and personal data in recorded bodies.
+4. Normalization rules, so that values that change on every run (IDs, timestamps) can
+   still match.
+5. A first release.
+
+## Design
+
+The design decisions are recorded as Architecture Decision Records in
+[`docs/adr/`](docs/adr/README.md), covering the take storage model, take granularity and
+naming, the write lifecycle, stream representation, redaction, the plugin–proxy
+protocol, replay matching and normalization rules.
+
+## Prior art
+
+The closest existing tool is `rig-cassette`, part of the
+[Rig](https://github.com/0xPlaygrounds/rig) project. It is a Rust library for recording
+and replaying LLM exchanges in Rig's own test suite. Retake differs in that it wraps any
+test command and works with any language's SDK through a local proxy, and it matches
+requests by content and reports mismatches as readable diffs.
+
+## Building
+
+Retake builds with stable Rust:
+
+```sh
+cargo build
+cargo test
+```
+
+The HTTP client uses reqwest's rustls backend, which depends on `aws-lc-rs`, so a C
+compiler is needed to build.
+
+## Licence
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for
+inclusion in this work by you, as defined in the Apache-2.0 license, shall be dual
+licensed as above, without any additional terms or conditions.
