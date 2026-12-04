@@ -14,5 +14,6 @@ Status values: Proposed → Accepted → (Superseded by NNNN | Deprecated).
 | [0005](0005-redaction-guarantees.md) | Redaction guarantees | Proposed |
 | [0006](0006-plugin-proxy-control-protocol.md) | Plugin–proxy control protocol | Proposed |
 | [0007](0007-identity-and-replay-matching.md) | Identity and replay matching | Proposed |
+| [0008](0008-matcher-normalization-rules.md) | Matcher normalization rules | Proposed |
 
 Working notes and open questions: [decision-log.md](decision-log.md).

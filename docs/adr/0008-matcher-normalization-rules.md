@@ -1,0 +1,142 @@
+# 0008. Matcher normalization rules
+
+- Status: Proposed
+- Date: 2026-12-04
+- Deciders: project owner
+
+## Context
+
+ADR 0007 matches a request to a recorded exchange when their canonical JSON bodies are
+equal. Real agents put content in requests that legitimately differs between runs: dates
+in system prompts that time freezing cannot reach (ADR 0006), UUIDs and nonces the agent
+generates, temporary paths, tool lists built from unordered sets, JSON serialized into
+strings by different libraries, and Windows line endings. Without normalization these are
+mismatches. With normalization that is too loose, Retake serves the wrong response
+silently. These rules must balance both risks.
+
+Take files are raw (ADR 0001), so normalization happens at replay time and changing a rule
+affects every existing take immediately.
+
+## Decision
+
+### Mechanism
+
+1. **Rules normalize values; they do not remove fields.** A rule is a regex replacement
+   applied to string values before comparison. Ignoring a field entirely is a rule that
+   replaces the whole value with a constant.
+2. **Rules are applied to both sides alike**: the recorded request and the incoming request
+   are normalized the same way, then compared.
+3. **Placeholders are numbered by first appearance, counted per request.** The first
+   distinct value a rule replaces becomes `<UUID_1>`, the next distinct value `<UUID_2>`,
+   and repeats of the same value reuse the same number. This keeps *which values are equal*
+   while ignoring *what they are*, so an agent that wrongly generates a new ID where it
+   should reuse one still mismatches. Numbering is computed separately on each side.
+4. **Regex syntax is that of the Rust `regex` crate**: matching is guaranteed linear-time,
+   and look-around and backreferences are not supported. This is documented.
+
+### Where rules point
+
+5. **Rules select locations in Retake's normalized model**, which is provider-neutral:
+   `system`, `user_messages`, `assistant_messages`, `tool_results`, `tool_call_args`,
+   `tool_definitions` (the initial set).
+6. **Raw-body paths are an escape hatch** for fields the normalized model does not
+   represent. Raw paths are provider-specific.
+
+### Where rules live
+
+7. **Rules live only in `retake.toml`.** There are no per-test or per-take rules.
+8. **Each rule may limit itself to tests** with an optional `tests` list of globs on test
+   IDs; without it, a rule applies to all tests.
+
+```toml
+[[match.rules]]
+name    = "prompt-date"
+select  = "system"
+pattern = '\d{4}-\d{2}-\d{2}'
+replace = "DATE"                                  # becomes <DATE_1>, <DATE_2>, ...
+tests   = ["tests/agent/test_booking.py::*"]      # optional
+
+[[match.rules]]
+name      = "price-noise"
+select    = "tool_results"
+tolerance = 1e-9                                  # numeric tolerance, see item 16
+```
+
+### Built-in normalizers
+
+9. **Built-ins ship on by default and can be turned off or re-scoped in `retake.toml`:**
+
+   | Built-in | Default |
+   |---|---|
+   | `uuid` | On, everywhere |
+   | `iso-timestamp` | On, except in `user_messages` |
+   | `temp-path` (`/tmp/…`, `/var/folders/…`, Windows temp) | On, everywhere |
+   | `iso-date` | Off |
+   | `unix-timestamp` | Off (any 10-digit number would match) |
+
+### Structural normalization
+
+10. **Line endings: CRLF is normalized to LF in every string, on by default.** Other
+    whitespace is compared exactly.
+11. **Embedded JSON in tool results is canonicalized, on by default.** A string in
+    `tool_results` that parses as a JSON object or array is compared in canonical form;
+    regex rules then run on that form. Other strings are not parsed.
+12. **`tool_definitions` is compared as an unordered collection, on by default.** Users can
+    declare other arrays unordered (`unordered = ["…"]`).
+13. **Numeric tolerance is opt-in per rule** (`tolerance = …`), applies to JSON numbers
+    only, and is never on by default.
+
+### Guards and visibility
+
+14. **A rule that makes different recordings indistinguishable is an error.** When a take is
+    loaded, Retake normalizes every recorded request. If two requests with different raw
+    bodies and different responses normalize to the same value, replay refuses and names
+    the rule(s) and the two exchanges. The fix is to narrow the rule (e.g. with `tests`).
+15. **Rule-dependent matches are reported.** The run summary counts exact matches and
+    matches that needed rules, per rule. `--verbose` shows each raw difference a rule hid.
+16. **Rules that never fire are not reported.**
+17. **`retake diff` shows normalized values only.** Differences hidden by rules do not
+    appear in diffs; `--verbose` replay output is where they can be inspected.
+
+## Alternatives considered
+
+- **Separate "drop field" rules.** Two mechanisms where one suffices.
+- **Raw-body paths as the main form.** Precise but provider-specific: a team using two
+  providers writes every rule twice.
+- **Rules that apply to every string with no location.** Easiest to write and easiest to
+  make too broad.
+- **Per-test rules (plugin decorators) or per-take rules (take header).** More local, but
+  scatters matching behaviour across code and files; the `tests` filter gives locality
+  inside one file.
+- **Built-ins off by default.** Safest, but every new user hits mismatch errors before
+  configuring anything. Risky built-ins (`iso-date`, `unix-timestamp`) are off instead.
+- **Plain placeholders (`<UUID>`).** Would hide bugs where an agent should reuse an ID but
+  generates a new one.
+- **A regex dialect with look-around and backreferences.** More expressive, but without a
+  linear-time guarantee a pathological pattern can hang a test run.
+- **Warning about rules that never fire.** Considered for catching typos in selectors and
+  patterns; rejected as noise.
+- **Warning only when rules collapse different recordings.** Would still serve the wrong
+  response in exactly the case the check detects.
+- **`retake diff` showing raw values with rule-hidden differences dimmed and labelled**, or
+  normalized values with `--show-hidden`. Considered; normalized-only diffs were chosen.
+- **Canonicalizing embedded JSON everywhere.** Would also erase formatting differences in
+  user and system text, where they may matter.
+- **Trimming trailing whitespace by default.** Occasionally meaningful in exact-format
+  prompts.
+- **A default numeric tolerance.** Would hide real changes to amounts and quantities.
+
+## Consequences
+
+- Positive: common sources of flaky replays (dates, UUIDs, temp paths, set ordering,
+  serializer differences, CRLF) work without configuration; the provably dangerous case
+  (rules collapsing distinct recordings) is an error; one file holds all matching behaviour.
+- Negative: built-ins on by default can hide a meaningful change that happens to look like a
+  UUID, timestamp or temp path; reviewers cannot see rule-hidden differences in
+  `retake diff`, only in `--verbose` replay output; a typo in a rule fails silently (no
+  unused-rule warning); numeric tolerance cannot be applied by normalizing to a single
+  value, so candidate lookup must compare pairwise when tolerance rules are active.
+- Follow-ups: the order in which built-ins and user rules apply when they overlap; the
+  traversal order used for placeholder numbering (after unordered arrays are sorted); raw
+  path syntax (JSON Pointer or JSONPath); the full list of normalized-model selectors and
+  how each provider maps to them; how built-ins are re-scoped in `retake.toml`.

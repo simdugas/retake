@@ -127,3 +127,28 @@ All control-protocol decisions captured in ADR 0006.
 | R1 | `resource` records on replay | Informational only; `retake cleanup` ignores replay runs | Accepted |
 
 All Identity decisions captured in ADR 0007.
+
+## Matcher ignore rules — Round 1 (2026-12-03)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| M1 | What a rule does | Mostly normalization (regex replacement within values before comparing) | Accepted — whether "drop field" exists, see N1 |
+| M2 | Rule locations | Normalized-model selectors as the main form, raw-body paths as an escape hatch | Accepted |
+| M3 | Where rules live | `retake.toml` only (no per-test or per-take rules) | Accepted — scoping within the file, see N2 |
+| M4 | Built-in normalizers | On by default, customizable | Accepted — which ones and where, see N3 |
+| N1 | Dropping fields | No separate mechanism: dropping = normalizing the whole value to a constant | Accepted |
+| N2 | Scoping in `retake.toml` | Optional `tests` filter (glob on test IDs) per rule; default all tests | Accepted |
+| N3 | Built-ins | `uuid` on everywhere; `iso-timestamp` on except in user messages; `temp-path` on everywhere; `iso-date` and `unix-timestamp` off by default | Accepted |
+| N4 | Placeholders | Numbered by first appearance, counted per request (`<UUID_1>`, `<UUID_2>`; repeats reuse the number) | Accepted |
+| N5 | Regex dialect | Rust `regex` syntax: linear-time guarantee, no look-around or backreferences; documented | Accepted |
+| G1 | Visibility of rule-dependent matches | Run summary counts exact vs rule-dependent matches per rule; `--verbose` shows each raw difference a rule hid | Accepted |
+| G2 | Rules that never fire | No warning | Accepted |
+| G3 | Rules collapsing different recordings | Error at take load when normalization makes requests with different raw bodies and different responses identical; names rule and exchanges | Accepted |
+| G4 | Symmetry | Rules applied to recorded and incoming requests alike; numbering computed per request on each side | Accepted |
+| G5 | `retake diff` presentation | Normalized values only; differences hidden by rules are not shown (replay `--verbose` from G1 still reveals them) | Accepted |
+| S1 | Unordered arrays | `unordered = [...]` rule type; `tool_definitions` unordered by default | Accepted |
+| S2 | Embedded JSON | Strings in `tool_results` that parse as JSON object/array compared canonically, on by default | Accepted |
+| S3 | Line endings | CRLF → LF everywhere, on by default; other whitespace exact | Accepted |
+| S4 | Numeric tolerance | Opt-in per rule, JSON numbers only, never default | Accepted |
+
+All matcher decisions captured in ADR 0008.

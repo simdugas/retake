@@ -50,8 +50,8 @@ authenticated.
 8. **Time freezing (opt-in).** Each plugin provides a helper that freezes the clock at
    `recorded_at` during replay, using the language's standard tools (e.g. `time-machine` or
    `freezegun` in Python, fake timers in Jest/Vitest). In record mode the helper does
-   nothing. Time-dependent content that freezing cannot reach is handled by matcher ignore
-   rules (future matching ADR).
+   nothing. Time-dependent content that freezing cannot reach is handled by normalization
+   rules (ADR 0008).
 9. **`POST /_retake/v1/test/end`** with `{id, outcome}`, where `outcome` is `passed` or
    `failed`. The call is **synchronous**: the plugin waits for the acknowledgement.
 10. **Every LLM request still carries the test ID** in a request header (provisional name

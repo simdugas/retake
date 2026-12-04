@@ -38,7 +38,7 @@ Several earlier decisions constrain this:
 ### Choosing an exchange
 
 4. **A request matches a recorded exchange** when method, path and query string are equal,
-   the canonical JSON bodies are equal (ADR 0001; future matcher ignore rules apply), and
+   the canonical JSON bodies are equal (ADR 0001), after normalization rules (ADR 0008), and
    the headers that count for matching agree (items 13–16).
 5. **Candidates are all unused exchanges in the take, in any order.** Ordering is not
    required, so parallel sub-agents replay correctly.
@@ -130,9 +130,9 @@ Several earlier decisions constrain this:
   fail visibly; mismatch errors point at the divergence; SDK upgrades do not invalidate
   every take; cross-take ID breakage is caught before it reaches the repository.
 - Negative: content matching is stricter than order matching for intentionally varied
-  requests (timestamps, random IDs in prompts) until matcher ignore rules exist; runs with
+  requests not covered by normalization rules (ADR 0008); runs with
   session dependents finalize late, so a crash needs `retake finalize`; partial re-records
   are refused when they would break dependents.
-- Follow-ups: matcher ignore rules and normalizers (future matching ADR); query-string
+- Follow-ups: query-string
   comparison rules (parameter order); how `retake diff` presents derived conversations;
   ID-placeholder rewriting as a later option.
