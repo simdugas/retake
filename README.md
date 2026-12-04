@@ -21,7 +21,7 @@ that uses tools to look up and refund an order, and a take recorded from it,
 Build Retake and the example:
 
 ```sh
-cargo build --examples
+cargo build --bins --examples
 ```
 
 ### Replay (no API key)
