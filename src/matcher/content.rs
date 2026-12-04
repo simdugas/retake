@@ -427,8 +427,8 @@ mod tests {
             header: TakeHeader {
                 recorded_at: SystemTime::now(),
                 test_id: test_id.map(str::to_owned),
-                run_exit: Some(0),
             },
+            footer: Some(crate::take::TakeFooter { run_exit: 0 }),
             exchanges: exchanges
                 .into_iter()
                 .map(|(request, id)| Exchange {
