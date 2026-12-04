@@ -1,0 +1,87 @@
+//! Replay matching interface (ADR 0007, 0008).
+//!
+//! **Owned by the project owner.** This module only defines the boundary the proxy talks
+//! to. The production implementation lives in [`content`] and is left as `todo!()` stubs.
+//!
+//! Replay builds one matcher per loaded take with a [`MatcherCtor`], calls
+//! [`Matcher::find`] once per incoming request (serially: the proxy holds a mutex), and
+//! calls [`Matcher::finish`] once after the wrapped command has exited.
+
+pub mod content;
+
+use crate::exchange::{Request, Response};
+use crate::take::Take;
+
+/// Builds a matcher from a loaded take.
+///
+/// This is where load-time checks belong, e.g. ADR 0008 item 16 (a rule that makes two
+/// different recordings indistinguishable is an error): return `Err` and replay exits
+/// before running the command.
+pub type MatcherCtor = fn(Take) -> anyhow::Result<Box<dyn Matcher>>;
+
+/// Chooses which recorded exchange answers a request.
+pub trait Matcher: Send {
+    /// Finds the response for `request`, consuming the chosen exchange.
+    ///
+    /// Must honour:
+    /// - ADR 0007 item 4: method, path and query equal; canonical JSON bodies equal after
+    ///   normalization (ADR 0008); matching headers agree (ADR 0007 items 13–16).
+    /// - ADR 0007 items 5–6: any unused exchange is a candidate; among identical
+    ///   candidates the earliest recorded is served first.
+    /// - ADR 0007 item 7: never serve an exchange twice; report [`NoMatchKind::Exhausted`]
+    ///   with how many were recorded.
+    /// - ADR 0007 item 8: on no match, `message` carries a diff against the closest
+    ///   unused candidate.
+    /// - ADR 0007 item 10: the response is returned verbatim, provider IDs included.
+    /// - ADR 0007 item 14: an `anthropic-version` difference is a warning in
+    ///   [`Matched::warnings`], not a mismatch.
+    ///
+    /// `request.headers` is already filtered to the allow-list (ADR 0005 item 2), exactly
+    /// as the recorded requests were.
+    fn find(&mut self, request: &Request) -> Result<Matched, NoMatch>;
+
+    /// Ends the replay.
+    ///
+    /// Must honour ADR 0007 item 9 (unused exchanges: failure for per-test takes, warning
+    /// for `_main.take` / `_session.take`) and ADR 0008 item 17 (counts of exact and
+    /// rule-dependent matches per rule).
+    fn finish(&mut self) -> MatcherReport;
+}
+
+/// A successful match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Matched {
+    /// Status, allow-listed headers and body to serve.
+    pub response: Response,
+    /// Human-readable warnings printed to stderr, e.g. a stale `anthropic-version`.
+    pub warnings: Vec<String>,
+}
+
+/// Why no exchange answered a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoMatch {
+    pub kind: NoMatchKind,
+    /// Multi-line, human-readable explanation (the diff, ADR 0007 item 8). Printed to
+    /// stderr as-is and returned to the client in the error body.
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoMatchKind {
+    /// No recorded exchange matches (ADR 0007 item 8). Served as error type
+    /// `retake_no_match`.
+    Unmatched,
+    /// Matching exchanges exist but all were used (ADR 0007 item 7). Served as error
+    /// type `retake_exhausted`.
+    Exhausted,
+}
+
+/// End-of-replay report.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MatcherReport {
+    /// Lines added to the run summary on stderr.
+    pub lines: Vec<String>,
+    /// Whether the run must fail (e.g. unused exchanges in a per-test take). A run that
+    /// fails here exits 1 when the wrapped command itself succeeded.
+    pub failed: bool,
+}

@@ -1,0 +1,105 @@
+//! Take storage interface (ADR 0001, 0002, 0003).
+//!
+//! **Owned by the project owner.** This module only defines the boundary the proxy talks
+//! to. The production implementation lives in [`jsonl`] and is left as `todo!()` stubs.
+//!
+//! The proxy uses it like this:
+//!
+//! - record: [`TakeStore::create`] once at run start (after the replace guard, ADR 0002
+//!   item 6), then [`TakeWriter::append`] once per completed exchange, in completion order,
+//!   then [`TakeWriter::finish`] once after the wrapped command has exited.
+//! - replay: [`TakeStore::load`] once at run start; the result goes to the matcher.
+
+pub mod jsonl;
+
+use crate::exchange::Exchange;
+use std::path::Path;
+use std::time::SystemTime;
+
+/// What the header record (ADR 0001 item 4) holds that the plumbing knows about.
+///
+/// The format version and anything else format-specific are the writer's to add.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TakeHeader {
+    /// Wall-clock time the recording started (ADR 0001 item 4, used for time freezing in
+    /// ADR 0006 item 8).
+    pub recorded_at: SystemTime,
+    /// The runner's full test ID (ADR 0002 item 3). `None` for `_main.take`.
+    pub test_id: Option<String>,
+    /// Exit code of the wrapped command (ADR 0002 item 6). `None` while recording; the
+    /// writer learns it in [`TakeWriter::finish`]. A command killed by a signal reports
+    /// `128 + signal number`.
+    pub run_exit: Option<i32>,
+}
+
+/// A fully loaded take, as replay needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Take {
+    pub header: TakeHeader,
+    /// Exchanges in recorded (file) order. The position in this vector is the exchange's
+    /// identity for the matcher (ADR 0007 item 6: earliest recorded is served first).
+    pub exchanges: Vec<Exchange>,
+}
+
+/// Opens takes for writing and reading.
+///
+/// One instance serves a whole `retake` run. It must be `Send + Sync` because the proxy
+/// shares it across tasks.
+pub trait TakeStore: Send + Sync {
+    /// Starts a new recording that will become the take at `path` (e.g.
+    /// `tests/takes/_main.take`) when finished.
+    ///
+    /// Must honour:
+    /// - ADR 0003 item 2: write to `<path>.partial`; the existing take at `path` stays
+    ///   untouched until [`TakeWriter::finish`].
+    /// - ADR 0001 item 4: the header record is the first line. `header.run_exit` is `None`
+    ///   here; it is only known in [`TakeWriter::finish`], so how it reaches a header that
+    ///   is already on disk (e.g. rewriting the first line while renaming) is the
+    ///   writer's choice.
+    /// - ADR 0001 item 6: `--compress zstd` (not plumbed yet) selects `.take.zst`.
+    ///
+    /// The caller has already applied the replace guard (ADR 0002 item 6); `create` must
+    /// not prompt.
+    fn create(&self, path: &Path, header: &TakeHeader) -> anyhow::Result<Box<dyn TakeWriter>>;
+
+    /// Reads the whole take at `path`.
+    ///
+    /// Must honour:
+    /// - ADR 0001 items 2 and 4: rebuild each exchange from its `request` / `response`
+    ///   records sharing an exchange index; JSON bodies come back as semantically equal
+    ///   bytes (key order and whitespace may differ, number precision may not).
+    /// - ADR 0001 item 6: detect zstd by magic bytes first, extension second.
+    /// - ADR 0001 consequences: a truncated last line is detected and dropped.
+    ///
+    /// Returns an error (not a panic) when the take does not exist or cannot be parsed;
+    /// replay reports it and exits.
+    fn load(&self, path: &Path) -> anyhow::Result<Take>;
+}
+
+/// An in-progress recording.
+///
+/// `Send` because appends run on a blocking thread pool, one at a time (the proxy holds
+/// a mutex around the writer).
+pub trait TakeWriter: Send {
+    /// Appends one completed exchange.
+    ///
+    /// Must honour:
+    /// - ADR 0003 item 1: written to disk before returning, not buffered for the run.
+    /// - ADR 0003 item 7: calls arrive in completion order; keep that order.
+    /// - ADR 0001 items 2–4: full request on every exchange, JSON bodies stored as parsed
+    ///   JSON with original number precision, one record per line.
+    /// - ADR 0005 item 3 (later slice): redact before appending.
+    ///
+    /// Headers are already filtered to the allow-list (ADR 0005 item 2). An error is
+    /// reported on stderr and makes the run fail; the client still gets its response.
+    fn append(&mut self, exchange: &Exchange) -> anyhow::Result<()>;
+
+    /// Ends the recording after the wrapped command exited with `run_exit`.
+    ///
+    /// Must honour:
+    /// - ADR 0002 item 6: `_main.take` is always kept, even when `run_exit != 0`, and
+    ///   `run_exit` is recorded in the header.
+    /// - ADR 0003 item 2: rename `<path>.partial` to `<path>`, replacing the old take.
+    /// - ADR 0005 item 8 (later slice): final secret scan before the rename.
+    fn finish(self: Box<Self>, run_exit: i32) -> anyhow::Result<()>;
+}
