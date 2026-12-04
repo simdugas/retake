@@ -19,6 +19,7 @@ pub mod exchange;
 pub mod guard;
 pub mod headers;
 pub mod matcher;
+pub mod naming;
 pub mod proxy;
 pub mod sse;
 pub mod stream;
