@@ -1,0 +1,256 @@
+//! A whole `retake record` / `retake replay` run.
+
+use crate::child;
+use crate::cli::{Cli, Command, CommonArgs, RecordArgs, ReplayArgs};
+use crate::exchange::Provider;
+use crate::guard::{self, Decision};
+use crate::matcher::{MatcherCtor, MatcherReport, content::ContentMatcher};
+use crate::proxy::{Counters, Mode, Proxy, ProxyState, Upstreams};
+use crate::take::{TakeHeader, TakeStore, jsonl::JsonlTakeStore};
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+/// File name of the take used when no test-runner plugin is active (ADR 0002 item 6).
+pub const MAIN_TAKE: &str = "_main.take";
+
+/// Exit code for Retake's own failures before or around the command (bad setup,
+/// refusal to replace a take, unreadable take).
+pub const SETUP_FAILURE: i32 = 2;
+
+/// Value given to `ANTHROPIC_API_KEY` during replay when it is unset, so SDKs that refuse
+/// to start without a key still run. Replay never sends it anywhere.
+pub const REPLAY_PLACEHOLDER_KEY: &str = "retake-replay-placeholder-key";
+
+/// The pluggable parts of a run: take storage and matching.
+pub struct Backends {
+    pub store: Arc<dyn TakeStore>,
+    pub matcher: MatcherCtor,
+}
+
+impl Backends {
+    /// What the `retake` binary uses.
+    pub fn production() -> Backends {
+        Backends {
+            store: Arc::new(JsonlTakeStore),
+            matcher: ContentMatcher::build,
+        }
+    }
+}
+
+/// Runs the CLI and returns the process exit code: the wrapped command's, or
+/// [`SETUP_FAILURE`], or 1 when the command succeeded but Retake's part of the run failed.
+pub async fn run(cli: Cli, backends: Backends) -> i32 {
+    let result = match cli.command {
+        Command::Record(args) => record(args, &backends).await,
+        Command::Replay(args) => replay(args, &backends).await,
+    };
+    result.unwrap_or_else(|e| {
+        eprintln!("retake: {e:#}");
+        SETUP_FAILURE
+    })
+}
+
+fn take_path(common: &CommonArgs) -> PathBuf {
+    common.takes_dir.join(MAIN_TAKE)
+}
+
+fn interactive() -> bool {
+    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
+async fn record(args: RecordArgs, backends: &Backends) -> anyhow::Result<i32> {
+    let path = take_path(&args.common);
+    confirm_replace(&path, args.yes, interactive())?;
+
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let header = TakeHeader {
+        recorded_at: SystemTime::now(),
+        test_id: None,
+        run_exit: None,
+    };
+    let writer = backends.store.create(&path, &header)?;
+    let writer = Arc::new(Mutex::new(Some(writer)));
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .map_err(|e| anyhow::anyhow!("cannot build HTTP client: {e}"))?;
+    let state = Arc::new(ProxyState {
+        mode: Mode::Record {
+            client,
+            upstreams: Upstreams {
+                anthropic: args.anthropic_upstream.trim_end_matches('/').to_owned(),
+            },
+            writer: Arc::clone(&writer),
+        },
+        counters: Counters::default(),
+    });
+
+    let code = run_command(&state, &args.common.command, &[]).await?;
+
+    let finished = match writer.lock().ok().and_then(|mut w| w.take()) {
+        Some(w) => tokio::task::spawn_blocking(move || w.finish(code))
+            .await
+            .map_err(|e| anyhow::anyhow!("take writer panicked: {e}"))
+            .and_then(|r| r),
+        None => Err(anyhow::anyhow!(
+            "take writer is unusable after an earlier panic"
+        )),
+    };
+
+    let c = &state.counters;
+    let write_errors = Counters::get(&c.write_errors);
+    let mut summary = format!(
+        "retake: recorded {} exchange(s) to {}",
+        Counters::get(&c.recorded),
+        path.display()
+    );
+    for (n, what) in [
+        (Counters::get(&c.not_recorded), "not recorded (unsupported)"),
+        (Counters::get(&c.upstream_errors), "upstream error(s)"),
+        (write_errors, "write error(s)"),
+    ] {
+        if n > 0 {
+            summary.push_str(&format!(", {n} {what}"));
+        }
+    }
+    eprintln!("{summary}");
+
+    let mut failed = write_errors > 0;
+    if let Err(e) = finished {
+        eprintln!("retake: could not finish {}: {e:#}", path.display());
+        failed = true;
+    }
+    Ok(fail_if(code, failed))
+}
+
+async fn replay(args: ReplayArgs, backends: &Backends) -> anyhow::Result<i32> {
+    let path = take_path(&args.common);
+    let take = backends
+        .store
+        .load(&path)
+        .map_err(|e| e.context(format!("cannot load {}", path.display())))?;
+    if let Some(exit) = take.header.run_exit.filter(|&c| c != 0) {
+        eprintln!(
+            "retake: warning: {} was recorded from a run that exited with {exit}",
+            path.display()
+        );
+    }
+    let matcher = (backends.matcher)(take)?;
+    let matcher = Arc::new(Mutex::new(matcher));
+
+    let state = Arc::new(ProxyState {
+        mode: Mode::Replay {
+            matcher: Arc::clone(&matcher),
+        },
+        counters: Counters::default(),
+    });
+
+    let mut env = Vec::new();
+    if std::env::var_os("ANTHROPIC_API_KEY").is_none() {
+        env.push(("ANTHROPIC_API_KEY", REPLAY_PLACEHOLDER_KEY.to_owned()));
+    }
+    let code = run_command(&state, &args.common.command, &env).await?;
+
+    let report = match matcher.lock() {
+        Ok(mut m) => m.finish(),
+        Err(_) => MatcherReport {
+            lines: vec!["matcher is unusable after an earlier panic".to_owned()],
+            failed: true,
+        },
+    };
+
+    let c = &state.counters;
+    let mut summary = format!(
+        "retake: replayed {} exchange(s) from {}",
+        Counters::get(&c.replayed),
+        path.display()
+    );
+    for (n, what) in [
+        (Counters::get(&c.unmatched), "unmatched"),
+        (Counters::get(&c.exhausted), "exhausted"),
+    ] {
+        if n > 0 {
+            summary.push_str(&format!(", {n} {what}"));
+        }
+    }
+    eprintln!("{summary}");
+    for line in &report.lines {
+        eprintln!("retake: {line}");
+    }
+    Ok(fail_if(code, report.failed))
+}
+
+/// Starts the proxy, runs the command against it, stops the proxy.
+async fn run_command(
+    state: &Arc<ProxyState>,
+    command: &[std::ffi::OsString],
+    extra_env: &[(&str, String)],
+) -> anyhow::Result<i32> {
+    let proxy = Proxy::start(Arc::clone(state)).await?;
+    let mut env = vec![("ANTHROPIC_BASE_URL", proxy.base_url(Provider::Anthropic))];
+    env.extend(extra_env.iter().cloned());
+    let code = child::run(command, &env).await;
+    proxy.stop().await;
+    code
+}
+
+/// The command's exit code, or 1 if it succeeded but Retake's part failed.
+fn fail_if(code: i32, retake_failed: bool) -> i32 {
+    if code == 0 && retake_failed { 1 } else { code }
+}
+
+/// ADR 0002 item 6: warn and ask on a TTY, refuse headless unless pre-approved.
+fn confirm_replace(path: &Path, assume_yes: bool, interactive: bool) -> anyhow::Result<()> {
+    let Some(existing) = guard::existing_take(path) else {
+        return Ok(());
+    };
+    match guard::decide(true, assume_yes, interactive) {
+        Decision::Proceed => Ok(()),
+        Decision::Refuse => anyhow::bail!(
+            "refusing to replace {} in a non-interactive run; pass --yes or set \
+             RETAKE_ASSUME_YES=1 to allow it",
+            existing.display()
+        ),
+        Decision::Ask => {
+            let ok = guard::ask(
+                &existing,
+                &mut std::io::stdin().lock(),
+                &mut std::io::stderr(),
+            )?;
+            anyhow::ensure!(ok, "not replacing {}", existing.display());
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retake_failure_only_overrides_success() {
+        assert_eq!(fail_if(0, false), 0);
+        assert_eq!(fail_if(0, true), 1);
+        assert_eq!(fail_if(3, true), 3);
+        assert_eq!(fail_if(3, false), 3);
+    }
+
+    #[test]
+    fn headless_refuses_existing_take_without_yes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(MAIN_TAKE);
+        assert!(
+            confirm_replace(&path, false, false).is_ok(),
+            "nothing to replace"
+        );
+        std::fs::write(&path, b"{}\n").unwrap();
+        let err = confirm_replace(&path, false, false).unwrap_err();
+        assert!(err.to_string().contains("--yes"));
+        assert!(confirm_replace(&path, true, false).is_ok());
+    }
+}
