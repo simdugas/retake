@@ -75,7 +75,10 @@ A take is a JSON Lines file, one record per line:
 
 - a **header** with the format version, the test ID and when it was recorded;
 - for each exchange, a **request** record (method, path, allow-listed headers, JSON body)
-  and a **response** record (status, allow-listed headers, body);
+  and a **response** record (status, allow-listed headers, body). A streamed response
+  has no body: it is followed by one **event** record per server-sent event (event
+  name, `id`, data, and a millisecond offset) and a **stream_end** record saying how the
+  stream ended;
 - a **footer** with the wrapped command's exit code. A take without a footer is
   incomplete, and replay refuses it.
 
@@ -98,13 +101,24 @@ runner, a script, or a binary.
 
 - **Record**: the proxy forwards each request to the real API (your
   `ANTHROPIC_BASE_URL` if you had one set, else `https://api.anthropic.com`) and appends
-  the request and response to the take.
+  the request and response to the take. Streamed (`"stream": true`) responses reach the
+  command as they arrive, and each event is appended to the take as it completes.
+- **Errors while recording**: an account error (`401`, `402`, `403`) refuses the
+  recording. A transient error (`429`, `500`, `529`, or a stream the provider cut off)
+  is dropped from the take if the same request is then retried successfully, and
+  refuses the recording otherwise. A refused recording leaves the previous take in place
+  and exits non-zero. `--allow-errors` keeps every response as recorded. Other errors,
+  such as `400`, are always kept.
 - **Replay**: the proxy never contacts the network. It matches each incoming request
   against the recorded ones by content (method, path, query, the relevant headers and
   the JSON body, ignoring key order and whitespace) and returns the recorded response.
   A request with no match, or more requests than were recorded, fails the run with a
   description of the closest recorded exchange. If `ANTHROPIC_API_KEY` is unset, the
   command gets a placeholder so SDKs that require a key still start.
+- **Streams on replay**: recorded events are sent in order. `--pacing` (or
+  `RETAKE_PACING`) sets the timing: `instant` (the default), `realtime` (at the recorded
+  offsets), or a speed-up factor such as `4`. A stream that the client closed during
+  recording ends the same way on replay.
 - **Headers**: only allow-listed headers are stored. API keys, other authentication
   headers and cookies are never written to a take.
 
@@ -113,21 +127,24 @@ Retake's part of the run failed.
 
 ## Status
 
-Slice 1 supports today:
+Supported today:
 
 - `retake record` and `retake replay` wrapping any command, with one take per run
   (`_main.take`) in `--takes-dir` (default `tests/takes`).
-- The Anthropic Messages API, without streaming.
+- The Anthropic Messages API, including streamed (server-sent event) responses, with
+  replay pacing selected by `--pacing`.
 - Content matching with mismatch descriptions, and the header allow-list.
+- Refusing or dropping account and transient errors while recording.
+
+Compressed streams are passed through but not recorded.
 
 Roadmap, in order:
 
-1. Streaming responses.
-2. A pytest plugin, with one take per test.
-3. Redaction of secrets and personal data in recorded bodies.
-4. Normalization rules, so that values that change on every run (IDs, timestamps) can
+1. A pytest plugin, with one take per test.
+2. Redaction of secrets and personal data in recorded bodies.
+3. Normalization rules, so that values that change on every run (IDs, timestamps) can
    still match.
-5. A first release.
+4. A first release.
 
 ## Design
 
