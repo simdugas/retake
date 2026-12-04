@@ -7,6 +7,7 @@
 //! internet.
 #![cfg(unix)]
 
+use retake::sse::{SseEvent, SseParser};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -153,6 +154,16 @@ fn record_cmd(takes: &Path, upstream: &str, script: &str) -> Command {
     cmd
 }
 
+fn replay_cmd(takes: &Path, pacing: Option<&str>, script: &str) -> Command {
+    let mut cmd = retake();
+    cmd.args(["replay", "--takes-dir"]).arg(takes);
+    if let Some(p) = pacing {
+        cmd.args(["--pacing", p]);
+    }
+    cmd.args(["--", "sh", "-c", script]);
+    cmd
+}
+
 fn run(cmd: &mut Command) -> Output {
     let out = cmd.output().expect("run retake");
     eprintln!(
@@ -203,6 +214,40 @@ fn curl_exit(out: &Path) -> String {
         .to_owned()
 }
 
+fn curl_seconds(out: &Path) -> f64 {
+    std::fs::read_to_string(sibling(out, ".time"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+/// What a client's SSE parser makes of `bytes`, with JSON data parsed for comparison.
+fn client_events(bytes: &[u8]) -> Vec<(Option<String>, Option<Value>)> {
+    let mut parser = SseParser::new();
+    let mut events = Vec::new();
+    parser.feed(bytes, &mut events);
+    events
+        .into_iter()
+        .map(|SseEvent { event, data }| {
+            let data = data.map(|d| serde_json::from_str(&d).unwrap_or(Value::String(d)));
+            (event, data)
+        })
+        .collect()
+}
+
+/// Replays `takes` with the upstream gone: a tripwire upstream is configured everywhere
+/// record would look, and must see no connection. Returns the run and the client file.
+async fn replay_offline(takes: &Path, pacing: Option<&str>, name: &str) -> (Output, PathBuf) {
+    let tripwire = SseUpstream::start(vec![]).await;
+    let out_file = takes.parent().unwrap().join(name);
+    let out = run(replay_cmd(takes, pacing, &stream_post(&out_file))
+        .env("ANTHROPIC_BASE_URL", &tripwire.uri)
+        .env("RETAKE_RECORD_ANTHROPIC_URL", &tripwire.uri));
+    assert_eq!(tripwire.connections(), 0, "replay contacted the network");
+    (out, out_file)
+}
+
 fn take_lines(takes: &Path) -> Vec<Value> {
     std::fs::read_to_string(takes.join("_main.take"))
         .unwrap()
@@ -234,6 +279,7 @@ const PING: &str = "event: ping\ndata: {\"type\": \"ping\"}\n\n";
 const BLOCK_STOP: &str =
     "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n";
 const MESSAGE_STOP: &str = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+const OVERLOADED: &str = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n";
 
 #[tokio::test(flavor = "multi_thread")]
 async fn streams_through_unbuffered_and_records_events_with_offsets() {
@@ -387,6 +433,20 @@ async fn upstream_failure_mid_stream_is_recorded_as_interrupted() {
     assert_eq!(events[0]["event"], "message_start");
     let end = records(&lines, "stream_end");
     assert_eq!(end[0]["outcome"], "upstream_error");
+
+    // Replay serves the recorded event, then breaks the connection the same way.
+    drop(upstream);
+    let (out, rep) = replay_offline(&takes, None, "rep.sse").await;
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        curl_exit(&rep),
+        curl_exit(&rec),
+        "the client sees the same failure"
+    );
+    assert_eq!(
+        client_events(&std::fs::read(&rep).unwrap()),
+        client_events(&std::fs::read(&rec).unwrap())
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -420,4 +480,203 @@ async fn client_going_away_mid_stream_is_recorded_as_client_closed() {
     assert!((1..=2).contains(&events.len()), "{events:?}");
     assert_eq!(events[0]["event"], "message_start");
     assert!(!events.iter().any(|e| e["event"] == "message_stop"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mid_stream_error_event_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    let upstream = SseUpstream::start(vec![
+        send(MESSAGE_START),
+        send(BLOCK_START),
+        send(DELTA_1),
+        sleep(30),
+        send(OVERLOADED),
+    ])
+    .await;
+    let rec = dir.path().join("rec.sse");
+    let out = run(&mut record_cmd(&takes, &upstream.uri, &stream_post(&rec)));
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(curl_exit(&rec), "0");
+
+    let lines = take_lines(&takes);
+    let events = records(&lines, "event");
+    let error = events.last().unwrap();
+    assert_eq!(error["event"], "error");
+    assert_eq!(error["data"]["error"]["type"], "overloaded_error");
+    assert_eq!(records(&lines, "stream_end")[0]["outcome"], "complete");
+    assert_eq!(records(&lines, "response")[0]["status"], 200);
+
+    drop(upstream);
+    let (out, rep) = replay_offline(&takes, None, "rep.sse").await;
+    assert_eq!(out.status.code(), Some(0));
+    let received = client_events(&std::fs::read(&rec).unwrap());
+    assert_eq!(client_events(&std::fs::read(&rep).unwrap()), received);
+    assert_eq!(received.len(), 4);
+    assert_eq!(received[3].0.as_deref(), Some("error"));
+}
+
+/// Non-JSON payloads, events without a name or data, comments, CRLF line endings and
+/// events split across network chunks at awkward places, recorded and replayed.
+#[tokio::test(flavor = "multi_thread")]
+async fn odd_payloads_and_chunk_splits_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    let upstream = SseUpstream::start(vec![
+        send(": keep-alive comment\r\n\r\nevent: message_start\r\ndata: {\"type\":\"mess"),
+        sleep(40),
+        send("age_start\",\"text\":\"caf\u{e9}\"}\r"),
+        sleep(40),
+        send("\n\r\ndata: plain text, not JSON\n\ndata: \"a JSON string\"\n\ndata: line one\nda"),
+        sleep(40),
+        send("ta: line two\n\nevent: no_data\n\ndata:\n\ndata: null\n\ndata: [DONE]"),
+        sleep(40),
+        send("\n\n"),
+    ])
+    .await;
+    let rec = dir.path().join("rec.sse");
+    let out = run(&mut record_cmd(&takes, &upstream.uri, &stream_post(&rec)));
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(curl_exit(&rec), "0");
+
+    let lines = take_lines(&takes);
+    let events: Vec<Value> = records(&lines, "event")
+        .into_iter()
+        .map(|e| {
+            let mut e = e.clone();
+            let o = e.as_object_mut().unwrap();
+            for k in ["type", "exchange", "offset_ms"] {
+                o.remove(k);
+            }
+            e
+        })
+        .collect();
+    assert_eq!(
+        events,
+        vec![
+            json!({"event": "message_start", "data": {"type": "message_start", "text": "caf\u{e9}"}}),
+            json!({"data_text": "plain text, not JSON"}),
+            json!({"data": "a JSON string"}),
+            json!({"data_text": "line one\nline two"}),
+            json!({"event": "no_data"}),
+            json!({"data_text": ""}),
+            json!({"data_text": "null"}),
+            json!({"data_text": "[DONE]"}),
+        ]
+    );
+
+    drop(upstream);
+    let (out, rep) = replay_offline(&takes, None, "rep.sse").await;
+    assert_eq!(out.status.code(), Some(0));
+    let received = std::fs::read(&rec).unwrap();
+    let replayed = std::fs::read(&rep).unwrap();
+    assert_eq!(client_events(&replayed), client_events(&received));
+    assert_eq!(client_events(&replayed).len(), 8);
+    let replayed = String::from_utf8(replayed).unwrap();
+    assert!(replayed.contains("data: \"a JSON string\"\n"), "{replayed}");
+    assert!(
+        replayed.contains("data: line one\ndata: line two\n"),
+        "{replayed}"
+    );
+    assert!(replayed.contains("event: no_data\n\n"), "{replayed}");
+}
+
+/// Writes a take with one streamed exchange whose events span 900 ms.
+fn write_paced_take(takes: &Path) {
+    std::fs::create_dir_all(takes).unwrap();
+    let request = json!({
+        "type": "request", "exchange": 0, "provider": "anthropic", "method": "POST",
+        "path": "/v1/messages",
+        "headers": [["accept", "text/event-stream"], ["anthropic-version", "2023-06-01"],
+                    ["content-type", "application/json"]],
+        "body": serde_json::from_str::<Value>(&stream_body()).unwrap(),
+    });
+    let lines = [
+        json!({"type": "header", "format": 1, "test_id": "_main",
+               "recorded_at": "2026-12-04T10:00:00.000Z"}),
+        request,
+        json!({"type": "response", "exchange": 0, "status": 200,
+               "headers": [["content-type", "text/event-stream"]], "stream": true}),
+        json!({"type": "event", "exchange": 0, "offset_ms": 0, "event": "message_start",
+               "data": {"type": "message_start"}}),
+        json!({"type": "event", "exchange": 0, "offset_ms": 400, "event": "ping",
+               "data": {"type": "ping"}}),
+        json!({"type": "event", "exchange": 0, "offset_ms": 800, "event": "message_stop",
+               "data": {"type": "message_stop"}}),
+        json!({"type": "stream_end", "exchange": 0, "offset_ms": 900, "outcome": "complete"}),
+        json!({"type": "footer", "run_exit": 0}),
+    ];
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(takes.join("_main.take"), text).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_pacing_instant_realtime_and_speedup() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    write_paced_take(&takes);
+
+    let mut seconds = Vec::new();
+    for (pacing, name) in [
+        (None, "instant.sse"),
+        (Some("realtime"), "realtime.sse"),
+        (Some("3"), "fast.sse"),
+    ] {
+        let (out, file) = replay_offline(&takes, pacing, name).await;
+        assert_eq!(out.status.code(), Some(0), "{pacing:?}");
+        assert_eq!(curl_exit(&file), "0");
+        let events = client_events(&std::fs::read(&file).unwrap());
+        assert_eq!(events.len(), 3, "{pacing:?}");
+        assert_eq!(events[2].0.as_deref(), Some("message_stop"));
+        seconds.push(curl_seconds(&file));
+    }
+    let [instant, realtime, fast] = seconds[..] else {
+        unreachable!()
+    };
+    eprintln!("instant {instant}s, realtime {realtime}s, 3x {fast}s");
+    // Realtime takes at least the recorded 900 ms; instant does not wait for it.
+    assert!(realtime >= 0.9, "realtime took {realtime}s");
+    assert!(instant < 0.3, "instant took {instant}s");
+    // 3x: 300 ms of recorded time.
+    assert!((0.3..0.7).contains(&fast), "3x took {fast}s");
+
+    // An invalid pacing is a usage error before anything runs.
+    let out = run(&mut replay_cmd(&takes, Some("0"), "true"));
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("speed-up factor"), "{}", stderr(&out));
+}
+
+/// A stream still open when the recording ended has no `stream_end`: replay warns and
+/// does not serve it (ADR 0003 item 6, ADR 0006 item 12).
+#[tokio::test(flavor = "multi_thread")]
+async fn unfinished_streams_are_not_replayed() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    write_paced_take(&takes);
+    let take = takes.join("_main.take");
+    let text = std::fs::read_to_string(&take).unwrap();
+    let kept: String = text
+        .lines()
+        .filter(|l| !l.contains("\"stream_end\""))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(&take, kept).unwrap();
+
+    let (out, file) = replay_offline(&takes, None, "rep.sse").await;
+    let err = stderr(&out);
+    assert!(
+        err.contains("1 streamed exchange(s) that never finished"),
+        "{err}"
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "the request had no recorded response"
+    );
+    assert!(err.contains("retake_no_match"), "{err}");
+    assert!(
+        std::fs::read_to_string(file)
+            .unwrap()
+            .contains("retake_no_match")
+    );
 }

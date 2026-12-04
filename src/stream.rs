@@ -1,4 +1,5 @@
-//! Streamed (SSE) responses (ADR 0004): recording them as events while they pass through.
+//! Streamed (SSE) responses (ADR 0004): recording them as events while they pass
+//! through, and serving recorded events on replay with a chosen [`Pacing`].
 //!
 //! The recording path for one stream is:
 //!
@@ -16,13 +17,16 @@
 //! time the client has seen an event it is on disk (as for non-streamed exchanges, whose
 //! records are written before the client gets the response).
 
-use crate::exchange::{Headers, Request, StreamEnd, StreamEvent, StreamOutcome};
+use crate::exchange::{Headers, RecordedStream, Request, StreamEnd, StreamEvent, StreamOutcome};
 use crate::proxy::{ProxyState, SharedWriter, bump};
 use crate::sse::SseParser;
+use crate::sse::{self, SseEvent};
 use crate::take::{StreamId, TakeWriter};
+use std::fmt;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Processing between parsing and appending.
 ///
@@ -236,4 +240,235 @@ pub async fn with_writer<T: Send + 'static>(
     })
     .await
     .unwrap_or_else(|e| Err(anyhow::anyhow!("take writer panicked: {e}")))
+}
+
+/// How fast replay serves a recorded stream's events (ADR 0004 item 4).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Pacing {
+    /// Every event at once (the default).
+    #[default]
+    Instant,
+    /// Each event at its recorded offset from the start of the response.
+    Realtime,
+    /// Recorded offsets divided by this factor (finite, greater than 0); `2` is twice as
+    /// fast as recorded, `0.5` half as fast.
+    Speedup(f64),
+}
+
+impl Pacing {
+    /// How long after the response starts something recorded at `offset` is served.
+    pub fn delay(self, offset: Duration) -> Duration {
+        match self {
+            Pacing::Instant => Duration::ZERO,
+            Pacing::Realtime => offset,
+            Pacing::Speedup(factor) => offset.div_f64(factor),
+        }
+    }
+}
+
+impl FromStr for Pacing {
+    type Err = String;
+
+    /// `instant`, `realtime`, or a speed-up factor such as `4` or `4x`.
+    fn from_str(s: &str) -> Result<Pacing, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "instant" => Ok(Pacing::Instant),
+            "realtime" => Ok(Pacing::Realtime),
+            other => {
+                let number = other.strip_suffix('x').unwrap_or(other);
+                match number.parse::<f64>() {
+                    Ok(f) if f.is_finite() && f > 0.0 => Ok(Pacing::Speedup(f)),
+                    _ => Err(format!(
+                        "expected `instant`, `realtime` or a speed-up factor greater than 0 \
+                         (e.g. `4`), got {s:?}"
+                    )),
+                }
+            }
+        }
+    }
+}
+
+impl fmt::Display for Pacing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Pacing::Instant => f.write_str("instant"),
+            Pacing::Realtime => f.write_str("realtime"),
+            Pacing::Speedup(factor) => write!(f, "{factor}x"),
+        }
+    }
+}
+
+/// The body that replays `stream`: its events in order as SSE, each at the time `pacing`
+/// gives for its offset, counted from now.
+///
+/// A stream recorded as complete ends normally. An interrupted one (upstream error,
+/// client gone) breaks the connection after its last event, as the recording saw it end.
+pub fn replay_body(stream: RecordedStream, pacing: Pacing) -> axum::body::Body {
+    struct Replay {
+        events: std::vec::IntoIter<StreamEvent>,
+        end: StreamEnd,
+        start: tokio::time::Instant,
+        pacing: Pacing,
+        done: bool,
+    }
+    let replay = Replay {
+        events: stream.events.into_iter(),
+        end: stream.end,
+        start: tokio::time::Instant::now(),
+        pacing,
+        done: false,
+    };
+    let body = futures_util::stream::unfold(replay, |mut r| async move {
+        if r.done {
+            return None;
+        }
+        if let Some(event) = r.events.next() {
+            tokio::time::sleep_until(r.start + r.pacing.delay(event.offset)).await;
+            let encoded = sse::encode(&SseEvent {
+                event: event.event,
+                data: event.data,
+            });
+            return Some((Ok(bytes::Bytes::from(encoded)), r));
+        }
+        tokio::time::sleep_until(r.start + r.pacing.delay(r.end.offset)).await;
+        r.done = true;
+        match r.end.outcome {
+            StreamOutcome::Complete => None,
+            StreamOutcome::UpstreamError | StreamOutcome::ClientClosed => {
+                // Let the server flush what it has before the connection is broken;
+                // it writes out buffered data when the body is not ready.
+                tokio::task::yield_now().await;
+                Some((
+                    Err(std::io::Error::other(
+                        "the recorded stream was interrupted here",
+                    )),
+                    r,
+                ))
+            }
+        }
+    });
+    axum::body::Body::from_stream(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_pacing() {
+        assert_eq!("instant".parse(), Ok(Pacing::Instant));
+        assert_eq!("Realtime".parse(), Ok(Pacing::Realtime));
+        assert_eq!("4".parse(), Ok(Pacing::Speedup(4.0)));
+        assert_eq!("2.5x".parse(), Ok(Pacing::Speedup(2.5)));
+        assert_eq!("0.5".parse(), Ok(Pacing::Speedup(0.5)));
+        for bad in ["0", "-1", "x", "inf", "NaN", "fast", ""] {
+            assert!(bad.parse::<Pacing>().is_err(), "{bad}");
+        }
+        assert_eq!(Pacing::default(), Pacing::Instant);
+        for p in [Pacing::Instant, Pacing::Realtime, Pacing::Speedup(2.5)] {
+            assert_eq!(p.to_string().parse(), Ok(p));
+        }
+    }
+
+    #[test]
+    fn pacing_delays() {
+        let d = Duration::from_millis(800);
+        assert_eq!(Pacing::Instant.delay(d), Duration::ZERO);
+        assert_eq!(Pacing::Realtime.delay(d), d);
+        assert_eq!(Pacing::Speedup(4.0).delay(d), Duration::from_millis(200));
+        assert_eq!(Pacing::Speedup(0.5).delay(d), Duration::from_millis(1600));
+    }
+
+    struct HoldOne(Option<StreamEvent>);
+
+    impl EventStage for HoldOne {
+        fn push(&mut self, event: StreamEvent, out: &mut Vec<StreamEvent>) {
+            out.extend(self.0.replace(event));
+        }
+        fn finish(&mut self, out: &mut Vec<StreamEvent>) {
+            out.extend(self.0.take());
+        }
+    }
+
+    /// The contract a hold-back stage (e.g. redaction) relies on: what it holds comes
+    /// out, in order, by `finish`.
+    #[test]
+    fn stages_may_hold_events_back() {
+        let ev = |n: u64| StreamEvent {
+            offset: Duration::from_millis(n),
+            event: None,
+            data: Some(n.to_string()),
+        };
+        for stage in [
+            Box::new(PassThrough) as Box<dyn EventStage>,
+            Box::new(HoldOne(None)),
+        ] {
+            let mut stage = stage;
+            let mut out = Vec::new();
+            for n in 0..3 {
+                stage.push(ev(n), &mut out);
+            }
+            stage.finish(&mut out);
+            assert_eq!(out, vec![ev(0), ev(1), ev(2)]);
+        }
+    }
+
+    async fn collect(body: axum::body::Body) -> anyhow::Result<bytes::Bytes> {
+        Ok(axum::body::to_bytes(body, usize::MAX).await?)
+    }
+
+    fn recorded(outcome: StreamOutcome) -> RecordedStream {
+        RecordedStream {
+            events: vec![
+                StreamEvent {
+                    offset: Duration::from_millis(0),
+                    event: Some("a".into()),
+                    data: Some("{}".into()),
+                },
+                StreamEvent {
+                    offset: Duration::from_millis(150),
+                    event: None,
+                    data: Some("[DONE]".into()),
+                },
+            ],
+            end: StreamEnd {
+                offset: Duration::from_millis(200),
+                outcome,
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn replays_events_and_ends_as_recorded() {
+        let t = std::time::Instant::now();
+        let bytes = collect(replay_body(
+            recorded(StreamOutcome::Complete),
+            Pacing::Instant,
+        ))
+        .await
+        .unwrap();
+        assert!(t.elapsed() < Duration::from_millis(100));
+        assert_eq!(&bytes[..], b"event: a\ndata: {}\n\ndata: [DONE]\n\n");
+
+        let t = std::time::Instant::now();
+        let bytes = collect(replay_body(
+            recorded(StreamOutcome::Complete),
+            Pacing::Speedup(2.0),
+        ))
+        .await
+        .unwrap();
+        let elapsed = t.elapsed();
+        assert!(elapsed >= Duration::from_millis(100), "{elapsed:?}");
+        assert!(elapsed < Duration::from_millis(200), "{elapsed:?}");
+        assert!(bytes.ends_with(b"[DONE]\n\n"));
+
+        let t = std::time::Instant::now();
+        let result = collect(replay_body(
+            recorded(StreamOutcome::UpstreamError),
+            Pacing::Realtime,
+        ))
+        .await;
+        assert!(t.elapsed() >= Duration::from_millis(200));
+        assert!(result.is_err(), "interrupted streams break off");
+    }
 }

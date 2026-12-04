@@ -1,5 +1,6 @@
 //! Command-line interface.
 
+use crate::stream::Pacing;
 use clap::{Args, Parser, Subcommand};
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -54,6 +55,17 @@ pub struct RecordArgs {
 pub struct ReplayArgs {
     #[command(flatten)]
     pub common: CommonArgs,
+
+    /// How fast recorded streams are served: `instant` (every event at once),
+    /// `realtime` (at the recorded offsets), or a speed-up factor such as `4`
+    /// (four times faster than recorded).
+    #[arg(
+        long,
+        env = "RETAKE_PACING",
+        default_value = "instant",
+        value_name = "PACING"
+    )]
+    pub pacing: Pacing,
 }
 
 #[derive(Debug, Args)]
@@ -103,6 +115,27 @@ mod tests {
             panic!("expected record")
         };
         assert!(args.yes);
+    }
+
+    #[test]
+    fn parses_pacing() {
+        let pacing = |args: &[&str]| {
+            let cli = Cli::try_parse_from(
+                ["retake", "replay"]
+                    .iter()
+                    .chain(args)
+                    .chain(&["--", "true"]),
+            )?;
+            let Command::Replay(args) = cli.command else {
+                panic!("expected replay")
+            };
+            Ok::<_, clap::Error>(args.pacing)
+        };
+        assert_eq!(pacing(&[]).unwrap(), Pacing::Instant);
+        assert_eq!(pacing(&["--pacing", "realtime"]).unwrap(), Pacing::Realtime);
+        assert_eq!(pacing(&["--pacing", "4x"]).unwrap(), Pacing::Speedup(4.0));
+        assert!(pacing(&["--pacing", "0"]).is_err());
+        assert!(Cli::try_parse_from(["retake", "record", "--pacing", "4", "--", "true"]).is_err());
     }
 
     #[test]
