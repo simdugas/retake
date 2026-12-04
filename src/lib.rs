@@ -7,12 +7,14 @@
 //! - [`sse`], [`stream`] (ADR 0004): server-sent events, and recording and replaying
 //!   streamed responses.
 //! - [`exchange`]: the data passed between the proxy, the take store and the matcher.
+//! - [`errors`] (ADR 0003 item 4): account and transient errors while recording.
 //! - [`take`] (ADR 0001–0003): take files, JSONL implementation in [`take::jsonl`].
 //! - [`matcher`] (ADR 0007, hooks for 0008): replay matching, in [`matcher::content`].
 
 pub mod app;
 pub mod child;
 pub mod cli;
+pub mod errors;
 pub mod exchange;
 pub mod guard;
 pub mod headers;
