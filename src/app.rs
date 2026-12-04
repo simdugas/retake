@@ -23,6 +23,9 @@ pub const SETUP_FAILURE: i32 = 2;
 /// to start without a key still run. Replay never sends it anywhere.
 pub const REPLAY_PLACEHOLDER_KEY: &str = "retake-replay-placeholder-key";
 
+/// Where `retake record` sends Anthropic requests when nothing else is configured.
+pub const DEFAULT_ANTHROPIC_URL: &str = "https://api.anthropic.com";
+
 /// The pluggable parts of a run: take storage and matching.
 pub struct Backends {
     pub store: Arc<dyn TakeStore>,
@@ -56,12 +59,29 @@ fn take_path(common: &CommonArgs) -> PathBuf {
     common.takes_dir.join(MAIN_TAKE)
 }
 
+/// The record destination: the `--record-anthropic-url` flag (or its env var), else the
+/// `ANTHROPIC_BASE_URL` retake itself was started with, else [`DEFAULT_ANTHROPIC_URL`].
+/// Read before the wrapped command gets its own `ANTHROPIC_BASE_URL`.
+pub fn record_destination(flag: Option<&str>, inherited_base_url: Option<&str>) -> String {
+    [flag, inherited_base_url]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|url| !url.is_empty())
+        .unwrap_or(DEFAULT_ANTHROPIC_URL)
+        .trim_end_matches('/')
+        .to_owned()
+}
+
 fn interactive() -> bool {
     std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }
 
 async fn record(args: RecordArgs, backends: &Backends) -> anyhow::Result<i32> {
     let path = take_path(&args.common);
+    let inherited = std::env::var("ANTHROPIC_BASE_URL").ok();
+    let destination =
+        record_destination(args.record_anthropic_url.as_deref(), inherited.as_deref());
     confirm_replace(&path, args.yes, interactive())?;
 
     if let Some(dir) = path.parent() {
@@ -82,13 +102,14 @@ async fn record(args: RecordArgs, backends: &Backends) -> anyhow::Result<i32> {
         mode: Mode::Record {
             client,
             upstreams: Upstreams {
-                anthropic: args.anthropic_upstream.trim_end_matches('/').to_owned(),
+                anthropic: destination.clone(),
             },
             writer: Arc::clone(&writer),
         },
         counters: Counters::default(),
     });
 
+    eprintln!("retake: Recording Anthropic traffic via {destination}");
     let code = run_command(&state, &args.common.command, &[]).await?;
 
     let finished = match writer.lock().ok().and_then(|mut w| w.take()) {
@@ -104,7 +125,7 @@ async fn record(args: RecordArgs, backends: &Backends) -> anyhow::Result<i32> {
     let c = &state.counters;
     let write_errors = Counters::get(&c.write_errors);
     let mut summary = format!(
-        "retake: recorded {} exchange(s) to {}",
+        "retake: recorded {} exchange(s) to {} (Anthropic traffic via {destination})",
         Counters::get(&c.recorded),
         path.display()
     );
@@ -251,6 +272,20 @@ mod tests {
         assert_eq!(fail_if(0, true), 1);
         assert_eq!(fail_if(3, true), 3);
         assert_eq!(fail_if(3, false), 3);
+    }
+
+    #[test]
+    fn record_destination_precedence() {
+        assert_eq!(record_destination(None, None), DEFAULT_ANTHROPIC_URL);
+        assert_eq!(record_destination(None, Some("")), DEFAULT_ANTHROPIC_URL);
+        assert_eq!(
+            record_destination(None, Some("https://gw.example.com/")),
+            "https://gw.example.com"
+        );
+        assert_eq!(
+            record_destination(Some("http://flag"), Some("https://gw.example.com")),
+            "http://flag"
+        );
     }
 
     #[test]
