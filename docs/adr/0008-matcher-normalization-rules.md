@@ -1,6 +1,6 @@
 # 0008. Matcher normalization rules
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-04
 - Deciders: project owner
 
