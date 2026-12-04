@@ -154,3 +154,15 @@ All Identity decisions captured in ADR 0007.
 All matcher decisions captured in ADR 0008.
 | F1 | Overlapping rules | Single pass, leftmost-longest match; ties: user over built-in, then file order | Accepted → ADR 0008 |
 | F2 | Placeholder numbering | Five-step pipeline (structural, replace, sort by kind, number in canonical JSON order, compare) | Accepted → ADR 0008 |
+
+## Walking skeleton slice 1 review (2026-12-04)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| W1 | Where `run_exit` lives | `footer` record as the last line (no full-file rewrite at finish); a take without a footer is incomplete | Accepted → ADR 0001, 0002 |
+| W2 | SIGINT | Forward SIGINT to the wrapped command only when `retake` is not in the terminal's foreground process group (or has no terminal); SIGTERM/SIGHUP always forwarded | Accepted |
+| W3 | Placeholder API key on replay | Keep: replay sets a placeholder `ANTHROPIC_API_KEY` when unset | Accepted |
+| W4 | Exit code for unmatched/exhausted requests | Per ADR 0007 #7-#8: `retake` exits 1 even when the command exited 0; summary says why | Accepted |
+| W5 | Number comparison | Exact number text (`1.0` != `1`) | Accepted |
+| W6 | Record destination | Defaults to the `ANTHROPIC_BASE_URL` retake was started with, else https://api.anthropic.com; override `--record-anthropic-url` / `RETAKE_RECORD_ANTHROPIC_URL`; record summary prints the destination | Accepted |
+| W7 | Other defaults | `--takes-dir tests/takes` (`RETAKE_TAKES_DIR`), 10 s in-flight grace after the command exits, `test_id: "_main"` | Accepted |
