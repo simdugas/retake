@@ -152,3 +152,5 @@ All Identity decisions captured in ADR 0007.
 | S4 | Numeric tolerance | Opt-in per rule, JSON numbers only, never default | Accepted |
 
 All matcher decisions captured in ADR 0008.
+| F1 | Overlapping rules | Single pass, leftmost-longest match; ties: user over built-in, then file order | Accepted → ADR 0008 |
+| F2 | Placeholder numbering | Five-step pipeline (structural, replace, sort by kind, number in canonical JSON order, compare) | Accepted → ADR 0008 |

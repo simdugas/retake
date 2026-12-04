@@ -59,7 +59,7 @@ tests   = ["tests/agent/test_booking.py::*"]      # optional
 [[match.rules]]
 name      = "price-noise"
 select    = "tool_results"
-tolerance = 1e-9                                  # numeric tolerance, see item 16
+tolerance = 1e-9                                  # numeric tolerance, see item 13
 ```
 
 ### Built-in normalizers
@@ -86,16 +86,38 @@ tolerance = 1e-9                                  # numeric tolerance, see item 
 13. **Numeric tolerance is opt-in per rule** (`tolerance = …`), applies to JSON numbers
     only, and is never on by default.
 
+### Pipeline
+
+14. **Overlapping rules are resolved in a single pass, longest match wins.** Each string is
+    scanned once. At each position, the match that starts earliest is used; among matches
+    starting at the same position, the longest wins; equal lengths go to user rules over
+    built-ins, then to the rule earlier in `retake.toml`. Rules never see each other's
+    output, so a placeholder is never re-matched and the result does not depend on rule
+    order except to break exact ties.
+15. **Every request is normalized by the same five steps**, on both sides:
+
+    ```
+    1. Structural  CRLF → LF; canonicalize JSON inside tool results
+    2. Replace     single pass (item 14); matches become unnumbered tokens (⟨UUID:…⟩)
+    3. Sort        unordered arrays, comparing tokens by kind only, never by value
+    4. Number      walk the document in canonical JSON order (keys sorted, arrays in
+                   their post-sort order); first distinct value of each kind → _1, next → _2
+    5. Compare     canonical equality, plus numeric tolerance where configured
+    ```
+
+    Numbering only has to be identical on both sides; canonical order achieves that
+    independently of serializer key order and provider.
+
 ### Guards and visibility
 
-14. **A rule that makes different recordings indistinguishable is an error.** When a take is
+16. **A rule that makes different recordings indistinguishable is an error.** When a take is
     loaded, Retake normalizes every recorded request. If two requests with different raw
     bodies and different responses normalize to the same value, replay refuses and names
     the rule(s) and the two exchanges. The fix is to narrow the rule (e.g. with `tests`).
-15. **Rule-dependent matches are reported.** The run summary counts exact matches and
+17. **Rule-dependent matches are reported.** The run summary counts exact matches and
     matches that needed rules, per rule. `--verbose` shows each raw difference a rule hid.
-16. **Rules that never fire are not reported.**
-17. **`retake diff` shows normalized values only.** Differences hidden by rules do not
+18. **Rules that never fire are not reported.**
+19. **`retake diff` shows normalized values only.** Differences hidden by rules do not
     appear in diffs; `--verbose` replay output is where they can be inspected.
 
 ## Alternatives considered
@@ -114,6 +136,14 @@ tolerance = 1e-9                                  # numeric tolerance, see item 
   generates a new one.
 - **A regex dialect with look-around and backreferences.** More expressive, but without a
   linear-time guarantee a pathological pattern can hang a test run.
+- **Applying rules sequentially** (built-ins first, or user rules first, in file order).
+  Adding or reordering a rule could silently change what other rules do; e.g. a date rule
+  run before `iso-timestamp` would leave the time part of a timestamp un-normalized.
+- **Numbering in document order as received.** Serializers that order keys differently
+  would number the same values differently on each side.
+- **Numbering in normalized-model order** (system, messages, tools, then other fields).
+  Easier to read in `--verbose` output, but depends on the model for every provider;
+  `--verbose` shows raw values anyway.
 - **Warning about rules that never fire.** Considered for catching typos in selectors and
   patterns; rejected as noise.
 - **Warning only when rules collapse different recordings.** Would still serve the wrong
@@ -136,7 +166,5 @@ tolerance = 1e-9                                  # numeric tolerance, see item 
   `retake diff`, only in `--verbose` replay output; a typo in a rule fails silently (no
   unused-rule warning); numeric tolerance cannot be applied by normalizing to a single
   value, so candidate lookup must compare pairwise when tolerance rules are active.
-- Follow-ups: the order in which built-ins and user rules apply when they overlap; the
-  traversal order used for placeholder numbering (after unordered arrays are sorted); raw
-  path syntax (JSON Pointer or JSONPath); the full list of normalized-model selectors and
+- Follow-ups: raw path syntax (JSON Pointer or JSONPath); the full list of normalized-model selectors and
   how each provider maps to them; how built-ins are re-scoped in `retake.toml`.
