@@ -39,14 +39,15 @@ pub struct RecordArgs {
     )]
     pub yes: bool,
 
-    /// Base URL requests under `/anthropic` are forwarded to.
+    /// Record destination for Anthropic requests (see the help text).
     #[arg(
         long,
-        env = "RETAKE_ANTHROPIC_UPSTREAM",
-        default_value = "https://api.anthropic.com",
-        value_name = "URL"
+        env = "RETAKE_RECORD_ANTHROPIC_URL",
+        value_name = "URL",
+        help = "Where `retake record` sends Anthropic requests. Defaults to your \
+                ANTHROPIC_BASE_URL, else https://api.anthropic.com. Not used by `retake replay`."
     )]
-    pub anthropic_upstream: String,
+    pub record_anthropic_url: Option<String>,
 }
 
 #[derive(Debug, Args)]

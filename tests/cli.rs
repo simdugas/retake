@@ -19,7 +19,7 @@ fn retake() -> Command {
     for var in [
         "RETAKE_ASSUME_YES",
         "RETAKE_TAKES_DIR",
-        "RETAKE_ANTHROPIC_UPSTREAM",
+        "RETAKE_RECORD_ANTHROPIC_URL",
         "ANTHROPIC_BASE_URL",
     ] {
         cmd.env_remove(var);
@@ -119,7 +119,7 @@ async fn record_then_replay_with_upstream_stopped() {
     let (r1, r2) = (dir.path().join("rec1.json"), dir.path().join("rec2.json"));
     let script = post(&messages_body("turn 1"), &r1) + &post(&messages_body("turn 2"), &r2);
     let out = run(retake().args(["record", "--takes-dir"]).arg(&takes).args([
-        "--anthropic-upstream",
+        "--record-anthropic-url",
         &upstream.uri(),
         "--",
         "sh",
@@ -132,6 +132,10 @@ async fn record_then_replay_with_upstream_stopped() {
         "{}",
         stderr(&out)
     );
+    assert!(stderr(&out).contains(&format!(
+        "Recording Anthropic traffic via {}",
+        upstream.uri()
+    )));
     assert_eq!(read_json(&r1), reply(1));
     assert_eq!(read_json(&r2), reply(2));
     upstream.verify().await;
@@ -167,7 +171,8 @@ async fn record_then_replay_with_upstream_stopped() {
     assert_eq!(lines[5], json!({"type": "footer", "run_exit": 0}));
     assert!(!takes.join("_main.take.partial").exists());
 
-    // Replay, in the opposite order, with a live "upstream" that must see no traffic.
+    // Replay, in the opposite order. A live server is configured as the record
+    // destination in every way record would pick it up; it must see no traffic.
     let tripwire = MockServer::start().await;
     Mock::given(wiremock::matchers::any())
         .respond_with(ResponseTemplate::new(500))
@@ -179,7 +184,8 @@ async fn record_then_replay_with_upstream_stopped() {
     let out = run(retake()
         .args(["replay", "--takes-dir"])
         .arg(&takes)
-        .env("RETAKE_ANTHROPIC_UPSTREAM", tripwire.uri())
+        .env("ANTHROPIC_BASE_URL", tripwire.uri())
+        .env("RETAKE_RECORD_ANTHROPIC_URL", tripwire.uri())
         .args(["--", "sh", "-c", &script]));
     assert_eq!(out.status.code(), Some(0));
     assert!(
@@ -207,14 +213,8 @@ async fn record_one(takes: &Path, work: &Path) {
     let out = run(retake()
         .args(["record", "--yes", "--takes-dir"])
         .arg(takes)
-        .args([
-            "--anthropic-upstream",
-            &upstream.uri(),
-            "--",
-            "sh",
-            "-c",
-            &script,
-        ]));
+        .env("RETAKE_RECORD_ANTHROPIC_URL", upstream.uri())
+        .args(["--", "sh", "-c", &script]));
     assert_eq!(out.status.code(), Some(0));
 }
 
@@ -281,6 +281,45 @@ async fn replay_exhausted_fails_the_run() {
         &(script + "exit 9"),
     ]));
     assert_eq!(out.status.code(), Some(9));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inherited_anthropic_base_url_is_the_record_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let gateway = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "application/json")
+                .set_body_string(reply(1).to_string()),
+        )
+        .expect(1)
+        .mount(&gateway)
+        .await;
+
+    let out_file = dir.path().join("out.json");
+    let script = post(&messages_body("turn 1"), &out_file);
+    let out = run(retake()
+        .args(["record", "--takes-dir"])
+        .arg(dir.path().join("takes"))
+        .env("ANTHROPIC_BASE_URL", gateway.uri())
+        .args(["--", "sh", "-c", &script]));
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(read_json(&out_file), reply(1));
+    let err = stderr(&out);
+    assert!(
+        err.contains(&format!(
+            "Recording Anthropic traffic via {}",
+            gateway.uri()
+        )),
+        "{err}"
+    );
+    assert!(
+        err.contains("recorded 1 exchange(s)"),
+        "went through the proxy: {err}"
+    );
+    gateway.verify().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
