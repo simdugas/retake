@@ -55,11 +55,25 @@ pub struct Take {
     /// [`Take::exchanges`]: an exchange still in flight when the recording ended is
     /// dropped (ADR 0003 item 6, ADR 0006 item 12).
     pub unfinished_streams: usize,
+    /// Exchanges marked dropped because a retry superseded them (ADR 0003 item 4). They
+    /// are left out of [`Take::exchanges`].
+    pub dropped_exchanges: usize,
 }
+
+/// Identifies an exchange within one [`TakeWriter`] (its exchange index).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ExchangeId(pub usize);
 
 /// Identifies an open stream within one [`TakeWriter`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct StreamId(pub usize);
+
+impl StreamId {
+    /// The exchange this stream is the response of.
+    pub fn exchange(self) -> ExchangeId {
+        ExchangeId(self.0)
+    }
+}
 
 /// Opens takes for writing and reading.
 ///
@@ -111,7 +125,7 @@ pub trait TakeWriter: Send {
     ///
     /// Headers are already filtered to the allow-list (ADR 0005 item 2). An error is
     /// reported on stderr and makes the run fail; the client still gets its response.
-    fn append(&mut self, exchange: &Exchange) -> anyhow::Result<()>;
+    fn append(&mut self, exchange: &Exchange) -> anyhow::Result<ExchangeId>;
 
     /// Starts a streamed exchange when its response headers arrive: `request` with the
     /// response `status` and allow-listed `headers` (ADR 0004).
@@ -133,6 +147,15 @@ pub trait TakeWriter: Send {
 
     /// Ends an open stream. No events may follow.
     fn end_stream(&mut self, stream: StreamId, end: &StreamEnd) -> anyhow::Result<()>;
+
+    /// Marks the completed exchange `dropped` as superseded by the successful retry
+    /// `retry` (ADR 0003 item 4). Its records stay in the file; readers leave it out. No
+    /// rewrite happens.
+    fn drop_exchange(&mut self, dropped: ExchangeId, retry: ExchangeId) -> anyhow::Result<()>;
+
+    /// Abandons the recording: removes `<path>.partial` and leaves the take at `<path>`
+    /// untouched (ADR 0003 item 4: a refused recording keeps the previous take).
+    fn discard(self: Box<Self>) -> anyhow::Result<()>;
 
     /// Ends the recording after the wrapped command exited with `run_exit`.
     ///
