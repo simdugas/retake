@@ -132,7 +132,7 @@ impl ContentMatcher {
     }
 
     pub fn new(take: Take, normalizer: Box<dyn Normalizer>) -> ContentMatcher {
-        let shared = take.header.test_id.is_none();
+        let shared = take.header.is_shared();
         let candidates = take
             .exchanges
             .into_iter()
@@ -428,7 +428,7 @@ mod tests {
                 recorded_at: SystemTime::now(),
                 test_id: test_id.map(str::to_owned),
             },
-            footer: Some(crate::take::TakeFooter { run_exit: 0 }),
+            footer: Some(crate::take::TakeFooter::run_exit(0)),
             unfinished_streams: 0,
             dropped_exchanges: 0,
             exchanges: exchanges

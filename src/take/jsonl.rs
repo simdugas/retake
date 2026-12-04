@@ -51,7 +51,9 @@
 //! `body_text`; an empty body has neither key. Bodies that are not UTF-8 are refused
 //! (ADR 0005 item 9 says unscannable content is withheld; withholding is a later slice).
 
-use super::{ExchangeId, StreamId, Take, TakeFooter, TakeHeader, TakeStore, TakeWriter};
+use super::{
+    ExchangeId, StreamId, Take, TakeFooter, TakeHeader, TakeStore, TakeWriter, TestOutcome,
+};
 use crate::exchange::{
     Exchange, Headers, Provider, RecordedStream, Request, Response, ResponseBody, StreamEnd,
     StreamEvent, StreamOutcome,
@@ -124,8 +126,37 @@ enum Record {
         retried_by: usize,
     },
     Footer {
-        run_exit: i32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_exit: Option<i32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outcome: Option<StoredOutcome>,
     },
+}
+
+/// A per-test take's outcome in the footer.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StoredOutcome {
+    Passed,
+    Failed,
+}
+
+impl From<TestOutcome> for StoredOutcome {
+    fn from(o: TestOutcome) -> StoredOutcome {
+        match o {
+            TestOutcome::Passed => StoredOutcome::Passed,
+            TestOutcome::Failed => StoredOutcome::Failed,
+        }
+    }
+}
+
+impl From<StoredOutcome> for TestOutcome {
+    fn from(o: StoredOutcome) -> TestOutcome {
+        match o {
+            StoredOutcome::Passed => TestOutcome::Passed,
+            StoredOutcome::Failed => TestOutcome::Failed,
+        }
+    }
 }
 
 /// A body as stored. A JSON body of literal `null` reads back as empty; no provider API
@@ -405,8 +436,15 @@ impl TakeWriter for JsonlTakeWriter {
 
     /// Appends the footer, syncs the `.partial` to disk and renames it over `<path>`
     /// (ADR 0003 item 2).
-    fn finish(mut self: Box<Self>, run_exit: i32) -> anyhow::Result<()> {
-        self.write_line(&Record::Footer { run_exit })?;
+    fn exchanges(&self) -> usize {
+        self.next_exchange
+    }
+
+    fn finish(mut self: Box<Self>, footer: &TakeFooter) -> anyhow::Result<()> {
+        self.write_line(&Record::Footer {
+            run_exit: footer.run_exit,
+            outcome: footer.outcome.map(Into::into),
+        })?;
         self.out.flush()?;
         self.out.get_ref().sync_all()?;
         std::fs::rename(&self.partial, &self.path).with_context(|| {
@@ -585,7 +623,12 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
                     "line {number}: exchange {exchange} dropped twice"
                 );
             }
-            Record::Footer { run_exit } => footer = Some(TakeFooter { run_exit }),
+            Record::Footer { run_exit, outcome } => {
+                footer = Some(TakeFooter {
+                    run_exit,
+                    outcome: outcome.map(Into::into),
+                })
+            }
         }
         if header.is_none() {
             bail!("line 1 is not a header record");
@@ -782,13 +825,13 @@ mod tests {
         let mut w = store.create(&path, &header(at)).unwrap();
         w.append(&exchange(0)).unwrap();
         w.append(&exchange(1)).unwrap();
-        w.finish(3).unwrap();
+        w.finish(&TakeFooter::run_exit(3)).unwrap();
 
         assert!(!with_suffix(&path, ".partial").exists());
         let take = store.load(&path).unwrap();
         assert_eq!(take.header.recorded_at, at);
         assert_eq!(take.header.test_id, None);
-        assert_eq!(take.footer, Some(TakeFooter { run_exit: 3 }));
+        assert_eq!(take.footer, Some(TakeFooter::run_exit(3)));
         assert_eq!(take.exchanges.len(), 2);
         for (i, got) in take.exchanges.iter().enumerate() {
             let want = exchange(i as u32);
@@ -810,7 +853,7 @@ mod tests {
             .create(&path, &header(SystemTime::now()))
             .unwrap();
         w.append(&exchange(0)).unwrap();
-        w.finish(0).unwrap();
+        w.finish(&TakeFooter::run_exit(0)).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("12345678901234567890123"), "{text}");
         assert!(text.contains("0.10"), "{text}");
@@ -833,8 +876,41 @@ mod tests {
             "header + request + response on disk"
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
-        w.finish(0).unwrap();
+        w.finish(&TakeFooter::run_exit(0)).unwrap();
         assert_ne!(std::fs::read_to_string(&path).unwrap(), "old");
+    }
+
+    #[test]
+    fn per_test_takes_carry_their_outcome_and_test_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.take");
+        let id = "test_refund.py::test_partial[full]";
+        let header = TakeHeader {
+            recorded_at: UNIX_EPOCH + Duration::from_secs(1),
+            test_id: Some(id.to_owned()),
+        };
+        let mut w = JsonlTakeStore.create(&path, &header).unwrap();
+        assert_eq!(w.exchanges(), 0);
+        w.append(&exchange(0)).unwrap();
+        assert_eq!(w.exchanges(), 1);
+        w.finish(&TakeFooter::outcome(TestOutcome::Failed)).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let last: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            last,
+            serde_json::json!({"type": "footer", "outcome": "failed"})
+        );
+        let take = JsonlTakeStore.load(&path).unwrap();
+        assert_eq!(take.header.test_id.as_deref(), Some(id));
+        assert!(!take.header.is_shared());
+        assert_eq!(take.footer, Some(TakeFooter::outcome(TestOutcome::Failed)));
+
+        let session = TakeHeader {
+            recorded_at: UNIX_EPOCH,
+            test_id: Some(crate::take::SESSION_TEST_ID.to_owned()),
+        };
+        assert!(session.is_shared());
+        assert!(header_record(&header).is_ok());
     }
 
     #[test]
@@ -845,7 +921,7 @@ mod tests {
             .create(&path, &header(SystemTime::now()))
             .unwrap();
         w.append(&exchange(0)).unwrap();
-        w.finish(5).unwrap();
+        w.finish(&TakeFooter::run_exit(5)).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         let last: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
         assert_eq!(last, serde_json::json!({"type": "footer", "run_exit": 5}));
@@ -957,7 +1033,7 @@ mod tests {
         }
         w.end_stream(id, &end).unwrap();
         assert!(w.append_event(id, &events[0]).is_err(), "stream is closed");
-        w.finish(0).unwrap();
+        w.finish(&TakeFooter::run_exit(0)).unwrap();
 
         let text = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<Value> = text
@@ -1035,7 +1111,7 @@ mod tests {
                 outcome,
             };
             w.end_stream(id, &end).unwrap();
-            w.finish(0).unwrap();
+            w.finish(&TakeFooter::run_exit(0)).unwrap();
             let take = JsonlTakeStore.load(&path).unwrap();
             let ResponseBody::Stream(got) = &take.exchanges[0].response.body else {
                 panic!("streamed");
@@ -1059,9 +1135,9 @@ mod tests {
             .unwrap();
         w.append(&exchange(1)).unwrap();
         // The recording ends with the stream still open.
-        w.finish(0).unwrap();
+        w.finish(&TakeFooter::run_exit(0)).unwrap();
         let take = JsonlTakeStore.load(&path).unwrap();
-        assert_eq!(take.footer, Some(TakeFooter { run_exit: 0 }));
+        assert_eq!(take.footer, Some(TakeFooter::run_exit(0)));
         assert_eq!(take.unfinished_streams, 1);
         assert_eq!(take.exchanges.len(), 1);
         assert_eq!(
@@ -1097,7 +1173,7 @@ mod tests {
         assert_eq!((first, retry), (ExchangeId(0), ExchangeId(2)));
         w.drop_exchange(stream.exchange(), retry).unwrap();
         assert!(w.drop_exchange(ExchangeId(9), retry).is_err());
-        w.finish(0).unwrap();
+        w.finish(&TakeFooter::run_exit(0)).unwrap();
 
         let text = std::fs::read_to_string(&path).unwrap();
         let last_but_one: Value = serde_json::from_str(text.lines().rev().nth(1).unwrap()).unwrap();

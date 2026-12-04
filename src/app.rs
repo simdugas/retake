@@ -7,7 +7,7 @@ use crate::exchange::Provider;
 use crate::guard::{self, Decision};
 use crate::matcher::{MatcherCtor, MatcherReport, content::ContentMatcher};
 use crate::proxy::{Counters, Mode, Proxy, ProxyState, Upstreams};
-use crate::take::{TakeHeader, TakeStore, jsonl::JsonlTakeStore};
+use crate::take::{TakeFooter, TakeHeader, TakeStore, jsonl::JsonlTakeStore};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -129,7 +129,7 @@ async fn record(args: RecordArgs, backends: &Backends) -> anyhow::Result<i32> {
             .await
             .map_err(|e| anyhow::anyhow!("take writer panicked: {e}"))
             .and_then(|r| r),
-        Some(w) => tokio::task::spawn_blocking(move || w.finish(code))
+        Some(w) => tokio::task::spawn_blocking(move || w.finish(&TakeFooter::run_exit(code)))
             .await
             .map_err(|e| anyhow::anyhow!("take writer panicked: {e}"))
             .and_then(|r| r),
@@ -203,11 +203,10 @@ async fn replay(args: ReplayArgs, backends: &Backends) -> anyhow::Result<i32> {
             path.display()
         );
     };
-    if footer.run_exit != 0 {
+    if let Some(code) = footer.run_exit.filter(|c| *c != 0) {
         eprintln!(
-            "retake: warning: {} was recorded from a run that exited with {}",
+            "retake: warning: {} was recorded from a run that exited with {code}",
             path.display(),
-            footer.run_exit
         );
     }
     if take.unfinished_streams > 0 {

@@ -32,13 +32,69 @@ pub struct TakeHeader {
     pub test_id: Option<String>,
 }
 
+impl TakeHeader {
+    /// Whether this is a shared take (`_main.take`, `_session.take`) rather than one
+    /// test's take: unused exchanges in it warn instead of failing (ADR 0007 item 9).
+    pub fn is_shared(&self) -> bool {
+        match &self.test_id {
+            None => true,
+            Some(id) => id == SESSION_TEST_ID,
+        }
+    }
+}
+
+/// `test_id` of `_session.take`, which holds requests made outside any test while a
+/// test-runner plugin is active (ADR 0002 item 7, ADR 0006 item 15).
+pub const SESSION_TEST_ID: &str = "_session";
+
+/// How a test ended, as the plugin reports it (ADR 0006 item 9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestOutcome {
+    Passed,
+    Failed,
+}
+
+impl TestOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TestOutcome::Passed => "passed",
+            TestOutcome::Failed => "failed",
+        }
+    }
+}
+
 /// What the footer record (ADR 0001 item 4) holds: facts only known when the recording
 /// ends. Its presence marks a finished take.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Shared takes (`_main.take`, `_session.take`) carry `run_exit`; per-test takes carry
+/// the test's `outcome` instead, since the command is still running when a test ends.
+/// ADR 0003 item 3 places `outcome: failed` in the header, but the header is written when
+/// the test begins, before its outcome is known; like `run_exit` (decision W1) it lives in
+/// the footer so no rewrite is needed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TakeFooter {
     /// Exit code of the wrapped command (ADR 0002 item 6). A command killed by a signal
     /// reports `128 + signal number`.
-    pub run_exit: i32,
+    pub run_exit: Option<i32>,
+    /// The test's outcome (ADR 0003 item 3). `failed` only appears with `--keep-failed`;
+    /// replay refuses such a take unless `--allow-failed` is given.
+    pub outcome: Option<TestOutcome>,
+}
+
+impl TakeFooter {
+    pub fn run_exit(code: i32) -> TakeFooter {
+        TakeFooter {
+            run_exit: Some(code),
+            outcome: None,
+        }
+    }
+
+    pub fn outcome(outcome: TestOutcome) -> TakeFooter {
+        TakeFooter {
+            run_exit: None,
+            outcome: Some(outcome),
+        }
+    }
 }
 
 /// A fully loaded take, as replay needs it.
@@ -157,12 +213,17 @@ pub trait TakeWriter: Send {
     /// untouched (ADR 0003 item 4: a refused recording keeps the previous take).
     fn discard(self: Box<Self>) -> anyhow::Result<()>;
 
-    /// Ends the recording after the wrapped command exited with `run_exit`.
+    /// How many exchanges were begun so far (appended or streamed, dropped ones
+    /// included).
+    fn exchanges(&self) -> usize;
+
+    /// Ends the recording: for a shared take after the wrapped command exited, for a
+    /// per-test take when the test ended.
     ///
     /// Must honour:
-    /// - ADR 0001 item 4, ADR 0002 item 6: append the footer record with `run_exit`;
-    ///   `_main.take` is always kept, even when `run_exit != 0`.
+    /// - ADR 0001 item 4, ADR 0002 item 6: append the footer record; `_main.take` is
+    ///   always kept, even when `run_exit != 0`.
     /// - ADR 0003 item 2: rename `<path>.partial` to `<path>`, replacing the old take.
     /// - ADR 0005 item 8 (later slice): final secret scan before the rename.
-    fn finish(self: Box<Self>, run_exit: i32) -> anyhow::Result<()>;
+    fn finish(self: Box<Self>, footer: &TakeFooter) -> anyhow::Result<()>;
 }
