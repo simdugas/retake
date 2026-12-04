@@ -5,8 +5,8 @@
 //! - [`cli`], [`app`]: the `retake record` / `retake replay` commands.
 //! - [`proxy`], [`headers`], [`child`]: the local proxy and the wrapped command.
 //! - [`exchange`]: the data passed between the proxy, the take store and the matcher.
-//! - [`take`] (ADR 0001–0003) and [`matcher`] (ADR 0007–0008): interfaces whose
-//!   production implementations are hand-written by the project owner.
+//! - [`take`] (ADR 0001–0003): take files, JSONL implementation in [`take::jsonl`].
+//! - [`matcher`] (ADR 0007, hooks for 0008): replay matching, in [`matcher::content`].
 
 pub mod app;
 pub mod child;
