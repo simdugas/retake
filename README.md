@@ -92,6 +92,21 @@ Abridged, from `examples/refund/_main.take`:
 {"type":"footer","run_exit":0}
 ```
 
+### Streaming
+
+[`examples/refund_stream/main.rs`](examples/refund_stream/main.rs) does the same task
+with `"stream": true`: it reads the server-sent events itself, prints text as it
+arrives, and rebuilds each assistant message from the events. Its take,
+`examples/refund_stream/_main.take`, holds one `event` record per event. Replay serves
+the events instantly by default; `--pacing realtime` serves them at the recorded
+offsets, so the text appears at the speed it was generated:
+
+```sh
+env -u ANTHROPIC_API_KEY ANTHROPIC_MODEL=claude-haiku-5-5 \
+  ./target/debug/retake replay --pacing realtime --takes-dir examples/refund_stream \
+  -- ./target/debug/examples/refund_stream
+```
+
 ## How it works
 
 `retake record -- <cmd>` and `retake replay -- <cmd>` start a local HTTP proxy, then run
