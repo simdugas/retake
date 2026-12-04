@@ -63,7 +63,8 @@ authenticated.
 11. On `end`, the proxy **waits until the test has no requests in flight**, up to the
     **in-flight timeout** (default **120 s**, configurable globally, not per test).
 12. **If the timeout expires,** completed exchanges are finalized and the unfinished
-    exchange is **dropped**. The cassette does not record the drop. Such an exchange belongs
+    exchange is **dropped**: it is not replayed, though lines already appended to the take
+    stay in the file and readers ignore them (no rewrite at finalization). Such an exchange belongs
     to work that outlived its test, and on replay it shows up as a late request (item 14).
 13. **Plugin-side timeout:** the plugin waits for the acknowledgement of `end` for the
     in-flight timeout plus a margin. If it expires, **the test fails**.
