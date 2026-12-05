@@ -74,7 +74,9 @@ Limits:
 - Time freezing (ADR 0006 item 8): a helper would freeze the clock at the
   `recorded_at` from `test/begin` during replay, e.g. with `time-machine`, and do nothing
   while recording. The value is already available from the `retake_take` fixture.
-- Outcomes other than passed and failed (skipped tests count as passed).
+- Outcomes other than passed and failed. A skipped test counts as passed, so a test
+  skipped while recording (e.g. by a `skipif` on a missing dependency) makes no requests
+  and has its previous take removed.
 
 ## Development
 
