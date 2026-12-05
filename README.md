@@ -91,6 +91,8 @@ A take is a JSON Lines file, one record per line:
 - a **footer** with the wrapped command's exit code. A take without a footer is
   incomplete, and replay refuses it.
 
+Content stored with `--allow-unscanned` lives in blob files next to the takes, in
+`_blobs/` (see [Blobs](#blobs)), so a take that uses them is no longer a single file.
 Secrets in any record are replaced by placeholders such as
 `<redacted:anthropic-api-key:1>` (see [Redaction](#redaction)). Nothing else is recorded
 about the machine, the user, the repository or the SDK; the models are in the request and
@@ -246,6 +248,10 @@ and removes every `*.take.partial` under the takes directory; `--dry-run` only l
 `retake init` adds `*.take.partial` to `.gitignore` in the current directory, creating it
 if needed; running it again changes nothing.
 
+`retake clean` also removes blob files in `_blobs/` that no take refers to (see
+[Blobs](#blobs)); `--dry-run` lists them. If a take cannot be read, no blob is removed,
+since it could refer to any of them.
+
 ### Checking takes: `retake check`
 
 `retake check --takes-dir <dir>` checks every take under the takes directory without
@@ -254,6 +260,7 @@ running tests or calling any API, so it needs no API key. For each take it check
 - every line is JSON and matches the take schema of its format, and the format and
   record types are ones this Retake reads;
 - the rules across lines hold and the take has a footer;
+- every blob it refers to exists in `_blobs/` and matches its hash (see [Blobs](#blobs));
 - the guard passes with the current `retake.toml` (see [The guard](#the-guard));
 - the redaction scan with the current patterns finds no secret, which catches hand edits
   and patterns added after the take was recorded. A secret found is reported by line and
@@ -519,32 +526,113 @@ scan finds anything.
 
 ### Content Retake cannot scan
 
-Compressed bodies (`content-encoding` other than `identity`), multipart bodies, binary
-media types (`image/*`, `audio/*`, `video/*`, `font/*`, `application/octet-stream`,
-`application/pdf`, `application/zip`, …), and bodies that are not valid UTF-8 are
+Binary media types (`image/*`, `audio/*`, `video/*`, `font/*`,
+`application/octet-stream`, `application/pdf`, `application/zip`, …), bodies that are
+not valid UTF-8, and bodies compressed with an encoding Retake cannot decode are
 withheld:
 
 - **Requests**: the body is stored as
   `{"withheld":"sha256:…","bytes":48213,"media_type":"image/png"}` (key
-  `body_withheld`). Inside a JSON request, base64 media blocks
+  `body_withheld`). Inside a JSON body, base64 blocks
   (`{"type":"base64","media_type":…,"data":…}`, e.g. images and PDFs in messages) are
-  unscannable parts: their `data` is replaced by `"withheld":"sha256:…"` and `"bytes"`
-  (hash and length of the base64 text). Replay withholds the incoming request the same
-  way and matches on the hash, so a test that sends the same image still replays.
-  Retake does not decode base64 to scan it. (The committed examples send no images or
-  documents, so their takes are unaffected.)
+  parts of their own: an unscannable block's `data` is replaced by `"withheld":"sha256:…"`
+  and `"bytes"`, the hash and size of the decoded content. Replay withholds the incoming
+  request the same way and matches on the hash, so a test that sends the same image
+  still replays. Nothing but the hash, size and media type reaches the disk.
 - **Responses**: the body is withheld. Replaying that exchange answers `502` with error
   type `retake_withheld`, and the run fails (exit 1) as for an unmatched request; the
   replay summary counts it as withheld (with a test-runner plugin, the test that made the
-  request fails). A JSON response containing a base64 block is withheld whole.
+  request fails). Replay never serves stand-in content for a withheld body. A JSON
+  response with an unscannable base64 block is withheld whole.
 - **`--allow-unscanned <media types>`** (`RETAKE_ALLOW_UNSCANNED`), e.g.
-  `--allow-unscanned 'image/*,application/pdf'`, stores matching content as-is (non-UTF-8
-  bodies as `body_base64`) without scanning it. The take's header lists the media ranges,
-  and its footer lists every part stored unscanned (`unscanned`: exchange, `request` or
-  `response`, JSON Pointer, media type, size), so reviewers can see it. Compressed bodies
-  are withheld even then.
+  `--allow-unscanned 'image/*,application/pdf'`, stores matching content without
+  scanning it, in blob files (see [Blobs](#blobs)). The take's header lists the media
+  ranges, and its footer lists every part stored unscanned (`unscanned`: exchange,
+  `request` or `response`, JSON Pointer, media type, size, blob hash), so reviewers can
+  see it.
 
-Compressed streams are still passed through without being recorded.
+### Text inside base64
+
+Base64 blocks whose media type is text-like (`text/*`, `application/json`,
+`application/xml`, and `+json` / `+xml` types) are decoded, redacted like any other text
+and stored readable, with `text` in place of `data`:
+
+```json
+{"type": "base64", "media_type": "text/plain", "text": "deploy token: <redacted:github-token:1>\n"}
+```
+
+Replay re-encodes them as base64, so the client sees the wire format it was sent; on the
+request side they are compared decoded, so normalization rules and redaction apply to
+the text. A payload that does not decode as UTF-8 stays unscannable. Images and PDFs are
+never decoded to scan them: they stay hash-only unless opted in.
+
+### Blobs
+
+Content stored with `--allow-unscanned` goes to one content-addressed directory at the
+root of the takes directory, shared by every take:
+
+```text
+tests/takes/
+  _blobs/
+    sha256-3f1c…9a2e.png
+    sha256-77b0…c41d.pdf
+  _main.take
+  tests/test_agent.py/test_screenshot.take
+```
+
+Each file holds the decoded content, named by its SHA-256 and an extension from its
+media type (`bin` when unknown), so a reviewer can open it. The take refers to it by
+hash, as a whole body (`body_blob`) or in place of a base64 block's `data`:
+
+```json
+{"type": "base64", "media_type": "image/png", "blob": "sha256:3f1c…9a2e", "bytes": 48213}
+```
+
+An image re-sent on every turn of a conversation, or by several tests, is stored once.
+Blobs are written before the record that refers to them. When a take is loaded, every
+blob it refers to must exist and match its hash; otherwise replay refuses the take (exit
+2), naming the missing or changed blob, and `retake check` reports it. `retake clean`
+removes blobs no take refers to.
+
+Commit `_blobs/` with the takes. Git diffs of binary files are not useful, so mark them
+binary, and consider Git LFS for large ones, e.g. in `.gitattributes`:
+
+```text
+tests/takes/_blobs/** binary
+# or, with Git LFS installed:
+tests/takes/_blobs/** filter=lfs diff=lfs merge=lfs -text
+```
+
+### Compressed responses
+
+Retake asks the provider for uncompressed bodies (`accept-encoding: identity`). A
+response compressed anyway with gzip, br or zstd, streamed or not, is decoded while
+recording (a stream before its events are parsed), then classified, redacted and stored
+like any other: a compressed `401` refuses the recording as an uncompressed one does.
+The client receives it decoded, and replay serves it uncompressed without
+`content-encoding`. Other encodings are passed through and withheld.
+
+### Uploads
+
+`multipart/form-data` requests (e.g. the Files API) are parsed and stored part by part
+under `body_multipart`, without the boundary, which is random on every run; the stored
+`content-type` is `multipart/form-data`:
+
+```json
+"body_multipart": [
+  {"name": "purpose", "text": "user_data"},
+  {"name": "file", "filename": "shot.png", "media_type": "image/png", "withheld": "sha256:…", "bytes": 48213}
+]
+```
+
+Text fields (no filename, or a text-like media type) are stored as redacted text; field
+names and filenames are redacted too. Other parts are binary parts: hash-only, or blobs
+with `--allow-unscanned`. For matching, the parts compare as the JSON document
+`{"multipart": [...]}`, so a new boundary still matches, and rules can select parts with
+`all` or raw paths such as `/multipart/0/text`. The file ID an upload returns is ordinary
+JSON in the response: when a session fixture uploads a file that tests refer to, those
+tests depend on `_session.take` like any other ID (see
+[Session IDs and dependent takes](#session-ids-and-dependent-takes)).
 
 ## Normalization rules
 
@@ -626,6 +714,13 @@ tests   = ["tests/agent/test_booking.py::*"]   # optional
 name      = "price-noise"
 select    = "tool_results"
 tolerance = 0.01                     # JSON numbers within 0.01 compare equal
+
+[[match.rules]]
+name   = "screenshots"
+select = "user_messages"
+media  = "image/*"                   # binary parts of this media range...
+match  = "any"                       # ...match any content of the range
+tests  = ["tests/test_screenshot_*"] # optional, as for any rule
 ```
 
 - `name`: a-z, 0-9 and `-`; it may not be a built-in's name. `replace`: letters, digits,
@@ -635,8 +730,16 @@ tolerance = 0.01                     # JSON numbers within 0.01 compare equal
   loads. A rule that should ignore a value entirely replaces the whole value, e.g.
   `pattern = '(?s).+'`.
 - `tolerance` is an absolute difference, applies to JSON numbers only (including numbers
-  in tool results parsed as JSON), and is never on by default. A rule has either
-  `pattern` and `replace` or `tolerance`.
+  in tool results parsed as JSON), and is never on by default.
+- `media` and `match = "any"` relax binary matching: in the selected locations, binary
+  parts (withheld or in a blob) whose media type is in the `media` range (`image/png`,
+  `image/*`) match any content of that range, e.g. screenshots or re-encoded uploads
+  whose bytes change on every run. There is no perceptual ("visually similar")
+  matching. Such a rule can hide a real change in an image, so limit it with `select`
+  and `tests`. Media rules are covered by the guard and counted in the summary like any
+  rule.
+- A rule has exactly one of: `pattern` and `replace`, `tolerance`, or `media` and
+  `match`.
 - `tests` limits a rule to takes whose test ID matches one of the globs (`*` matches any
   characters, `?` one). Without it, a rule applies to every take; with it, it never
   applies to `_main.take` or `_session.take`.
@@ -761,6 +864,8 @@ Supported today:
   match counts in the summary.
 - Redaction: built-in and user patterns, consistent placeholders, the stream window, the
   final scan, and withholding unscannable content.
+- Binary content: hash-only parts, blob files for opted-in content, relaxed media rules,
+  decoded text inside base64, decompressed responses and multipart uploads.
 - Refusing or dropping account and transient errors while recording.
 - Detecting test takes that depend on IDs from `_session.take`, finalizing such runs at
   the end, `retake finalize` after a crash, `retake clean` and `retake init`.
@@ -768,7 +873,7 @@ Supported today:
   version with `--fail-on-stale`, format versioning with `retake upgrade`, and JSON
   Schemas for takes, `retake.toml` and the `--json` output.
 
-Compressed streams are passed through but not recorded. Not done yet for test-runner
+Not done yet for test-runner
 plugins: freezing the clock at the recording time during replay, `resource` records
 (server-side resources a recording created, `_resource.take` and `retake cleanup`),
 `retake prune` / `retake mv` for renamed tests, plugins for other test runners, and
@@ -776,8 +881,7 @@ outcomes other than passed, failed and skipped.
 
 Roadmap, in order:
 
-1. Scanning base64 content that can be decoded (e.g. text documents).
-2. A first release.
+1. A first release.
 
 ## Design
 
