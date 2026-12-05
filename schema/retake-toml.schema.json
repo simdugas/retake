@@ -120,7 +120,7 @@
           }
         },
         "rules": {
-          "description": "Your own rules: a regex replacement (pattern and replace) or a numeric tolerance.",
+          "description": "Your own rules: a regex replacement (pattern and replace), a numeric tolerance, or a relaxed binary rule (media and match, ADR 0009 item 2).",
           "type": "array",
           "items": {
             "type": "object",
@@ -145,11 +145,21 @@
                 "type": "number",
                 "minimum": 0
               },
+              "media": {
+                "description": "A media type or range (image/png, image/*, */*): binary parts (withheld or in a blob) of this range in the selected locations match any content of the range (ADR 0009 item 2). Goes with match = \"any\".",
+                "type": "string",
+                "pattern": "^[A-Za-z0-9.+_*-]+/[A-Za-z0-9.+_*-]+$"
+              },
+              "match": {
+                "description": "How a media rule compares binary parts; the only value is any.",
+                "const": "any"
+              },
               "tests": { "$ref": "#/$defs/tests" }
             },
             "oneOf": [
-              { "required": ["pattern", "replace"], "not": { "required": ["tolerance"] } },
-              { "required": ["tolerance"], "not": { "anyOf": [{ "required": ["pattern"] }, { "required": ["replace"] }] } }
+              { "required": ["pattern", "replace"], "not": { "anyOf": [{ "required": ["tolerance"] }, { "required": ["media"] }, { "required": ["match"] }] } },
+              { "required": ["tolerance"], "not": { "anyOf": [{ "required": ["pattern"] }, { "required": ["replace"] }, { "required": ["media"] }, { "required": ["match"] }] } },
+              { "required": ["media", "match"], "not": { "anyOf": [{ "required": ["pattern"] }, { "required": ["replace"] }, { "required": ["tolerance"] }] } }
             ]
           }
         }

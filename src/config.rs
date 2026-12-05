@@ -37,10 +37,17 @@
 //! name      = "price-noise"
 //! select    = "tool_results"
 //! tolerance = 1e-9
+//!
+//! [[match.rules]]
+//! name   = "screenshots"                # binary parts: any image matches (ADR 0009)
+//! select = "user_messages"
+//! media  = "image/*"
+//! match  = "any"
 //! ```
 
 use crate::matcher::rules::{self, Action, BUILTINS as MATCH_BUILTINS, MatchRules, Rule};
 use crate::matcher::select::{RawPath, Selector};
+use crate::redact::body::MediaRange;
 use crate::redact::patterns::{BUILTINS, Pattern, PatternSet, TOKEN_PATTERN};
 use anyhow::Context;
 use serde::Deserialize;
@@ -314,6 +321,11 @@ struct RuleEntry {
     #[serde(default)]
     tests: Vec<String>,
     tolerance: Option<f64>,
+    /// A relaxed binary rule (ADR 0009 item 2): parts of this media range match any
+    /// content. Goes with `match = "any"`.
+    media: Option<String>,
+    #[serde(rename = "match")]
+    match_: Option<String>,
 }
 
 /// A built-in re-scoped in `[match.builtins]`.
@@ -359,7 +371,28 @@ impl MatchSection {
                 "{what}: the name is already used"
             );
             check_tests(&entry.tests, &what)?;
+            let media = match (&entry.media, &entry.match_) {
+                (Some(media), Some(m)) => {
+                    anyhow::ensure!(
+                        m == "any",
+                        "{what}: match = {m:?}; the only value is \"any\""
+                    );
+                    anyhow::ensure!(
+                        entry.pattern.is_none()
+                            && entry.replace.is_none()
+                            && entry.tolerance.is_none(),
+                        "{what}: a rule has `pattern` and `replace`, `tolerance`, or `media` and \
+                         `match`, never more than one of them"
+                    );
+                    Some(Action::AnyMedia(
+                        MediaRange::parse(media).map_err(|e| anyhow::anyhow!("{what}: {e}"))?,
+                    ))
+                }
+                (None, None) => None,
+                _ => anyhow::bail!("{what}: `media` and `match` go together"),
+            };
             let action = match (&entry.pattern, &entry.replace, entry.tolerance) {
+                _ if media.is_some() => media.expect("checked"),
                 (Some(pattern), Some(replace), None) => {
                     rules::validate_kind(replace).context(what.clone())?;
                     let regex = regex::Regex::new(pattern)
@@ -376,9 +409,9 @@ impl MatchSection {
                     );
                     Action::Tolerance(t)
                 }
-                (None, None, None) => {
-                    anyhow::bail!("{what}: needs `pattern` and `replace`, or `tolerance`")
-                }
+                (None, None, None) => anyhow::bail!(
+                    "{what}: needs `pattern` and `replace`, `tolerance`, or `media` and `match`"
+                ),
                 (_, _, Some(_)) => {
                     anyhow::bail!("{what}: `tolerance` cannot be combined with `pattern`")
                 }
@@ -583,6 +616,12 @@ mod tests {
             select = ["tool_results"]
             except = "user_messages"
             tolerance = 0.01
+            [[match.rules]]
+            name = "screenshots"
+            select = "user_messages"
+            media = "image/*"
+            match = "any"
+            tests = ["tests/test_screenshot_*"]
             "#,
             None,
         )
@@ -591,11 +630,20 @@ mod tests {
         let names: Vec<_> = m.rules.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(
             names,
-            ["prompt-date", "price", "uuid", "iso-timestamp", "iso-date"]
+            [
+                "prompt-date",
+                "price",
+                "screenshots",
+                "uuid",
+                "iso-timestamp",
+                "iso-date"
+            ]
         );
-        assert_eq!(m.rules[2].select.len(), 2);
-        assert!(m.rules[2].except.is_empty());
-        assert_eq!(m.rules[2].tests, ["a::*"]);
+        assert!(matches!(&m.rules[2].action, Action::AnyMedia(r) if r.as_str() == "image/*"));
+        assert_eq!(m.rules[2].tests, ["tests/test_screenshot_*"]);
+        assert_eq!(m.rules[3].select.len(), 2);
+        assert!(m.rules[3].except.is_empty());
+        assert_eq!(m.rules[3].tests, ["a::*"]);
         assert_eq!(m.rules[1].except, [Selector::Region(Region::UserMessages)]);
         assert!(matches!(m.rules[1].action, Action::Tolerance(t) if t == 0.01));
         assert!(!m.structural.crlf && m.structural.embedded_json);
@@ -617,6 +665,14 @@ mod tests {
                 "cannot be combined",
             ),
             (rule("tolerance = -1.0"), ">= 0"),
+            (rule("media = 'image/*'"), "go together"),
+            (rule("match = 'any'"), "go together"),
+            (rule("media = 'image/*'\nmatch = 'similar'"), "only value"),
+            (rule("media = 'image'\nmatch = 'any'"), "not a media type"),
+            (
+                rule("media = 'image/*'\nmatch = 'any'\npattern = 'a'\nreplace = 'X'"),
+                "never more than one",
+            ),
             (rule("pattern = 'a'\nreplace = 'a b'"), "replace"),
             (
                 rule("pattern = 'a'\nreplace = 'X'\nfoo = 1"),

@@ -231,6 +231,11 @@ impl Run<'_> {
                     None => Value::Number(n),
                 }
             }
+            Value::Object(map) if self.relaxed(&map, path).is_some() => {
+                let (i, range) = self.relaxed(&map, path).expect("checked");
+                self.fired.insert(RuleId::Rule(i));
+                relax(map, &range)
+            }
             Value::Object(map) => Value::Object(
                 map.into_iter()
                     .map(|(k, v)| {
@@ -247,6 +252,31 @@ impl Run<'_> {
             ),
             other => map_children(other, path, &mut |v, p| self.replace(v, p)),
         }
+    }
+
+    /// The first media rule (ADR 0009 item 2) covering `map` at `path`, if `map` is a
+    /// binary part (withheld or in a blob) of a media type the rule names.
+    fn relaxed(
+        &self,
+        map: &Map<String, Value>,
+        path: &[String],
+    ) -> Option<(usize, crate::redact::body::MediaRange)> {
+        let media = binary_part_media(map)?;
+        self.p
+            .rules
+            .rules
+            .iter()
+            .enumerate()
+            .find_map(|(i, r)| match &r.action {
+                Action::AnyMedia(range)
+                    if self.on(RuleId::Rule(i))
+                        && range.contains(media)
+                        && self.selects(r, path) =>
+                {
+                    Some((i, range.clone()))
+                }
+                _ => None,
+            })
     }
 
     /// One left-to-right pass over `text`: at each position the earliest match wins,
@@ -280,7 +310,7 @@ impl Run<'_> {
                 .filter(|(i, r)| self.on(RuleId::Rule(*i)) && self.selects(r, path))
                 .filter_map(|(i, r)| match &r.action {
                     Action::Replace { regex, kind } => Some((i, regex, kind.as_str())),
-                    Action::Tolerance(_) => None,
+                    Action::Tolerance(_) | Action::AnyMedia(_) => None,
                 })
                 .collect()
         } else {
@@ -376,6 +406,28 @@ impl Run<'_> {
         }
         Value::Array(keyed.into_iter().map(|(_, v)| v).collect())
     }
+}
+
+/// The media type of a binary part: an object with `media_type`, `bytes` and a
+/// `withheld` or `blob` hash (ADR 0005 item 9, ADR 0009 items 1 and 3).
+pub fn binary_part_media(map: &Map<String, Value>) -> Option<&str> {
+    let hash = map.get("withheld").or_else(|| map.get("blob"))?;
+    (hash.is_string() && map.get("bytes").is_some_and(Value::is_u64))
+        .then(|| map.get("media_type")?.as_str())
+        .flatten()
+}
+
+/// A binary part relaxed by a media rule: its content (hash, size) and exact media type
+/// give way to the rule's media range, so any content of that range compares equal.
+fn relax(mut map: Map<String, Value>, range: &crate::redact::body::MediaRange) -> Value {
+    for key in ["withheld", "blob", "bytes"] {
+        map.remove(key);
+    }
+    map.insert(
+        "media_type".into(),
+        Value::String(format!("<any {}>", range.as_str())),
+    );
+    Value::Object(map)
 }
 
 fn find_non_empty(regex: &regex::Regex, text: &str, mut at: usize) -> Option<(usize, usize)> {
@@ -644,6 +696,45 @@ mod tests {
         let mut d = body("9.999");
         d["max_tokens"] = json!(101);
         assert!(!equal(&a, &norm(&p, d)));
+    }
+
+    #[test]
+    fn media_rules_relax_binary_parts_in_their_selection() {
+        let p = pipeline(
+            "[[match.rules]]\nname = 'shots'\nselect = 'user_messages'\nmedia = 'image/*'\nmatch = 'any'",
+        );
+        let part = |hash: &str, media: &str| json!({"type": "base64", "media_type": media, "withheld": hash, "bytes": 3});
+        let body = |role: &str, source: Value| json!({"messages": [{"role": role, "content": [{"type": "image", "source": source}]}]});
+        let h1 = crate::redact::body::sha256(b"one");
+        let h2 = crate::redact::body::sha256(b"two");
+        let a = p.run(body("user", part(&h1, "image/png")), None);
+        let b = p.run(body("user", part(&h2, "image/jpeg")), None);
+        assert_eq!(a.body, b.body);
+        assert_eq!(a.fired, [RuleId::Rule(0)].into());
+        assert_eq!(
+            a.body["messages"][0]["content"][0]["source"],
+            json!({"type": "base64", "media_type": "<any image/*>"})
+        );
+        // Blob references are relaxed too; other media types and locations are not.
+        let mut blob = part(&h2, "image/png");
+        blob.as_object_mut().unwrap().remove("withheld");
+        blob["blob"] = json!(h2);
+        assert_eq!(norm(&p, body("user", blob)), a.body);
+        assert_ne!(
+            norm(&p, body("user", part(&h1, "application/pdf"))),
+            norm(&p, body("user", part(&h2, "application/pdf")))
+        );
+        assert_ne!(
+            norm(&p, body("assistant", part(&h1, "image/png"))),
+            norm(&p, body("assistant", part(&h2, "image/png")))
+        );
+        // Left out, the hashes count again.
+        assert_ne!(
+            p.run(body("user", part(&h1, "image/png")), Some(RuleId::Rule(0)))
+                .body,
+            p.run(body("user", part(&h2, "image/png")), Some(RuleId::Rule(0)))
+                .body
+        );
     }
 
     #[test]
