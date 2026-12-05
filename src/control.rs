@@ -412,6 +412,9 @@ pub struct End {
 pub enum Outcome {
     Passed,
     Failed,
+    /// Recording discards what the test recorded and keeps its previous take; replay
+    /// does not check its take for unused exchanges (ADR 0006 item 9).
+    Skipped,
 }
 
 /// Reply to `test/end`.
@@ -552,10 +555,7 @@ impl Takes {
             .await
             .is_ok();
         let abandoned = if idle { 0 } else { *test.inflight.borrow() };
-        let outcome = match end.outcome {
-            Outcome::Passed => TestOutcome::Passed,
-            Outcome::Failed => TestOutcome::Failed,
-        };
+        let outcome = end.outcome;
         let takes = Arc::clone(self);
         let closing = Arc::clone(&test);
         let reply = tokio::task::spawn_blocking(move || takes.close(&closing, outcome, abandoned))
@@ -577,7 +577,7 @@ impl Takes {
 
     /// The blocking part of [`Takes::end`]. `abandoned` requests were still in flight when
     /// the in-flight timeout expired.
-    fn close(&self, test: &Test, outcome: TestOutcome, abandoned: usize) -> EndReply {
+    fn close(&self, test: &Test, outcome: Outcome, abandoned: usize) -> EndReply {
         let mut failures = Vec::new();
         let result = match &test.sink {
             Sink::Record { writer, errors } => {
@@ -591,20 +591,24 @@ impl Takes {
                     return self.reply(test, "not written".into(), failures);
                 };
                 let exchanges = writer.exchanges();
-                let (result, keep) = if !verdict.refusals.is_empty() {
+                let (result, keep) = if outcome == Outcome::Skipped {
+                    // A skip must never destroy a take (ADR 0006 item 9).
+                    (
+                        "test skipped; recording discarded, previous take kept".into(),
+                        false,
+                    )
+                } else if !verdict.refusals.is_empty() {
                     failures.push(format!(
                         "recording refused: {}",
                         verdict.refusals.join("; ")
                     ));
                     ("recording refused; previous take kept".to_owned(), false)
-                } else if outcome == TestOutcome::Failed && !test.keep_failed {
+                } else if outcome == Outcome::Failed && !test.keep_failed {
                     (
                         "test failed; recording discarded, previous take kept".into(),
                         false,
                     )
-                } else if test.requests.load(Ordering::SeqCst) == 0
-                    && outcome == TestOutcome::Passed
-                {
+                } else if test.requests.load(Ordering::SeqCst) == 0 && outcome == Outcome::Passed {
                     // The test no longer calls the API: its previous take is stale and
                     // would fail replay with unused exchanges.
                     let path = self.dir.join(&test.name);
@@ -623,7 +627,7 @@ impl Takes {
                         "no completed exchanges; nothing written, previous take kept".into(),
                         false,
                     )
-                } else if outcome == TestOutcome::Failed {
+                } else if outcome == Outcome::Failed {
                     (
                         format!("recorded {exchanges} exchange(s), marked outcome: failed"),
                         true,
@@ -631,8 +635,13 @@ impl Takes {
                 } else {
                     (format!("recorded {exchanges} exchange(s)"), true)
                 };
+                let footer = if outcome == Outcome::Failed {
+                    TestOutcome::Failed
+                } else {
+                    TestOutcome::Passed
+                };
                 let done = if keep {
-                    writer.finish(&TakeFooter::outcome(outcome))
+                    writer.finish(&TakeFooter::outcome(footer))
                 } else {
                     writer.discard()
                 };
@@ -651,7 +660,10 @@ impl Takes {
                     None => MatcherReport::default(),
                 };
                 let mut result = "replayed".to_owned();
-                if report.failed {
+                if outcome == Outcome::Skipped {
+                    // Not checked for unused exchanges (ADR 0006 item 9).
+                    result = "test skipped".to_owned();
+                } else if report.failed {
                     failures.extend(report.lines);
                 } else {
                     for line in report.lines {
