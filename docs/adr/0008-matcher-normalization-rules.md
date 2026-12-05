@@ -116,6 +116,9 @@ tolerance = 1e-9                                  # numeric tolerance, see item 
     loaded, Retake normalizes every recorded request. If two requests with different raw
     bodies and different responses normalize to the same value, replay refuses and names
     the rule(s) and the two exchanges. The fix is to narrow the rule (e.g. with `tests`).
+    Redaction is exempt: it cannot be narrowed without weakening ADR 0005, so requests that
+    differ only in which secret they carry are treated as identical requests and served in
+    recorded order (ADR 0007).
 17. **Rule-dependent matches are reported.** The run summary counts exact matches and
     matches that needed rules, per rule. `--verbose` shows each raw difference a rule hid.
     A rule counts for a match when the match would fail without it. Redaction is not

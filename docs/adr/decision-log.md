@@ -194,3 +194,4 @@ All matcher decisions captured in ADR 0008.
 | N1 | Normalization details left open by ADR 0008 | JSON Pointer raw paths with `*`; `[match.builtins]` re-scoping; `except`; absolute tolerance; rules on body values only; `tests`-scoped rules skip `_main`/`_session`; guard compares status and body | Accepted → ADR 0008 |
 | N2 | Embedded JSON in tool results | Parsed into the request tree (rules and tolerance see its values), replacing "regex rules run on the canonical string" | Accepted → ADR 0008 #11 |
 | N3 | Redaction in rule counts | Not counted in the "with rules" summary | Accepted → ADR 0008 #17 |
+| N4 | Guard and redaction | Redaction never triggers the guard; requests differing only by secret are identical requests, served in recorded order | Accepted → ADR 0008 #16 |
