@@ -79,9 +79,10 @@ pub struct Response {
 /// What followed the response headers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResponseBody {
-    /// A non-streamed body, exactly as received from the provider. The proxy asks for an
-    /// uncompressed body (`accept-encoding: identity`) and does not hand compressed
-    /// bodies to the writer.
+    /// A non-streamed body, as received from the provider. The proxy asks for an
+    /// uncompressed body (`accept-encoding: identity`); a body compressed anyway with
+    /// gzip, br or zstd is decoded first and its `content-encoding` dropped (ADR 0009
+    /// item 10). Other encodings keep the header, and the writer withholds them.
     Full(Bytes),
     /// A server-sent event stream (ADR 0004).
     Stream(RecordedStream),

@@ -8,6 +8,7 @@
 //! network.
 
 use crate::control::{self, InFlight, Route, Sink, Takes};
+use crate::decompress;
 use crate::errors::{Observed, classify};
 use crate::exchange::{Exchange, Provider, Request, Response, ResponseBody, StreamOutcome};
 use crate::headers;
@@ -20,7 +21,9 @@ use crate::take::TakeWriter;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{HeaderName, HeaderValue, StatusCode, header::CONTENT_TYPE};
+use axum::http::{
+    HeaderName, HeaderValue, StatusCode, header::CONTENT_ENCODING, header::CONTENT_TYPE,
+};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -329,16 +332,31 @@ async fn record(
     };
     let started = Instant::now();
     let status = upstream_resp.status();
-    let resp_headers = upstream_resp.headers().clone();
+    let mut resp_headers = upstream_resp.headers().clone();
     if is_event_stream(&resp_headers) {
         return relay_stream(ctx, request, upstream_resp, started).await;
     }
-    let resp_body = match upstream_resp.bytes().await {
+    let mut resp_body = match upstream_resp.bytes().await {
         Ok(b) => b,
         Err(e) => return upstream_error(&ctx, &request, &url, &e),
     };
+    // ADR 0009 item 10: a compressed body is decoded, then recorded and forwarded like
+    // any other. One Retake cannot decode is recorded as it is, and the writer withholds
+    // it (ADR 0005 item 9).
+    if let Some(encoding) = decodable(&resp_headers) {
+        match decompress::decode(encoding, &resp_body) {
+            Ok(decoded) => {
+                resp_body = Bytes::from(decoded);
+                resp_headers.remove(CONTENT_ENCODING);
+            }
+            Err(e) => eprintln!(
+                "retake: cannot decode the {encoding:?} response to {} {}: {e}; it is \
+                 withheld from the take",
+                request.method, request.path
+            ),
+        }
+    }
 
-    // A compressed body is recorded too: the writer withholds it (ADR 0005 item 9).
     let response = Response {
         status: status.as_u16(),
         headers: headers::allow_listed(
@@ -394,9 +412,15 @@ async fn relay_stream(
     started: Instant,
 ) -> axum::response::Response {
     let status = upstream.status();
-    let resp_headers = upstream.headers().clone();
+    let mut resp_headers = upstream.headers().clone();
     let what = format!("{} {}", request.method, request.path);
     let state = Arc::clone(&ctx.state);
+    // ADR 0009 item 10: a compressed stream is decoded before SSE parsing, and the
+    // client gets it decoded, as replay serves it.
+    let decoder = decodable(&resp_headers).and_then(|e| decompress::Decoder::new(e).ok());
+    if decoder.is_some() {
+        resp_headers.remove(CONTENT_ENCODING);
+    }
     let recorder = match unrecordable_reason(&resp_headers) {
         Some(reason) => {
             bump(&state.counters.not_recorded);
@@ -413,13 +437,29 @@ async fn relay_stream(
     struct Relay {
         upstream: reqwest::Response,
         recorder: Option<StreamRecorder>,
+        decoder: Option<decompress::Decoder>,
         state: Arc<ProxyState>,
         what: String,
         failed: bool,
     }
+    impl Relay {
+        async fn fail(&mut self, e: impl std::fmt::Display + Send) -> std::io::Error {
+            bump(&self.state.counters.upstream_errors);
+            eprintln!(
+                "retake: upstream stream for {} failed: {e}; ending the client's stream too",
+                self.what
+            );
+            if let Some(r) = &mut self.recorder {
+                r.end(StreamOutcome::UpstreamError).await;
+            }
+            self.failed = true;
+            std::io::Error::other(e.to_string())
+        }
+    }
     let relay = Relay {
         upstream,
         recorder,
+        decoder,
         state,
         what,
         failed: false,
@@ -430,35 +470,54 @@ async fn relay_stream(
         }
         match relay.upstream.chunk().await {
             Ok(Some(chunk)) => {
+                let chunk = match relay.decoder.as_mut().map(|d| d.feed(&chunk)) {
+                    None => chunk,
+                    Some(Ok(decoded)) => Bytes::from(decoded),
+                    Some(Err(e)) => {
+                        let e = relay.fail(format!("cannot decode it: {e}")).await;
+                        return Some((Err(e), relay));
+                    }
+                };
                 if let Some(r) = &mut relay.recorder {
                     r.chunk(&chunk).await;
                 }
                 Some((Ok(chunk), relay))
             }
             Ok(None) => {
+                let rest = match relay.decoder.take().map(decompress::Decoder::finish) {
+                    None => Vec::new(),
+                    Some(Ok(rest)) => rest,
+                    Some(Err(e)) => {
+                        let e = relay.fail(format!("cannot decode it: {e}")).await;
+                        return Some((Err(e), relay));
+                    }
+                };
                 if let Some(r) = &mut relay.recorder {
+                    if !rest.is_empty() {
+                        r.chunk(&rest).await;
+                    }
                     r.end(StreamOutcome::Complete).await;
                 }
-                None
+                relay.failed = true; // nothing more after the rest
+                (!rest.is_empty()).then(|| (Ok(Bytes::from(rest)), relay))
             }
             Err(e) => {
-                bump(&relay.state.counters.upstream_errors);
-                eprintln!(
-                    "retake: upstream stream for {} failed: {e}; ending the client's stream too",
-                    relay.what
-                );
-                if let Some(r) = &mut relay.recorder {
-                    r.end(StreamOutcome::UpstreamError).await;
-                }
-                relay.failed = true;
-                Some((Err(std::io::Error::other(e)), relay))
+                let e = relay.fail(e).await;
+                Some((Err(e), relay))
             }
         }
     });
     forwarded_response(status, &resp_headers, Body::from_stream(body))
 }
 
-/// Responses this slice forwards but cannot store faithfully.
+/// The encoding of a compressed response Retake can decode (ADR 0009 item 10).
+fn decodable(headers: &axum::http::HeaderMap) -> Option<decompress::Encoding> {
+    let value = headers.get(CONTENT_ENCODING).and_then(|v| v.to_str().ok());
+    decompress::Encoding::parse(value).ok().flatten()
+}
+
+/// Responses this slice forwards but cannot store faithfully: compressed with an
+/// encoding Retake cannot decode.
 fn unrecordable_reason(headers: &axum::http::HeaderMap) -> Option<&'static str> {
     let encoding = headers
         .get(axum::http::header::CONTENT_ENCODING)
@@ -675,12 +734,15 @@ mod tests {
     }
 
     #[test]
-    fn compressed_responses_are_not_recorded() {
+    fn compressed_responses_are_decoded_or_not_recorded() {
         let mut h = axum::http::HeaderMap::new();
         assert_eq!(unrecordable_reason(&h), None);
         h.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        h.insert("content-encoding", HeaderValue::from_static("gzip"));
+        h.insert("content-encoding", HeaderValue::from_static("deflate"));
         assert!(unrecordable_reason(&h).is_some());
+        assert_eq!(decodable(&h), None);
+        h.insert("content-encoding", HeaderValue::from_static("br"));
+        assert_eq!(decodable(&h), Some(decompress::Encoding::Brotli));
     }
 
     #[test]
