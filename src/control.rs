@@ -12,7 +12,9 @@
 //! The HTTP side of the protocol (`/_retake/hello`, `/_retake/v1/test/begin`,
 //! `/_retake/v1/test/end`) is in [`handle`].
 
+use crate::dependents::Dependent;
 use crate::errors::{ErrorTracker, SharedErrors, Verdict};
+use crate::finalize::{Pending, Step};
 use crate::matcher::{MatchStats, MatcherCtor, MatcherReport};
 use crate::naming;
 use crate::proxy::{SharedMatcher, SharedWriter};
@@ -130,6 +132,10 @@ struct Registry {
     /// Late requests as `test ID: METHOD /path` (ADR 0006 item 14).
     late: Vec<String>,
     results: Vec<TestResult>,
+    /// Takes sealed and waiting for the end of the run (ADR 0007 item 12).
+    pending: Vec<Pending>,
+    /// Why `_session.take` was not re-recorded, when it was not.
+    session_note: Option<String>,
 }
 
 /// All takes of one run, and the plugin's state.
@@ -144,6 +150,9 @@ pub struct Takes {
     registry: Mutex<Registry>,
     /// Matches in the run's test takes and `_session.take` (ADR 0008 item 17).
     stats: Mutex<MatchStats>,
+    /// Record runs where `_session.take` has these dependents finalize every take at the
+    /// end of the run instead of per test (ADR 0007 item 12).
+    deferred: Option<Vec<Dependent>>,
 }
 
 /// A fresh per-run token: 128 bits from two randomly seeded std hashers (the standard
@@ -215,7 +224,25 @@ impl Takes {
             plugin: AtomicBool::new(false),
             registry: Mutex::new(Registry::default()),
             stats: Mutex::new(MatchStats::default()),
+            deferred: None,
         }
+    }
+
+    /// Finalizes every take at the end of the run, because `_session.take` has
+    /// `dependents` (ADR 0007 item 12). Record runs only; nothing changes when
+    /// `dependents` is empty.
+    pub fn finalize_at_end(mut self, dependents: Vec<Dependent>) -> Takes {
+        if self.is_record() && !dependents.is_empty() {
+            self.deferred = Some(dependents);
+        }
+        self
+    }
+
+    fn defer(&self, name: &Path, step: Step) {
+        lock(&self.registry).pending.push(Pending {
+            name: name.to_path_buf(),
+            step,
+        });
     }
 
     /// Whether a plugin has called `hello` in this run.
@@ -631,14 +658,22 @@ impl Takes {
                     // The test no longer calls the API: its previous take is stale and
                     // would fail replay with unused exchanges.
                     let path = self.dir.join(&test.name);
-                    match std::fs::remove_file(&path) {
-                        Ok(()) => ("no requests; previous take removed".into(), false),
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                            ("no requests; nothing written".into(), false)
-                        }
-                        Err(e) => {
-                            failures.push(format!("could not remove {}: {e}", path.display()));
-                            ("no requests; previous take not removed".into(), false)
+                    if self.deferred.is_some() {
+                        self.defer(&test.name, Step::Remove(path));
+                        (
+                            "no requests; previous take removed at the end of the run".into(),
+                            false,
+                        )
+                    } else {
+                        match std::fs::remove_file(&path) {
+                            Ok(()) => ("no requests; previous take removed".into(), false),
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                                ("no requests; nothing written".into(), false)
+                            }
+                            Err(e) => {
+                                failures.push(format!("could not remove {}: {e}", path.display()));
+                                ("no requests; previous take not removed".into(), false)
+                            }
                         }
                     }
                 } else if exchanges == 0 {
@@ -659,10 +694,18 @@ impl Takes {
                 } else {
                     TestOutcome::Passed
                 };
-                let done = if keep {
-                    writer.finish(&TakeFooter::outcome(footer))
+                let done = match (keep, self.deferred.is_some()) {
+                    (true, false) => writer.finish(&TakeFooter::outcome(footer)),
+                    // ADR 0007 item 12: renamed at the end of the run.
+                    (true, true) => writer
+                        .seal(&TakeFooter::outcome(footer))
+                        .map(|sealed| self.defer(&test.name, Step::Rename(sealed))),
+                    (false, _) => writer.discard(),
+                };
+                let result = if keep && self.deferred.is_some() {
+                    format!("{result}; finalized at the end of the run")
                 } else {
-                    writer.discard()
+                    result
                 };
                 if let Err(e) = done {
                     failures.push(format!("could not write {}: {e:#}", display(&test.name)));
@@ -749,7 +792,7 @@ impl Takes {
         }
         let mut registry = lock(&self.registry);
         if let Some(session) = registry.session.take() {
-            self.finish_session(session, run_exit, &mut report);
+            self.finish_session(session, run_exit, &mut registry, &mut report);
         }
         let mut results = std::mem::take(&mut registry.results);
         results.sort_by(|a, b| a.name.cmp(&b.name));
@@ -795,6 +838,34 @@ impl Takes {
             }
             report.failed |= fail_on_late;
         }
+        if let Some(dependents) = &self.deferred {
+            // ADR 0007 item 12: all takes or none.
+            let pending = std::mem::take(&mut registry.pending);
+            let session_note = registry.session_note.clone().unwrap_or_default();
+            let ran: HashMap<&Path, &str> = results
+                .iter()
+                .map(|r| (r.name.as_path(), r.summary.as_str()))
+                .collect();
+            let unended: Vec<&Path> = registry
+                .tests
+                .values()
+                .filter(|t| !t.ended.load(Ordering::SeqCst))
+                .map(|t| t.name.as_path())
+                .collect();
+            let why = |name: &Path| {
+                if name == Path::new(SESSION_TAKE) {
+                    session_note.clone()
+                } else if unended.contains(&name) {
+                    "began but never ended".to_owned()
+                } else {
+                    ran.get(name)
+                        .map_or("not run".to_owned(), |s| (*s).to_owned())
+                }
+            };
+            let outcome = crate::finalize::end_of_run(dependents, &pending, why);
+            report.lines.extend(outcome.lines);
+            report.failed |= outcome.failed;
+        }
         report.stats = lock(&self.stats).clone();
         report
     }
@@ -803,8 +874,16 @@ impl Takes {
         matches!(self.kind, Kind::Record { .. })
     }
 
-    fn finish_session(&self, session: Sink, run_exit: i32, report: &mut RunReport) {
+    fn finish_session(
+        &self,
+        session: Sink,
+        run_exit: i32,
+        registry: &mut Registry,
+        report: &mut RunReport,
+    ) {
         let path = self.dir.join(SESSION_TAKE);
+        let deferred = self.deferred.is_some();
+        registry.session_note = Some("its recording was not finished".into());
         match session {
             Sink::Record { writer, errors } => {
                 let Some(writer) = lock(&writer).take() else {
@@ -812,6 +891,7 @@ impl Takes {
                         "{} was lost after an earlier error",
                         path.display()
                     ));
+                    registry.session_note = Some("lost after an earlier error".into());
                     report.failed = true;
                     return;
                 };
@@ -824,10 +904,19 @@ impl Takes {
                         path.display(),
                         verdict.refusals.join("; ")
                     ));
+                    registry.session_note = Some("its recording was refused".into());
                     // Decision D4: the `.partial` is kept for debugging.
                     writer
                         .keep()
                         .map(|l| report.lines.push(format!("  {}", l.describe())))
+                } else if exchanges == 0 && deferred {
+                    // Removed at the end of the run (ADR 0007 item 12).
+                    writer.discard().map(|()| {
+                        registry.pending.push(Pending {
+                            name: SESSION_TAKE.into(),
+                            step: Step::Remove(path.clone()),
+                        })
+                    })
                 } else if exchanges == 0 {
                     // ADR 0006 item 15: replaced on every recording run, here by nothing.
                     writer
@@ -841,7 +930,17 @@ impl Takes {
                         "recorded {exchanges} exchange(s) outside tests to {}",
                         path.display()
                     ));
-                    writer.finish(&TakeFooter::run_exit(run_exit))
+                    let footer = TakeFooter::run_exit(run_exit);
+                    if deferred {
+                        writer.seal(&footer).map(|sealed| {
+                            registry.pending.push(Pending {
+                                name: SESSION_TAKE.into(),
+                                step: Step::Rename(sealed),
+                            })
+                        })
+                    } else {
+                        writer.finish(&footer)
+                    }
                 };
                 if let Err(e) = result {
                     report

@@ -93,12 +93,27 @@ pub async fn run(cli: Cli, backends: fn(Arc<Policy>) -> Backends) -> i32 {
             crate::leftovers::clean(&args.takes.takes_dir, args.dry_run, &mut std::io::stderr())
                 .map(|_| 0)
         }
+        Command::Finalize(args) => finalize(&args, backends),
         Command::Init => init(),
     };
     result.unwrap_or_else(|e| {
         eprintln!("retake: {e:#}");
         SETUP_FAILURE
     })
+}
+
+/// `retake finalize` (ADR 0007 item 12).
+fn finalize(
+    args: &crate::cli::FinalizeArgs,
+    backends: fn(Arc<Policy>) -> Backends,
+) -> anyhow::Result<i32> {
+    let config = Config::load(args.config.as_deref())?;
+    let store = backends(Arc::new(Policy::new(&config, None, Vec::new()))).store;
+    let outcome = crate::finalize::from_disk(store.as_ref(), &args.takes.takes_dir)?;
+    for line in &outcome.lines {
+        eprintln!("retake: {line}");
+    }
+    Ok(i32::from(outcome.failed))
 }
 
 /// `retake init` (ADR 0003 item 5).
@@ -142,6 +157,18 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
     let destination =
         record_destination(args.record_anthropic_url.as_deref(), inherited.as_deref());
     confirm_replace(&path, args.yes, interactive())?;
+    // ADR 0007 item 12: test takes using IDs from `_session.take`.
+    let found = crate::dependents::find(backends.store.as_ref(), &args.common.takes_dir)?;
+    for warning in &found.warnings {
+        eprintln!("retake: warning: {warning}");
+    }
+    confirm_dependents(
+        &found.dependents,
+        args.yes,
+        interactive(),
+        &mut std::io::stdin().lock(),
+        &mut std::io::stderr(),
+    )?;
 
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -159,20 +186,23 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
         .no_proxy()
         .build()
         .map_err(|e| anyhow::anyhow!("cannot build HTTP client: {e}"))?;
-    let takes = Arc::new(Takes::new(
-        Kind::Record {
-            store: Arc::clone(&backends.store),
-            allow_errors: args.allow_errors,
-            keep_failed: args.keep_failed,
-        },
-        args.common.takes_dir.clone(),
-        Sink::Record {
-            writer: Arc::clone(&writer),
-            errors: errors.clone(),
-        },
-        Duration::from_secs(args.common.inflight_timeout),
-        setup.token.clone(),
-    ));
+    let takes = Arc::new(
+        Takes::new(
+            Kind::Record {
+                store: Arc::clone(&backends.store),
+                allow_errors: args.allow_errors,
+                keep_failed: args.keep_failed,
+            },
+            args.common.takes_dir.clone(),
+            Sink::Record {
+                writer: Arc::clone(&writer),
+                errors: errors.clone(),
+            },
+            Duration::from_secs(args.common.inflight_timeout),
+            setup.token.clone(),
+        )
+        .finalize_at_end(found.dependents),
+    );
     let state = Arc::new(ProxyState::new(
         Mode::Record {
             client,
@@ -484,6 +514,47 @@ fn fail_if(code: i32, retake_failed: bool) -> i32 {
     if code == 0 && retake_failed { 1 } else { code }
 }
 
+/// ADR 0007 item 12: when `_session.take` has dependents, warn, then ask on a TTY and
+/// refuse headless unless pre-approved (as in ADR 0002 item 6).
+fn confirm_dependents(
+    dependents: &[crate::dependents::Dependent],
+    assume_yes: bool,
+    interactive: bool,
+    input: &mut impl std::io::BufRead,
+    out: &mut impl std::io::Write,
+) -> anyhow::Result<()> {
+    if dependents.is_empty() {
+        return Ok(());
+    }
+    let session = crate::control::SESSION_TAKE;
+    writeln!(
+        out,
+        "retake: {} test take(s) use IDs from {session}, which session fixtures replace \
+         with new ones on every recording run:",
+        dependents.len()
+    )?;
+    for line in crate::dependents::describe(dependents) {
+        writeln!(out, "retake: {line}")?;
+    }
+    writeln!(
+        out,
+        "retake: takes are finalized at the end of this run, and only if all of these \
+         tests are re-recorded in it; otherwise no take is finalized and the run fails"
+    )?;
+    match guard::decide(true, assume_yes, interactive) {
+        Decision::Proceed => Ok(()),
+        Decision::Refuse => anyhow::bail!(
+            "refusing to re-record {session} while test takes depend on it in a \
+             non-interactive run; pass --yes or set RETAKE_ASSUME_YES=1 to allow it"
+        ),
+        Decision::Ask => {
+            let ok = guard::confirm("retake: continue? [y/N] ", input, out)?;
+            anyhow::ensure!(ok, "not recording");
+            Ok(())
+        }
+    }
+}
+
 /// ADR 0002 item 6: warn and ask on a TTY, refuse headless unless pre-approved.
 fn confirm_replace(path: &Path, assume_yes: bool, interactive: bool) -> anyhow::Result<()> {
     let Some(existing) = guard::existing_take(path) else {
@@ -545,6 +616,30 @@ mod tests {
             record_destination(Some("http://flag"), Some("https://gw.example.com")),
             "http://flag"
         );
+    }
+
+    #[test]
+    fn dependents_need_confirmation() {
+        let deps = [crate::dependents::Dependent {
+            test_id: "t.py::test_a".into(),
+            take: PathBuf::from("t.py/test_a.take"),
+            ids: Default::default(),
+        }];
+        let confirm = |deps: &[_], yes, tty, answer: &str| {
+            let mut out = Vec::new();
+            let r = confirm_dependents(deps, yes, tty, &mut answer.as_bytes(), &mut out);
+            (r, String::from_utf8(out).unwrap())
+        };
+        let (r, out) = confirm(&[], false, false, "");
+        assert!(r.is_ok() && out.is_empty());
+        let (r, out) = confirm(&deps, false, false, "");
+        assert!(r.unwrap_err().to_string().contains("--yes"));
+        assert!(out.contains("t.py::test_a (t.py/test_a.take)"), "{out}");
+        assert!(confirm(&deps, true, false, "").0.is_ok());
+        assert!(confirm(&deps, false, true, "y\n").0.is_ok());
+        let (r, out) = confirm(&deps, false, true, "n\n");
+        assert!(r.is_err());
+        assert!(out.contains("continue? [y/N]"), "{out}");
     }
 
     #[test]
