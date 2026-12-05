@@ -17,7 +17,7 @@
 pub mod jsonl;
 
 use crate::exchange::{Exchange, Headers, Request, StreamEnd, StreamEvent};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// What the header record (ADR 0001 item 4) holds that the plumbing knows about.
@@ -221,20 +221,72 @@ pub trait TakeWriter: Send {
     fn drop_exchange(&mut self, dropped: ExchangeId, retry: ExchangeId) -> anyhow::Result<()>;
 
     /// Abandons the recording: removes `<path>.partial` and leaves the take at `<path>`
-    /// untouched (ADR 0003 item 4: a refused recording keeps the previous take).
+    /// untouched (a failed or skipped test, ADR 0003 item 3).
     fn discard(self: Box<Self>) -> anyhow::Result<()>;
+
+    /// Abandons a refused recording but keeps `<path>.partial` for debugging, without a
+    /// footer, so it can never be finalized (ADR 0003 item 4, decision D4). The take at
+    /// `<path>` is untouched. The final secret scan (ADR 0005 item 8) still runs: a
+    /// `.partial` it finds a secret in is deleted instead.
+    fn keep(self: Box<Self>) -> anyhow::Result<Leftover>;
 
     /// How many exchanges were begun so far (appended or streamed, dropped ones
     /// included).
     fn exchanges(&self) -> usize;
 
-    /// Ends the recording: for a shared take after the wrapped command exited, for a
-    /// per-test take when the test ended.
+    /// Ends the recording without replacing the take yet: appends the footer and runs
+    /// the final secret scan (ADR 0005 item 8). The returned [`Sealed`] renames it.
+    /// A secret found by the scan deletes the `.partial` and returns an error.
     ///
-    /// Must honour:
-    /// - ADR 0001 item 4, ADR 0002 item 6: append the footer record; `_main.take` is
-    ///   always kept, even when `run_exit != 0`.
-    /// - ADR 0003 item 2: rename `<path>.partial` to `<path>`, replacing the old take.
-    /// - ADR 0005 item 8 (later slice): final secret scan before the rename.
-    fn finish(self: Box<Self>, footer: &TakeFooter) -> anyhow::Result<()>;
+    /// Must honour ADR 0001 item 4, ADR 0002 item 6: append the footer record;
+    /// `_main.take` is always kept, even when `run_exit != 0`.
+    fn seal(self: Box<Self>, footer: &TakeFooter) -> anyhow::Result<Sealed>;
+
+    /// Ends the recording: for a shared take after the wrapped command exited, for a
+    /// per-test take when the test ended. [`TakeWriter::seal`], then [`Sealed::commit`]
+    /// (ADR 0003 item 2: rename `<path>.partial` to `<path>`, replacing the old take).
+    fn finish(self: Box<Self>, footer: &TakeFooter) -> anyhow::Result<()> {
+        self.seal(footer)?.commit()
+    }
+}
+
+/// What [`TakeWriter::keep`] did with a refused recording's `.partial`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Leftover {
+    /// Kept at this path.
+    Kept(PathBuf),
+    /// Deleted, for this reason (the final secret scan found a secret).
+    Deleted(String),
+}
+
+impl Leftover {
+    /// For summaries, e.g. `; tests/takes/x.take.partial kept for debugging`.
+    pub fn describe(&self) -> String {
+        match self {
+            Leftover::Kept(p) => format!("{} kept for debugging", p.display()),
+            Leftover::Deleted(why) => format!("its .partial was not kept: {why}"),
+        }
+    }
+}
+
+/// A finished recording still at `<path>.partial`, footer written and scanned, waiting to
+/// replace the take at `<path>` (ADR 0003 item 2, deferred to the end of the run by
+/// ADR 0007 item 12).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sealed {
+    pub partial: PathBuf,
+    pub path: PathBuf,
+}
+
+impl Sealed {
+    /// Renames the `.partial` over the take.
+    pub fn commit(&self) -> anyhow::Result<()> {
+        std::fs::rename(&self.partial, &self.path).map_err(|e| {
+            anyhow::anyhow!(
+                "cannot rename {} to {}: {e}",
+                self.partial.display(),
+                self.path.display()
+            )
+        })
+    }
 }

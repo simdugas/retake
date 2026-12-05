@@ -189,8 +189,16 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
             .lock()
             .ok()
             .is_some_and(|w| w.as_ref().is_some_and(|w| w.exchanges() == 0));
+    // ADR 0003 item 4 (decision D4): a refused recording keeps its `.partial` for
+    // debugging, unless the final secret scan finds a secret in it.
+    let mut leftover = None;
     let finished = match writer.lock().ok().and_then(|mut w| w.take()) {
-        Some(w) if refused || main_unused => tokio::task::spawn_blocking(move || w.discard())
+        Some(w) if refused => tokio::task::spawn_blocking(move || w.keep())
+            .await
+            .map_err(|e| anyhow::anyhow!("take writer panicked: {e}"))
+            .and_then(|r| r)
+            .map(|l| leftover = Some(l)),
+        Some(w) if main_unused => tokio::task::spawn_blocking(move || w.discard())
             .await
             .map_err(|e| anyhow::anyhow!("take writer panicked: {e}"))
             .and_then(|r| r),
@@ -243,9 +251,12 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
     }
     let mut failed = write_errors > 0 || refused || run.failed;
     if refused {
+        let kept = match &leftover {
+            Some(l) => format!("; {}", l.describe()),
+            None => String::new(),
+        };
         eprintln!(
-            "retake: recording refused; {} was left unchanged and the new recording \
-             discarded:",
+            "retake: recording refused; {} was left unchanged{kept}:",
             path.display()
         );
         for reason in &verdict.refusals {
@@ -254,7 +265,7 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
         eprintln!("retake: pass --allow-errors to keep the recording despite these errors");
     }
     if let Err(e) = finished {
-        let action = if refused { "discard" } else { "finish" };
+        let action = if refused { "keep" } else { "finish" };
         eprintln!("retake: could not {action} {}: {e:#}", path.display());
         failed = true;
     }
