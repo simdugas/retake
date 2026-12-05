@@ -11,6 +11,7 @@
 //! - [`sse`], [`stream`] (ADR 0004): server-sent events, and recording and replaying
 //!   streamed responses.
 //! - [`exchange`]: the data passed between the proxy, the take store and the matcher.
+//! - [`decompress`] (ADR 0009 item 10): decoding compressed responses while recording.
 //! - [`errors`] (ADR 0003 item 4): account and transient errors while recording.
 //! - [`take`] (ADR 0001–0003): take files, JSONL implementation in [`take::jsonl`].
 //! - [`matcher`] (ADR 0007, hooks for 0008): replay matching, in [`matcher::content`].
@@ -24,6 +25,7 @@ pub mod child;
 pub mod cli;
 pub mod config;
 pub mod control;
+pub mod decompress;
 pub mod dependents;
 pub mod errors;
 pub mod exchange;

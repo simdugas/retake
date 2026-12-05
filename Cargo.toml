@@ -10,6 +10,7 @@ keywords = ["llm", "testing", "record-replay", "anthropic", "cassette"]
 categories = ["development-tools::testing", "command-line-utilities"]
 
 [dev-dependencies]
+brotli = "8"
 reqwest = { version = "0.13.5", features = ["blocking", "json"] }
 tempfile = "3.27.0"
 tokio = { version = "1", features = ["io-util", "net", "macros", "rt-multi-thread", "time", "sync"] }
@@ -20,7 +21,10 @@ anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 base64 = "0.22"
 bytes = "1"
+# Compressed responses are decoded while recording (ADR 0009 item 10).
+brotli-decompressor = "5"
 clap = { version = "4", features = ["derive", "env"] }
+flate2 = "1"
 futures-util = { version = "0.3", default-features = false }
 # `retake check` validates takes against schema/ (ADR 0012 item 1). No HTTP or file
 # resolution: the schemas are embedded and self-contained.
@@ -33,6 +37,7 @@ serde_json = { version = "1", features = ["arbitrary_precision"] }
 sha2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "signal", "sync", "time"] }
 toml = "0.9"
+zstd = { version = "0.13", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
