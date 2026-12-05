@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner.svg" alt="retake: a vintage film reel unwinding film that a pair of scissors is cutting" width="100%">
+  <img src="docs/assets/banner.svg" alt="retake: a vintage film reel unwinding film that a pair of scissors is cutting" width="75%">
 </p>
 
 # Retake
