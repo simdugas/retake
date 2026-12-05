@@ -23,6 +23,35 @@ pub enum Command {
     /// each test's take when a test-runner plugin is active)
     /// without contacting the network.
     Replay(ReplayArgs),
+    /// Remove leftover `.partial` files (takes left behind by a crash, a refused
+    /// recording or an unfinished end-of-run finalization) under the takes directory,
+    /// listing each one.
+    Clean(CleanArgs),
+    /// Set up a project for Retake: add `*.take.partial` to `.gitignore` in the current
+    /// directory (creating it if needed). Running it again changes nothing.
+    Init,
+}
+
+#[derive(Debug, Args)]
+pub struct CleanArgs {
+    #[command(flatten)]
+    pub takes: TakesDirArg,
+
+    /// List the files that would be removed without removing them.
+    #[arg(long, short = 'n')]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct TakesDirArg {
+    /// Directory holding take files.
+    #[arg(
+        long,
+        env = "RETAKE_TAKES_DIR",
+        default_value = "tests/takes",
+        value_name = "DIR"
+    )]
+    pub takes_dir: PathBuf,
 }
 
 #[derive(Debug, Args)]
@@ -241,6 +270,21 @@ mod tests {
             Cli::try_parse_from(["retake", "replay", "--allow-unscanned", "x/y", "--", "t"])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn parses_clean_and_init() {
+        let cli =
+            Cli::try_parse_from(["retake", "clean", "--dry-run", "--takes-dir", "t"]).unwrap();
+        let Command::Clean(args) = cli.command else {
+            panic!("expected clean")
+        };
+        assert!(args.dry_run);
+        assert_eq!(args.takes.takes_dir, Path::new("t"));
+        assert!(matches!(
+            Cli::try_parse_from(["retake", "init"]).unwrap().command,
+            Command::Init
+        ));
     }
 
     #[test]

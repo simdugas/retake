@@ -2,7 +2,8 @@
 //! deterministically, for any language or SDK.
 //!
 //! Module map:
-//! - [`cli`], [`app`]: the `retake record` / `retake replay` commands.
+//! - [`cli`], [`app`]: the `retake` commands.
+//! - [`leftovers`]: `retake clean` and `retake init` (ADR 0003 item 5).
 //! - [`proxy`], [`headers`], [`child`]: the local proxy and the wrapped command.
 //! - [`sse`], [`stream`] (ADR 0004): server-sent events, and recording and replaying
 //!   streamed responses.
@@ -20,6 +21,7 @@ pub mod errors;
 pub mod exchange;
 pub mod guard;
 pub mod headers;
+pub mod leftovers;
 pub mod matcher;
 pub mod naming;
 pub mod proxy;

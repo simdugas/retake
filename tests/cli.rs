@@ -487,3 +487,48 @@ fn sigint_is_forwarded_when_not_in_terminal_foreground() {
     assert!(status.success());
     assert_eq!(child.wait().unwrap().code(), Some(43));
 }
+
+#[test]
+fn clean_lists_and_removes_leftover_partials() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    std::fs::create_dir_all(takes.join("t.py")).unwrap();
+    std::fs::write(takes.join("_session.take.partial"), "x").unwrap();
+    std::fs::write(takes.join("t.py/test_x.take.partial"), "x").unwrap();
+    std::fs::write(takes.join("t.py/test_x.take"), "kept").unwrap();
+
+    let out = run(retake()
+        .args(["clean", "--dry-run", "--takes-dir"])
+        .arg(&takes));
+    assert!(out.status.success());
+    let err = stderr(&out);
+    assert!(
+        err.contains("would remove 2 leftover .partial file(s)"),
+        "{err}"
+    );
+    assert!(err.contains("t.py/test_x.take.partial"), "{err}");
+    assert!(takes.join("t.py/test_x.take.partial").exists());
+
+    let out = run(retake().args(["clean", "--takes-dir"]).arg(&takes));
+    assert!(out.status.success());
+    let err = stderr(&out);
+    assert!(err.contains("removed"), "{err}");
+    assert!(err.contains("_session.take.partial"), "{err}");
+    assert!(!takes.join("_session.take.partial").exists());
+    assert!(!takes.join("t.py/test_x.take.partial").exists());
+    assert_eq!(
+        std::fs::read_to_string(takes.join("t.py/test_x.take")).unwrap(),
+        "kept"
+    );
+}
+
+#[test]
+fn init_adds_partials_to_gitignore_once() {
+    let dir = tempfile::tempdir().unwrap();
+    for _ in 0..2 {
+        let out = run(retake().arg("init").current_dir(dir.path()));
+        assert!(out.status.success());
+    }
+    let text = std::fs::read_to_string(dir.path().join(".gitignore")).unwrap();
+    assert_eq!(text.matches("*.take.partial").count(), 1, "{text}");
+}
