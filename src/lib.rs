@@ -3,6 +3,7 @@
 //!
 //! Module map:
 //! - [`cli`], [`app`]: the `retake` commands.
+//! - [`dependents`] (ADR 0007 item 12): test takes using IDs from `_session.take`.
 //! - [`leftovers`]: `retake clean` and `retake init` (ADR 0003 item 5).
 //! - [`proxy`], [`headers`], [`child`]: the local proxy and the wrapped command.
 //! - [`sse`], [`stream`] (ADR 0004): server-sent events, and recording and replaying
@@ -17,6 +18,7 @@ pub mod child;
 pub mod cli;
 pub mod config;
 pub mod control;
+pub mod dependents;
 pub mod errors;
 pub mod exchange;
 pub mod guard;
