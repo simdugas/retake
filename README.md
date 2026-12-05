@@ -423,8 +423,8 @@ Structural normalization, also on by default:
   strings and numbers inside it.
 - `unordered-tool-definitions`: the `tools` array is compared in any order.
 
-Redaction (see [Placeholders](#placeholders)) runs as one more built-in rule, named
-`redaction` in guard messages. It is configured in `[redact]`, not here.
+Redaction (see [Placeholders](#placeholders)) runs as one more built-in rule. It is
+configured in `[redact]`, not here, and is not counted or named in what replay reports.
 
 ### `[match]` in `retake.toml`
 
@@ -491,6 +491,9 @@ could serve the wrong one, so it refuses: the run fails before the command start
 retake: cannot load tests/takes/_main.take: normalization rule(s) any-order make recorded exchanges #0 and #1 indistinguishable: their requests differ but normalize to the same value, and their responses differ, so replay could serve the wrong one. Narrow the rule in retake.toml (e.g. with `select` or `tests`). The requests differ in:
   body system: #0 "Handle order 7", #1 "Handle order 8"
 ```
+
+Redaction never triggers the guard: two recorded requests that differ only in which
+secret they carry are treated as identical requests, served in recorded order.
 
 ### What replay reports
 
