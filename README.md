@@ -223,7 +223,8 @@ When all of them were re-recorded, the summary ends with
 If Retake itself dies during such a run (killed, machine lost), nothing is renamed.
 `retake finalize --takes-dir <dir>` performs the end-of-run step on what the run left:
 it completes `_session.take.partial` (dropping a cut-off last line and adding a footer
-without `run_exit`, since the run's exit code is unknown), then renames every finished
+with `"run_exit": null`, since the run never exited; replay warns that the recording run
+did not finish, as it does for a non-zero exit), then renames every finished
 `.partial` that run wrote, if every dependent is among them. Unfinished `.partial` files
 (tests that never ended, refused recordings) and ones from earlier runs are left in place
 and listed. A passing test that made no requests in the crashed run keeps its previous

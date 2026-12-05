@@ -384,6 +384,10 @@ impl Takes {
                         ),
                     ));
                 }
+                // ADR 0002 item 6: `_session.take` carries the run's exit, like `_main.take`.
+                if let Some(warning) = footer.run_warning(&path) {
+                    eprintln!("retake: warning: {warning}");
+                }
                 let recorded_at = take.header.recorded_at;
                 let matcher = matcher(take).map_err(unusable)?;
                 let sink = Sink::Replay {

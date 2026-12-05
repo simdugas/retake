@@ -393,6 +393,29 @@ async fn exit_codes_propagate_and_failed_runs_are_kept() {
 }
 
 #[test]
+fn replay_warns_about_a_take_whose_run_did_not_finish() {
+    // A shared take completed by `retake finalize` after a crash (ADR 0002 item 6).
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    std::fs::create_dir_all(&takes).unwrap();
+    std::fs::write(
+        takes.join("_main.take"),
+        "{\"type\":\"header\",\"format\":1,\"test_id\":\"_main\",\
+         \"recorded_at\":\"2026-12-01T00:00:00.000Z\"}\n\
+         {\"type\":\"footer\",\"run_exit\":null}\n",
+    )
+    .unwrap();
+    let out = run(retake()
+        .args(["replay", "--takes-dir"])
+        .arg(&takes)
+        .args(["--", "true"]));
+    assert_eq!(out.status.code(), Some(0), "a warning, not a failure");
+    let err = stderr(&out);
+    assert!(err.contains("warning:"), "{err}");
+    assert!(err.contains("the recording run did not finish"), "{err}");
+}
+
+#[test]
 fn headless_run_refuses_to_replace_main_take_without_yes() {
     let dir = tempfile::tempdir().unwrap();
     let takes = dir.path().join("takes");

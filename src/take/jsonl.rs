@@ -55,8 +55,8 @@
 //! `allow_unscanned` and the footer lists each such part in `unscanned`.
 
 use super::{
-    ExchangeId, Leftover, Sealed, StreamId, Take, TakeFooter, TakeHeader, TakeStore, TakeWriter,
-    TestOutcome,
+    ExchangeId, Leftover, RunExit, Sealed, StreamId, Take, TakeFooter, TakeHeader, TakeStore,
+    TakeWriter, TestOutcome,
 };
 use crate::exchange::{
     Exchange, Headers, Provider, RecordedStream, Request, Response, ResponseBody, StreamEnd,
@@ -139,14 +139,36 @@ enum Record {
         retried_by: usize,
     },
     Footer {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        run_exit: Option<i32>,
+        /// Absent in per-test takes; `null` when the run did not finish.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present"
+        )]
+        run_exit: Option<Option<i32>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outcome: Option<StoredOutcome>,
         /// Every part stored without being scanned (ADR 0005 item 9).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unscanned: Vec<StoredUnscanned>,
     },
+}
+
+/// A field that may be `null`: present (even as `null`) is `Some`, absent is `None`
+/// (through `#[serde(default)]`).
+fn present<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
+fn stored_run_exit(r: RunExit) -> Option<i32> {
+    match r {
+        RunExit::Code(c) => Some(c),
+        RunExit::Unfinished => None,
+    }
 }
 
 /// A part stored unscanned, as listed in the footer.
@@ -424,7 +446,7 @@ impl TakeStore for JsonlTakeStore {
             }
         }
         out.extend_from_slice(&serde_json::to_vec(&Record::Footer {
-            run_exit: footer.run_exit,
+            run_exit: footer.run_exit.map(stored_run_exit),
             outcome: footer.outcome.map(Into::into),
             unscanned: Vec::new(),
         })?);
@@ -706,7 +728,7 @@ impl TakeWriter for JsonlTakeWriter {
     fn seal(mut self: Box<Self>, footer: &TakeFooter) -> anyhow::Result<Sealed> {
         let unscanned = std::mem::take(&mut self.unscanned);
         self.write_line(&Record::Footer {
-            run_exit: footer.run_exit,
+            run_exit: footer.run_exit.map(stored_run_exit),
             outcome: footer.outcome.map(Into::into),
             unscanned,
         })?;
@@ -918,7 +940,7 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
                 unscanned: _,
             } => {
                 footer = Some(TakeFooter {
-                    run_exit,
+                    run_exit: run_exit.map(|r| r.map_or(RunExit::Unfinished, RunExit::Code)),
                     outcome: outcome.map(Into::into),
                 })
             }
@@ -1436,14 +1458,47 @@ mod tests {
         w.out.flush().unwrap();
         drop(w);
         let partial = with_suffix(&path, ".partial");
-        let footer = TakeFooter::default();
+        let footer = TakeFooter::unfinished_run();
         store.complete(&partial, &footer).unwrap();
         let take = store.load(&partial).unwrap();
         assert_eq!(take.footer, Some(footer.clone()));
         assert_eq!(take.exchanges.len(), 1);
         let done = std::fs::read(&partial).unwrap();
+        let last = String::from_utf8_lossy(&done)
+            .lines()
+            .last()
+            .unwrap()
+            .to_owned();
+        assert_eq!(last, r#"{"type":"footer","run_exit":null}"#);
         store.complete(&partial, &footer).unwrap();
         assert_eq!(std::fs::read(&partial).unwrap(), done, "already complete");
+    }
+
+    #[test]
+    fn run_exit_is_absent_a_code_or_null() {
+        for (line, run_exit) in [
+            (r#"{"type":"footer","outcome":"passed"}"#, None),
+            (r#"{"type":"footer","run_exit":3}"#, Some(RunExit::Code(3))),
+            (
+                r#"{"type":"footer","run_exit":null}"#,
+                Some(RunExit::Unfinished),
+            ),
+        ] {
+            let text = format!(
+                "{{\"type\":\"header\",\"format\":1,\"test_id\":\"_main\",\
+                 \"recorded_at\":\"2026-12-01T00:00:00.000Z\"}}\n{line}\n"
+            );
+            let take = parse(text.as_bytes()).unwrap();
+            let footer = take.footer.unwrap();
+            assert_eq!(footer.run_exit, run_exit, "{line}");
+            let written = serde_json::to_string(&Record::Footer {
+                run_exit: footer.run_exit.map(stored_run_exit),
+                outcome: footer.outcome.map(Into::into),
+                unscanned: Vec::new(),
+            })
+            .unwrap();
+            assert_eq!(written, line, "round trip");
+        }
     }
 
     #[test]

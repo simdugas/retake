@@ -124,7 +124,7 @@ pub fn end_of_run(
 /// `retake finalize`: the end-of-run step for the `.partial` files a crashed run left in
 /// `dir`. Dependents are found from the committed takes, as at the start of that run.
 /// `_session.take.partial` is completed if the crash left it without a footer (its
-/// footer then has no `run_exit`, since the run's exit is unknown). Other `.partial`
+/// footer then has `"run_exit": null`, since the run never exited). Other `.partial`
 /// files take part when they are sealed (have a footer) and were started no earlier than
 /// `_session.take.partial`, i.e. by the same run.
 ///
@@ -152,7 +152,7 @@ pub fn from_disk(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Outcome> {
     let found = dependents::find(store, dir)?;
     out.lines.extend(found.warnings);
 
-    store.complete(&session_partial, &TakeFooter::default())?;
+    store.complete(&session_partial, &TakeFooter::unfinished_run())?;
     let started = store
         .load(&session_partial)
         .map_err(|e| e.context(format!("cannot read {}", session_partial.display())))?

@@ -75,7 +75,7 @@ impl TestOutcome {
 pub struct TakeFooter {
     /// Exit code of the wrapped command (ADR 0002 item 6). A command killed by a signal
     /// reports `128 + signal number`.
-    pub run_exit: Option<i32>,
+    pub run_exit: Option<RunExit>,
     /// The test's outcome (ADR 0003 item 3). `failed` only appears with `--keep-failed`;
     /// replay refuses such a take unless `--allow-failed` is given.
     pub outcome: Option<TestOutcome>,
@@ -84,8 +84,34 @@ pub struct TakeFooter {
 impl TakeFooter {
     pub fn run_exit(code: i32) -> TakeFooter {
         TakeFooter {
-            run_exit: Some(code),
+            run_exit: Some(RunExit::Code(code)),
             outcome: None,
+        }
+    }
+
+    /// The footer `retake finalize` gives a shared take completed after a crash: the run
+    /// never exited, so `"run_exit": null` (ADR 0002 item 6).
+    pub fn unfinished_run() -> TakeFooter {
+        TakeFooter {
+            run_exit: Some(RunExit::Unfinished),
+            outcome: None,
+        }
+    }
+
+    /// Replay's warning about the run a shared take was recorded from (ADR 0002 item 6):
+    /// it exited non-zero or did not finish. `None` for a clean exit or a per-test take.
+    pub fn run_warning(&self, path: &Path) -> Option<String> {
+        match self.run_exit? {
+            RunExit::Code(0) => None,
+            RunExit::Code(code) => Some(format!(
+                "{} was recorded from a run that exited with {code}",
+                path.display()
+            )),
+            RunExit::Unfinished => Some(format!(
+                "{} was recorded from a run that did not finish (the recording run did not \
+                 finish; `retake finalize` completed it after a crash)",
+                path.display()
+            )),
         }
     }
 
@@ -95,6 +121,15 @@ impl TakeFooter {
             outcome: Some(outcome),
         }
     }
+}
+
+/// How the run a shared take was recorded from ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunExit {
+    /// The wrapped command's exit code.
+    Code(i32),
+    /// The run never exited (Retake crashed); stored as `"run_exit": null`.
+    Unfinished,
 }
 
 /// A fully loaded take, as replay needs it.
@@ -304,5 +339,29 @@ impl Sealed {
                 self.path.display()
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_warnings() {
+        let path = Path::new("_session.take");
+        assert_eq!(TakeFooter::run_exit(0).run_warning(path), None);
+        assert_eq!(
+            TakeFooter::outcome(TestOutcome::Failed).run_warning(path),
+            None
+        );
+        assert_eq!(
+            TakeFooter::run_exit(7).run_warning(path).unwrap(),
+            "_session.take was recorded from a run that exited with 7"
+        );
+        let unfinished = TakeFooter::unfinished_run().run_warning(path).unwrap();
+        assert!(
+            unfinished.contains("the recording run did not finish"),
+            "{unfinished}"
+        );
     }
 }
