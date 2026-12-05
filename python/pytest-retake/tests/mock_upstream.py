@@ -32,6 +32,18 @@ def _message(text: str) -> dict:
     }
 
 
+def _pieces(text: str) -> list[str]:
+    """One delta per word; words longer than 20 characters go in 16-character chunks, so
+    a long token (e.g. an API key) is split across events."""
+    out = []
+    for word in text.split(" "):
+        if len(word) <= 20:
+            out.append(word)
+        else:
+            out.extend(word[i : i + 16] for i in range(0, len(word), 16))
+    return out
+
+
 def _events(text: str) -> list[tuple[str, dict]]:
     message = _message(text)
     start = dict(message, content=[], stop_reason=None)
@@ -54,7 +66,7 @@ def _events(text: str) -> list[tuple[str, dict]]:
                     "delta": {"type": "text_delta", "text": w},
                 },
             )
-            for w in text.split(" ")
+            for w in _pieces(text)
         ],
         ("content_block_stop", {"type": "content_block_stop", "index": 0}),
         (
