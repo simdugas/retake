@@ -282,6 +282,7 @@ impl StreamRecorder {
             id: self.id.exchange(),
             key: self.retry_key.take()?,
             class: classify(self.status, Some(outcome)),
+            status: self.status,
             what: format!("#{} {} ({detail})", self.id.0, self.what),
         })
     }

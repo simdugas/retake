@@ -437,6 +437,7 @@ async fn append(ctx: &RecordContext, exchange: Exchange) {
                     id,
                     key,
                     class: classify(status, None),
+                    status,
                     what: format!("#{} {what} ({status})", id.0),
                 })
                 .await;

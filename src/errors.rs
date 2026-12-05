@@ -84,6 +84,8 @@ pub struct Observed {
     pub id: ExchangeId,
     pub key: RetryKey,
     pub class: ErrorClass,
+    /// The response status, so statuses a test expects (`expect_errors`) are kept.
+    pub status: u16,
     /// For messages, e.g. `#2 POST /v1/messages (529)`.
     pub what: String,
 }
@@ -102,6 +104,8 @@ pub struct ErrorTracker {
     pending: Vec<Pending>,
     account: Vec<String>,
     dropped: Vec<String>,
+    /// Statuses kept as recorded (`expect_errors` in `test/begin`, ADR 0006 item 7).
+    expected: Vec<u16>,
 }
 
 /// The tracker's conclusion at the end of the run.
@@ -118,10 +122,27 @@ impl ErrorTracker {
         ErrorTracker::default()
     }
 
+    /// A tracker that keeps responses with any of `statuses` as recorded, like
+    /// `--allow-errors` does for every status (ADR 0003 item 4).
+    pub fn expecting(statuses: Vec<u16>) -> ErrorTracker {
+        ErrorTracker {
+            expected: statuses,
+            ..ErrorTracker::default()
+        }
+    }
+
     /// Records a completed exchange. Returns the earlier transient errors it supersedes,
     /// which the caller marks dropped in the take.
     pub fn observe(&mut self, exchange: Observed) -> Vec<ExchangeId> {
-        match exchange.class {
+        let class = match exchange.class {
+            ErrorClass::Account | ErrorClass::Transient
+                if self.expected.contains(&exchange.status) =>
+            {
+                ErrorClass::Kept
+            }
+            class => class,
+        };
+        match class {
             ErrorClass::Success => {
                 let (resolved, still): (Vec<Pending>, Vec<Pending>) =
                     std::mem::take(&mut self.pending)
@@ -205,6 +226,12 @@ mod tests {
             id: ExchangeId(id),
             key: RetryKey::of(&request(body)),
             class,
+            status: match class {
+                ErrorClass::Account => 401,
+                ErrorClass::Transient => 529,
+                ErrorClass::Success => 200,
+                ErrorClass::Kept => 400,
+            },
             what: format!("#{id}"),
         }
     }
@@ -320,5 +347,16 @@ mod tests {
         t.observe(observed(0, "{}", ErrorClass::Account));
         t.observe(observed(1, "{}", ErrorClass::Success));
         assert_eq!(t.verdict().refusals, ["account error: #0"]);
+    }
+
+    #[test]
+    fn expected_statuses_are_kept() {
+        let mut t = ErrorTracker::expecting(vec![529, 401]);
+        t.observe(observed(0, "{}", ErrorClass::Transient));
+        t.observe(observed(1, "{}", ErrorClass::Account));
+        assert_eq!(t.verdict(), Verdict::default());
+        let mut t = ErrorTracker::expecting(vec![429]);
+        t.observe(observed(0, "{}", ErrorClass::Transient));
+        assert_eq!(t.verdict().refusals.len(), 1, "529 is not expected");
     }
 }
