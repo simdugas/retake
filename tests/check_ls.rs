@@ -272,6 +272,7 @@ fn ls_lists_the_committed_examples() {
     );
 
     let out = run(retake(&root()).args(["ls", "--json", "--takes-dir", "examples"]));
+    assert_eq!(out.status.code(), Some(0));
     let listing = json_output(&out, retake::schema::ls_v1());
     let takes = listing["takes"].as_array().unwrap();
     assert_eq!(takes.len(), 7);
@@ -317,8 +318,13 @@ fn ls_shows_outcomes_staleness_and_unreadable_takes() {
         "{\"type\":\"header\",\"format\":7}\n",
     );
 
+    // Everything readable is listed; the unreadable take makes it exit 1.
     let out = run(retake(dir.path()).args(["ls", "--takes-dir", "takes"]));
-    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("1 take(s) could not be read"),
+        "{out:?}"
+    );
     let text = stdout(&out);
     let row = |start: &str| {
         text.lines()
@@ -343,7 +349,9 @@ fn ls_shows_outcomes_staleness_and_unreadable_takes() {
     assert!(row("t/newer.take").contains(" unreadable: line 1: recorded with format 7"));
 
     let out = run(retake(dir.path()).args(["ls", "--json", "--takes-dir", "takes"]));
+    assert_eq!(out.status.code(), Some(1));
     let listing = json_output(&out, retake::schema::ls_v1());
+    assert_eq!(listing["takes"].as_array().unwrap().len(), 4, "all listed");
     let take = |path: &str| {
         listing["takes"]
             .as_array()
@@ -368,5 +376,62 @@ fn ls_shows_outcomes_staleness_and_unreadable_takes() {
             .as_str()
             .unwrap()
             .contains("format 7")
+    );
+}
+
+#[test]
+fn check_enforces_exchange_ordering_and_dropped_references() {
+    // ADR 0012 item 5: a response follows its request; `dropped` names existing exchanges.
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    let footer = "{\"type\":\"footer\",\"run_exit\":0}\n";
+    let head = header("_main", current());
+    let ex = exchange(0, "hi", "yo");
+    let (request, response) = ex.trim_end().split_once('\n').unwrap();
+    // Response before its request: the reader accepts it, check does not.
+    write(
+        &takes,
+        "a/swapped.take",
+        &format!("{head}\n{response}\n{request}\n{footer}"),
+    );
+    let dropped = |dropped: u64, retried_by: u64| {
+        format!(
+            "{head}\n{}{}{{\"type\":\"dropped\",\"exchange\":{dropped},\"retried_by\":{retried_by}}}\n{footer}",
+            exchange(0, "hi", "err"),
+            exchange(1, "hi", "yo")
+        )
+    };
+    write(&takes, "b/ok-dropped.take", &dropped(0, 1));
+    write(&takes, "c/bad-retry.take", &dropped(0, 7));
+    write(&takes, "d/bad-dropped.take", &dropped(5, 1));
+    let out = run(retake(dir.path()).args(["check", "--takes-dir", "takes"]));
+    assert_eq!(out.status.code(), Some(1));
+    let text = stdout(&out);
+    for expected in [
+        "takes/a/swapped.take:2: error: structure: the response of exchange 0 comes before its request",
+        "takes/c/bad-retry.take:6: error: structure: dropped record: retried_by 7 names an exchange that does not exist",
+        "takes/d/bad-dropped.take:6: error: structure: dropped record: exchange 5 names an exchange that does not exist",
+        "4 take(s) in takes checked in",
+        "3 error(s), 0 warning(s)",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in\n{text}");
+    }
+    assert!(!text.contains("ok-dropped"), "{text}");
+
+    let out = run(retake(dir.path()).args(["check", "--json", "--takes-dir", "takes"]));
+    let report = json_output(&out, retake::schema::check_v1());
+    let lines: Vec<(Value, Value)> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["kind"].clone(), f["line"].clone()))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            (json!("structure"), json!(2)),
+            (json!("structure"), json!(6)),
+            (json!("structure"), json!(6))
+        ]
     );
 }

@@ -35,14 +35,15 @@ Blank lines are ignored. A schema validates one line at a time, so these rules, 
 2. **The footer is the last line.** No record follows it. A take without a footer is
    incomplete: replay refuses it and `retake check` reports it as an error.
 3. **Exchange numbers are consistent:**
-   - each exchange number has exactly one `request` and at most one `response`, and every
-     `response` has a `request` with the same number (Retake writes the request first;
-     records of concurrent exchanges may interleave);
+   - each exchange number has exactly one `request` and at most one `response`;
+   - a `response` comes after the `request` with the same number (records of concurrent
+     exchanges may interleave);
    - `event` and `stream_end` records refer to an exchange whose `response` came before
      them and has `"stream": true`; a stream has at most one `stream_end`, and no `event`
      follows it;
    - a `dropped` record refers to an exchange whose `response` came before it, at most
-     once per exchange; `retried_by` names the exchange that superseded it;
+     once per exchange; both its `exchange` and its `retried_by` (the exchange that
+     superseded it) name exchanges that exist, that is, have a `request` in the take;
    - in a finished take, every `request` has a `response`.
 4. **Blob references resolve** (ADR 0009 #5). Format 1 has no blob references yet; when
    binary content lands, `retake check` verifies that every referenced blob exists and

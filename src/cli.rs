@@ -39,7 +39,8 @@ pub enum Command {
     /// errors (and on stale takes with `--fail-on-stale`).
     Check(CheckArgs),
     /// List every take: its test ID, age, the Retake version that recorded it, the models
-    /// in its exchanges, its outcome or exit code, and why it is stale, if it is.
+    /// in its exchanges, its outcome or exit code, and why it is stale, if it is. Takes
+    /// that cannot be read are listed with the reason and make it exit 1.
     Ls(LsArgs),
     /// Rewrite takes recorded in the previous take format to the current one, keeping
     /// their meaning. Every take this Retake reads is in format 1, the only format so

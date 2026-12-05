@@ -5,6 +5,8 @@
 //! Models are read from the exchanges (ADR 0010 item 3): the requested `model` of every
 //! request body and the serving `model` of every response body, or of a stream's
 //! `message_start` event.
+//!
+//! A take that cannot be read is listed with the reason; `retake ls` then exits 1.
 
 use crate::exchange::ResponseBody;
 use crate::leftovers::files_ending;

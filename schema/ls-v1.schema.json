@@ -29,7 +29,7 @@
         "run_exit": { "description": "Shared takes (_main, _session): the wrapped command's exit code, or null when the run never finished. Absent for per-test takes and incomplete takes.", "type": ["integer", "null"] },
         "complete": { "description": "Whether the take has a footer. An incomplete take is not replayed.", "type": "boolean" },
         "stale": { "description": "Why the take is stale by Retake version (ADR 0010 item 4), or null. API version staleness is only known during replay.", "type": ["string", "null"] },
-        "error": { "description": "Why the take could not be read (`retake check` says more). Absent when it was read.", "type": "string" }
+        "error": { "description": "Why the take could not be read (`retake check` says more). Absent when it was read. retake ls exits 1 when any take has an error.", "type": "string" }
       }
     }
   }

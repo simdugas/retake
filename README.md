@@ -296,7 +296,8 @@ repos:
 and `_session.take`), its age, the Retake version that recorded it (`unknown` for takes
 recorded before Retake wrote it), the models in its exchanges (requested and serving),
 how the recording ended (`passed`, `failed`, `exit N`, `run unfinished` or `incomplete`)
-and why it is stale. Takes that cannot be read are listed with the reason.
+and why it is stale. Takes that cannot be read are listed with the reason, and make
+`retake ls` exit 1 after listing everything else.
 
 ```text
 $ retake ls --takes-dir examples
