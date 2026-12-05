@@ -89,11 +89,28 @@ pub async fn run(cli: Cli, backends: fn(Arc<Policy>) -> Backends) -> i32 {
             Ok(s) => replay(args, s).await,
             Err(e) => Err(e),
         },
+        Command::Clean(args) => {
+            crate::leftovers::clean(&args.takes.takes_dir, args.dry_run, &mut std::io::stderr())
+                .map(|_| 0)
+        }
+        Command::Init => init(),
     };
     result.unwrap_or_else(|e| {
         eprintln!("retake: {e:#}");
         SETUP_FAILURE
     })
+}
+
+/// `retake init` (ADR 0003 item 5).
+fn init() -> anyhow::Result<i32> {
+    let path = Path::new(".gitignore");
+    let line = crate::leftovers::GITIGNORE_LINE;
+    if crate::leftovers::init(path)? {
+        eprintln!("retake: added {line} to {}", path.display());
+    } else {
+        eprintln!("retake: {} already ignores {line}", path.display());
+    }
+    Ok(0)
 }
 
 fn take_path(common: &CommonArgs) -> PathBuf {
