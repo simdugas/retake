@@ -58,7 +58,12 @@ use crate::exchange::{
     Exchange, Headers, Provider, RecordedStream, Request, Response, ResponseBody, StreamEnd,
     StreamEvent, StreamOutcome,
 };
+use crate::redact::Placeholders;
+use crate::redact::body::{BodyForm, MediaRange, UnscannedPart, Withheld};
+use crate::redact::policy::Policy;
 use anyhow::{Context, bail};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -67,6 +72,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Version of the record schema written in the header.
@@ -84,6 +90,9 @@ enum Record {
         format: u32,
         test_id: String,
         recorded_at: String,
+        /// `--allow-unscanned` media ranges in force while recording (ADR 0005 item 9).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        allow_unscanned: Vec<String>,
     },
     Request {
         exchange: usize,
@@ -130,7 +139,21 @@ enum Record {
         run_exit: Option<i32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outcome: Option<StoredOutcome>,
+        /// Every part stored without being scanned (ADR 0005 item 9).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unscanned: Vec<StoredUnscanned>,
     },
+}
+
+/// A part stored unscanned, as listed in the footer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredUnscanned {
+    exchange: usize,
+    record: String,
+    pointer: String,
+    media_type: String,
+    bytes: usize,
 }
 
 /// A per-test take's outcome in the footer.
@@ -159,43 +182,94 @@ impl From<StoredOutcome> for TestOutcome {
     }
 }
 
-/// A body as stored. A JSON body of literal `null` reads back as empty; no provider API
-/// sends one.
+/// A body as stored: at most one of the keys. A JSON body of literal `null` reads back
+/// as empty; no provider API sends one.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct StoredBody {
+    /// Parsed JSON, redacted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     body: Option<Value>,
+    /// UTF-8 text that is not JSON, redacted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     body_text: Option<String>,
+    /// A body Retake could not scan: `{"withheld":"sha256:…","bytes":N,"media_type":…}`
+    /// (ADR 0005 item 9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body_withheld: Option<Value>,
+    /// A non-UTF-8 body stored unscanned with `--allow-unscanned`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body_base64: Option<String>,
+}
+
+/// A body read back.
+enum Decoded {
+    Bytes(Bytes),
+    Withheld(Withheld),
 }
 
 impl StoredBody {
-    fn encode(bytes: &[u8]) -> anyhow::Result<StoredBody> {
-        if bytes.is_empty() {
-            return Ok(StoredBody::default());
+    fn from_form(form: BodyForm) -> StoredBody {
+        let mut stored = StoredBody::default();
+        match form {
+            BodyForm::Empty => {}
+            BodyForm::Json(value) => stored.body = Some(value),
+            BodyForm::Text(text) => stored.body_text = Some(text),
+            BodyForm::Withheld(w) => stored.body_withheld = Some(w.to_json()),
+            BodyForm::Unscanned(bytes) => match String::from_utf8(bytes.to_vec()) {
+                Ok(text) => stored.body_text = Some(text),
+                Err(_) => stored.body_base64 = Some(BASE64.encode(&bytes)),
+            },
         }
-        if let Ok(value) = serde_json::from_slice::<Value>(bytes) {
-            return Ok(StoredBody {
-                body: Some(value),
-                body_text: None,
-            });
-        }
-        match std::str::from_utf8(bytes) {
-            Ok(text) => Ok(StoredBody {
-                body: None,
-                body_text: Some(text.to_owned()),
-            }),
-            Err(_) => bail!("body is not UTF-8; binary bodies cannot be recorded yet"),
-        }
+        stored
     }
 
-    fn decode(self) -> anyhow::Result<Bytes> {
-        Ok(match (self.body, self.body_text) {
-            (Some(value), None) => Bytes::from(serde_json::to_vec(&value)?),
-            (None, Some(text)) => Bytes::from(text),
-            (None, None) => Bytes::new(),
-            (Some(_), Some(_)) => bail!("record has both body and body_text"),
+    fn decode(self) -> anyhow::Result<Decoded> {
+        let keys = [
+            self.body.is_some(),
+            self.body_text.is_some(),
+            self.body_withheld.is_some(),
+            self.body_base64.is_some(),
+        ];
+        anyhow::ensure!(
+            keys.iter().filter(|k| **k).count() <= 1,
+            "record has more than one of body, body_text, body_withheld, body_base64"
+        );
+        Ok(if let Some(value) = self.body {
+            Decoded::Bytes(Bytes::from(serde_json::to_vec(&value)?))
+        } else if let Some(text) = self.body_text {
+            Decoded::Bytes(Bytes::from(text))
+        } else if let Some(w) = self.body_withheld {
+            Decoded::Withheld(
+                Withheld::from_json(&w).context("body_withheld is not a withheld body")?,
+            )
+        } else if let Some(b64) = self.body_base64 {
+            Decoded::Bytes(Bytes::from(
+                BASE64.decode(b64).context("body_base64 is not base64")?,
+            ))
+        } else {
+            Decoded::Bytes(Bytes::new())
         })
+    }
+
+    /// For a request: a withheld body compares as its JSON description, which is what an
+    /// incoming request withheld the same way turns into (see [`request_bytes`]).
+    fn decode_request(self) -> anyhow::Result<Bytes> {
+        Ok(match self.decode()? {
+            Decoded::Bytes(b) => b,
+            Decoded::Withheld(w) => Bytes::from(serde_json::to_vec(&w.to_json())?),
+        })
+    }
+}
+
+/// The bytes a stored request body stands for, as the matcher compares them. Used for
+/// recorded requests (via the reader) and incoming ones alike.
+pub fn request_bytes(form: &BodyForm) -> Bytes {
+    match form {
+        BodyForm::Empty => Bytes::new(),
+        BodyForm::Json(v) => Bytes::from(serde_json::to_vec(v).unwrap_or_default()),
+        BodyForm::Text(t) => Bytes::from(t.clone()),
+        BodyForm::Withheld(w) => Bytes::from(serde_json::to_vec(&w.to_json()).unwrap_or_default()),
+        BodyForm::Unscanned(b) => b.clone(),
     }
 }
 
@@ -269,9 +343,25 @@ fn to_millis(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// The take store the `retake` binary uses.
-#[derive(Debug, Default)]
-pub struct JsonlTakeStore;
+/// The take store the `retake` binary uses. Every writer it creates redacts with
+/// `policy` (ADR 0005).
+#[derive(Debug, Clone)]
+pub struct JsonlTakeStore {
+    policy: Arc<Policy>,
+}
+
+impl Default for JsonlTakeStore {
+    /// Built-in patterns only.
+    fn default() -> JsonlTakeStore {
+        JsonlTakeStore::new(Arc::new(Policy::builtin()))
+    }
+}
+
+impl JsonlTakeStore {
+    pub fn new(policy: Arc<Policy>) -> JsonlTakeStore {
+        JsonlTakeStore { policy }
+    }
+}
 
 impl TakeStore for JsonlTakeStore {
     fn create(&self, path: &Path, header: &TakeHeader) -> anyhow::Result<Box<dyn TakeWriter>> {
@@ -284,8 +374,16 @@ impl TakeStore for JsonlTakeStore {
             out: BufWriter::new(file),
             next_exchange: 0,
             open_streams: BTreeSet::new(),
+            policy: Arc::clone(&self.policy),
+            placeholders: Arc::new(Mutex::new(Placeholders::default())),
+            unscanned: Vec::new(),
         };
-        writer.write_line(&header_record(header)?)?;
+        let allow = self
+            .policy
+            .allow_unscanned
+            .iter()
+            .map(|r| r.as_str().to_owned());
+        writer.write_line(&header_record(header, allow.collect())?)?;
         writer.out.flush()?;
         Ok(Box::new(writer))
     }
@@ -309,6 +407,11 @@ pub struct JsonlTakeWriter {
     next_exchange: usize,
     /// Exchange indices of streams begun and not yet ended.
     open_streams: BTreeSet<usize>,
+    policy: Arc<Policy>,
+    /// This take's placeholders (ADR 0005 item 7), shared with its streams' stages.
+    placeholders: Arc<Mutex<Placeholders>>,
+    /// Parts stored unscanned so far, for the footer.
+    unscanned: Vec<StoredUnscanned>,
 }
 
 impl JsonlTakeWriter {
@@ -318,6 +421,47 @@ impl JsonlTakeWriter {
         line.push(b'\n');
         self.out.write_all(&line)?;
         Ok(())
+    }
+
+    fn placeholders(&self) -> std::sync::MutexGuard<'_, Placeholders> {
+        // A panic while holding the lock leaves a usable map behind.
+        self.placeholders.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn note_unscanned(&mut self, exchange: usize, parts: Vec<UnscannedPart>) {
+        self.unscanned
+            .extend(parts.into_iter().map(|p| StoredUnscanned {
+                exchange,
+                record: p.record.to_owned(),
+                pointer: p.pointer,
+                media_type: p.media_type,
+                bytes: p.bytes,
+            }));
+    }
+
+    /// The request record, redacted (ADR 0005 item 3).
+    fn request_record(&mut self, index: usize, request: &Request) -> Record {
+        let mut parts = Vec::new();
+        let stored = {
+            let policy = Arc::clone(&self.policy);
+            let mut ph = self.placeholders();
+            policy.request(request, &policy.allow_unscanned, &mut ph, &mut parts)
+        };
+        self.note_unscanned(index, parts);
+        Record::Request {
+            exchange: index,
+            provider: request.provider.prefix().to_owned(),
+            method: request.method.clone(),
+            path: stored.path,
+            query: stored.query,
+            headers: stored.headers,
+            body: StoredBody::from_form(stored.body),
+        }
+    }
+
+    fn response_headers(&self, headers: &Headers) -> Headers {
+        let policy = Arc::clone(&self.policy);
+        policy.headers(headers, &mut self.placeholders())
     }
 
     fn open_stream(&self, stream: StreamId) -> anyhow::Result<usize> {
@@ -330,18 +474,6 @@ impl JsonlTakeWriter {
     }
 }
 
-fn request_record(index: usize, request: &Request) -> anyhow::Result<Record> {
-    Ok(Record::Request {
-        exchange: index,
-        provider: request.provider.prefix().to_owned(),
-        method: request.method.clone(),
-        path: request.path.clone(),
-        query: request.query.clone(),
-        headers: request.headers.clone(),
-        body: StoredBody::encode(&request.body).context("request")?,
-    })
-}
-
 impl TakeWriter for JsonlTakeWriter {
     fn append(&mut self, exchange: &Exchange) -> anyhow::Result<ExchangeId> {
         let index = self.next_exchange;
@@ -349,13 +481,20 @@ impl TakeWriter for JsonlTakeWriter {
         let Some(body) = response.body.full() else {
             bail!("streamed responses are recorded with begin_stream, not append");
         };
-        let request_record = request_record(index, request)?;
+        let request_record = self.request_record(index, request);
+        let mut parts = Vec::new();
+        let form = {
+            let policy = Arc::clone(&self.policy);
+            let mut ph = self.placeholders();
+            policy.response_body(body, &response.headers, &mut ph, &mut parts)
+        };
+        self.note_unscanned(index, parts);
         let response_record = Record::Response {
             exchange: index,
             status: response.status,
-            headers: response.headers.clone(),
+            headers: self.response_headers(&response.headers),
             stream: false,
-            body: StoredBody::encode(body).context("response")?,
+            body: StoredBody::from_form(form),
         };
         self.write_line(&request_record)?;
         self.write_line(&response_record)?;
@@ -372,11 +511,11 @@ impl TakeWriter for JsonlTakeWriter {
         headers: &Headers,
     ) -> anyhow::Result<StreamId> {
         let index = self.next_exchange;
-        let request_record = request_record(index, request)?;
+        let request_record = self.request_record(index, request);
         let response_record = Record::Response {
             exchange: index,
             status,
-            headers: headers.clone(),
+            headers: self.response_headers(headers),
             stream: true,
             body: StoredBody::default(),
         };
@@ -390,12 +529,28 @@ impl TakeWriter for JsonlTakeWriter {
 
     fn append_event(&mut self, stream: StreamId, event: &StreamEvent) -> anyhow::Result<()> {
         let exchange = self.open_stream(stream)?;
+        // Stages redact across events (ADR 0005 item 4); this catches anything else in
+        // the event, and is a no-op on placeholders already in it.
+        let mut data = StoredData::encode(event.data.as_deref());
+        let (event_name, id) = {
+            let policy = Arc::clone(&self.policy);
+            let mut ph = self.placeholders();
+            if let Some(v) = &mut data.data {
+                ph.redact_json(&policy.patterns, v);
+            }
+            if let Some(t) = &mut data.data_text {
+                *t = policy.text(t, &mut ph);
+            }
+            let name = event.event.as_ref().map(|e| policy.text(e, &mut ph));
+            let id = event.id.as_ref().map(|i| policy.text(i, &mut ph));
+            (name, id)
+        };
         self.write_line(&Record::Event {
             exchange,
             offset_ms: to_millis(event.offset),
-            event: event.event.clone(),
-            id: event.id.clone(),
-            data: StoredData::encode(event.data.as_deref()),
+            event: event_name,
+            id,
+            data,
         })?;
         self.out.flush()?;
         Ok(())
@@ -441,9 +596,11 @@ impl TakeWriter for JsonlTakeWriter {
     }
 
     fn finish(mut self: Box<Self>, footer: &TakeFooter) -> anyhow::Result<()> {
+        let unscanned = std::mem::take(&mut self.unscanned);
         self.write_line(&Record::Footer {
             run_exit: footer.run_exit,
             outcome: footer.outcome.map(Into::into),
+            unscanned,
         })?;
         self.out.flush()?;
         self.out.get_ref().sync_all()?;
@@ -458,7 +615,7 @@ impl TakeWriter for JsonlTakeWriter {
     }
 }
 
-fn header_record(header: &TakeHeader) -> anyhow::Result<Record> {
+fn header_record(header: &TakeHeader, allow_unscanned: Vec<String>) -> anyhow::Result<Record> {
     Ok(Record::Header {
         format: FORMAT_VERSION,
         test_id: header
@@ -466,6 +623,7 @@ fn header_record(header: &TakeHeader) -> anyhow::Result<Record> {
             .clone()
             .unwrap_or_else(|| MAIN_TEST_ID.to_owned()),
         recorded_at: format_time(header.recorded_at)?,
+        allow_unscanned,
     })
 }
 
@@ -490,6 +648,7 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
     let mut responses: BTreeMap<usize, PendingResponse> = BTreeMap::new();
     let mut dropped: BTreeMap<usize, usize> = BTreeMap::new();
     let mut footer = None;
+    let mut allow_unscanned = Vec::new();
 
     let mut line = Vec::new();
     let mut number = 0;
@@ -517,7 +676,13 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
                 format,
                 test_id,
                 recorded_at,
+                allow_unscanned: allowed,
             } => {
+                allow_unscanned = allowed
+                    .iter()
+                    .map(|r| MediaRange::parse(r))
+                    .collect::<anyhow::Result<_>>()
+                    .with_context(|| format!("line {number}: allow_unscanned"))?;
                 if number != 1 {
                     bail!("line {number}: header record must be the first line");
                 }
@@ -547,7 +712,9 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
                     path,
                     query,
                     headers,
-                    body: body.decode().with_context(|| format!("line {number}"))?,
+                    body: body
+                        .decode_request()
+                        .with_context(|| format!("line {number}"))?,
                 };
                 if requests.insert(exchange, request).is_some() {
                     bail!("line {number}: duplicate request for exchange {exchange}");
@@ -561,17 +728,14 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
                 body,
             } => {
                 let body = body.decode().with_context(|| format!("line {number}"))?;
-                let body = if stream {
-                    anyhow::ensure!(
-                        body.is_empty(),
-                        "line {number}: streamed response with a body"
-                    );
-                    PendingBody::Stream {
+                let body = match (stream, body) {
+                    (true, Decoded::Bytes(b)) if b.is_empty() => PendingBody::Stream {
                         events: Vec::new(),
                         end: None,
-                    }
-                } else {
-                    PendingBody::Full(body)
+                    },
+                    (true, _) => bail!("line {number}: streamed response with a body"),
+                    (false, Decoded::Bytes(b)) => PendingBody::Full(b),
+                    (false, Decoded::Withheld(w)) => PendingBody::Withheld(w),
                 };
                 let response = PendingResponse {
                     status,
@@ -623,7 +787,11 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
                     "line {number}: exchange {exchange} dropped twice"
                 );
             }
-            Record::Footer { run_exit, outcome } => {
+            Record::Footer {
+                run_exit,
+                outcome,
+                unscanned: _,
+            } => {
                 footer = Some(TakeFooter {
                     run_exit,
                     outcome: outcome.map(Into::into),
@@ -653,6 +821,7 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
             }) => {
                 let body = match body {
                     PendingBody::Full(bytes) => ResponseBody::Full(bytes),
+                    PendingBody::Withheld(w) => ResponseBody::Withheld(w),
                     PendingBody::Stream {
                         events,
                         end: Some(end),
@@ -679,6 +848,7 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
     }
     Ok(Take {
         header,
+        allow_unscanned,
         exchanges,
         footer,
         unfinished_streams,
@@ -695,6 +865,7 @@ struct PendingResponse {
 
 enum PendingBody {
     Full(Bytes),
+    Withheld(Withheld),
     Stream {
         events: Vec<StreamEvent>,
         end: Option<StreamEnd>,
@@ -709,7 +880,9 @@ fn open_stream(
     match responses.get_mut(&exchange).map(|r| &mut r.body) {
         Some(PendingBody::Stream { events, end }) if end.is_none() => Ok((events, end)),
         Some(PendingBody::Stream { .. }) => bail!("exchange {exchange}'s stream already ended"),
-        Some(PendingBody::Full(_)) => bail!("exchange {exchange} is not streamed"),
+        Some(PendingBody::Full(_) | PendingBody::Withheld(_)) => {
+            bail!("exchange {exchange} is not streamed")
+        }
         None => bail!("exchange {exchange} has no response record before it"),
     }
 }
@@ -820,7 +993,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("_main.take");
         let at = UNIX_EPOCH + Duration::from_millis(1_796_385_600_123);
-        let store = JsonlTakeStore;
+        let store = JsonlTakeStore::default();
 
         let mut w = store.create(&path, &header(at)).unwrap();
         w.append(&exchange(0)).unwrap();
@@ -849,7 +1022,7 @@ mod tests {
     fn preserves_number_text() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("_main.take");
-        let mut w = JsonlTakeStore
+        let mut w = JsonlTakeStore::default()
             .create(&path, &header(SystemTime::now()))
             .unwrap();
         w.append(&exchange(0)).unwrap();
@@ -865,7 +1038,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("_main.take");
         std::fs::write(&path, "old").unwrap();
-        let mut w = JsonlTakeStore
+        let mut w = JsonlTakeStore::default()
             .create(&path, &header(SystemTime::now()))
             .unwrap();
         w.append(&exchange(0)).unwrap();
@@ -889,7 +1062,7 @@ mod tests {
             recorded_at: UNIX_EPOCH + Duration::from_secs(1),
             test_id: Some(id.to_owned()),
         };
-        let mut w = JsonlTakeStore.create(&path, &header).unwrap();
+        let mut w = JsonlTakeStore::default().create(&path, &header).unwrap();
         assert_eq!(w.exchanges(), 0);
         w.append(&exchange(0)).unwrap();
         assert_eq!(w.exchanges(), 1);
@@ -900,7 +1073,7 @@ mod tests {
             last,
             serde_json::json!({"type": "footer", "outcome": "failed"})
         );
-        let take = JsonlTakeStore.load(&path).unwrap();
+        let take = JsonlTakeStore::default().load(&path).unwrap();
         assert_eq!(take.header.test_id.as_deref(), Some(id));
         assert!(!take.header.is_shared());
         assert_eq!(take.footer, Some(TakeFooter::outcome(TestOutcome::Failed)));
@@ -910,14 +1083,14 @@ mod tests {
             test_id: Some(crate::take::SESSION_TEST_ID.to_owned()),
         };
         assert!(session.is_shared());
-        assert!(header_record(&header).is_ok());
+        assert!(header_record(&header, Vec::new()).is_ok());
     }
 
     #[test]
     fn footer_is_last_line_and_marks_completion() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("_main.take");
-        let mut w = JsonlTakeStore
+        let mut w = JsonlTakeStore::default()
             .create(&path, &header(SystemTime::now()))
             .unwrap();
         w.append(&exchange(0)).unwrap();
@@ -940,7 +1113,7 @@ mod tests {
     fn take_without_footer_is_incomplete_and_tolerates_truncation() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("_main.take");
-        let mut w = JsonlTakeStore
+        let mut w = JsonlTakeStore::default()
             .create(&path, &header(SystemTime::now()))
             .unwrap();
         w.append(&exchange(0)).unwrap();
@@ -966,12 +1139,113 @@ mod tests {
     }
 
     #[test]
-    fn stores_non_json_and_empty_bodies() {
-        for body in [&b""[..], b"plain text"] {
-            let stored = StoredBody::encode(body).unwrap();
-            assert_eq!(stored.decode().unwrap(), Bytes::copy_from_slice(body));
+    fn stores_every_body_form() {
+        let w = Withheld::of(b"png", "image/png");
+        for (form, bytes) in [
+            (BodyForm::Empty, Bytes::new()),
+            (BodyForm::Text("plain".into()), Bytes::from("plain")),
+            (
+                BodyForm::Unscanned(Bytes::from_static(b"\xff\x00")),
+                Bytes::from_static(b"\xff\x00"),
+            ),
+            (
+                BodyForm::Unscanned(Bytes::from_static(b"text")),
+                Bytes::from_static(b"text"),
+            ),
+        ] {
+            let Decoded::Bytes(got) = StoredBody::from_form(form).decode().unwrap() else {
+                panic!("not bytes")
+            };
+            assert_eq!(got, bytes);
         }
-        assert!(StoredBody::encode(&[0xff, 0xfe]).is_err());
+        let stored = StoredBody::from_form(BodyForm::Withheld(w.clone()));
+        assert!(matches!(stored.decode().unwrap(), Decoded::Withheld(x) if x == w));
+        let stored = StoredBody::from_form(BodyForm::Withheld(w.clone()));
+        assert_eq!(
+            stored.decode_request().unwrap(),
+            request_bytes(&BodyForm::Withheld(w))
+        );
+    }
+
+    const SECRET: &str = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEF";
+
+    #[test]
+    fn redacts_before_appending() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("_main.take");
+        let mut w = JsonlTakeStore::default()
+            .create(&path, &header(SystemTime::now()))
+            .unwrap();
+        let mut ex = exchange(0);
+        ex.request.body = Bytes::from(format!(
+            r#"{{"messages":[{{"role":"user","content":"key {SECRET} and {SECRET}"}}]}}"#
+        ));
+        ex.request
+            .headers
+            .push(("anthropic-beta".into(), SECRET.into()));
+        ex.request.query = Some(format!("k={SECRET}"));
+        ex.response
+            .headers
+            .push(("request-id".into(), SECRET.into()));
+        ex.response.body = ResponseBody::Full(Bytes::from(format!("echo {SECRET}")));
+        w.append(&ex).unwrap();
+        let partial = std::fs::read_to_string(with_suffix(&path, ".partial")).unwrap();
+        assert!(!partial.contains(SECRET), "{partial}");
+        w.finish(&TakeFooter::run_exit(0)).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains(SECRET), "{text}");
+        assert_eq!(
+            text.matches("<redacted:anthropic-api-key:1>").count(),
+            6,
+            "{text}"
+        );
+        assert!(!text.contains("<redacted:anthropic-api-key:2>"));
+    }
+
+    #[test]
+    fn withholds_unscannable_responses_and_lists_unscanned_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("_main.take");
+        let policy = Policy {
+            allow_unscanned: vec![MediaRange::parse("audio/*").unwrap()],
+            ..Policy::builtin()
+        };
+        let store = JsonlTakeStore::new(Arc::new(policy));
+        let mut w = store.create(&path, &header(SystemTime::now())).unwrap();
+        for (ct, body) in [("image/png", &b"\x89PNG"[..]), ("audio/wav", b"RIFF\xff")] {
+            let mut ex = exchange(0);
+            ex.response.headers = vec![("content-type".into(), ct.into())];
+            ex.response.body = ResponseBody::Full(Bytes::copy_from_slice(body));
+            w.append(&ex).unwrap();
+        }
+        w.finish(&TakeFooter::run_exit(0)).unwrap();
+        let lines: Vec<Value> = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines[0]["allow_unscanned"], serde_json::json!(["audio/*"]));
+        assert_eq!(lines[2]["body_withheld"]["media_type"], "image/png");
+        assert_eq!(lines[4]["body_base64"], BASE64.encode(b"RIFF\xff"));
+        assert_eq!(
+            lines[5]["unscanned"],
+            serde_json::json!([{"exchange": 1, "record": "response", "pointer": "",
+                                "media_type": "audio/wav", "bytes": 5}])
+        );
+        let take = store.load(&path).unwrap();
+        assert!(matches!(
+            take.exchanges[0].response.body,
+            ResponseBody::Withheld(_)
+        ));
+        assert_eq!(
+            take.exchanges[1].response.body.full().unwrap(),
+            &Bytes::from_static(b"RIFF\xff")
+        );
+        assert_eq!(take.allow_unscanned, policy_ranges(&["audio/*"]));
+    }
+
+    fn policy_ranges(r: &[&str]) -> Vec<MediaRange> {
+        r.iter().map(|r| MediaRange::parse(r).unwrap()).collect()
     }
 
     #[test]
@@ -980,7 +1254,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("_main.take");
         std::fs::write(&path, [0x28, 0xB5, 0x2F, 0xFD, 0]).unwrap();
-        let err = JsonlTakeStore.load(&path).unwrap_err();
+        let err = JsonlTakeStore::default().load(&path).unwrap_err();
         assert!(err.to_string().contains("compressed"));
     }
 
@@ -1020,7 +1294,7 @@ mod tests {
             outcome: StreamOutcome::Complete,
         };
 
-        let mut w = JsonlTakeStore
+        let mut w = JsonlTakeStore::default()
             .create(&path, &header(SystemTime::now()))
             .unwrap();
         let streamed = exchange(0).request;
@@ -1067,7 +1341,7 @@ mod tests {
                 "outcome": "complete"})
         );
 
-        let take = JsonlTakeStore.load(&path).unwrap();
+        let take = JsonlTakeStore::default().load(&path).unwrap();
         assert_eq!(take.unfinished_streams, 0);
         assert_eq!(take.exchanges.len(), 2);
         let ResponseBody::Stream(got) = &take.exchanges[0].response.body else {
@@ -1098,7 +1372,7 @@ mod tests {
         for outcome in [StreamOutcome::UpstreamError, StreamOutcome::ClientClosed] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("_main.take");
-            let mut w = JsonlTakeStore
+            let mut w = JsonlTakeStore::default()
                 .create(&path, &header(SystemTime::now()))
                 .unwrap();
             let id = w
@@ -1112,7 +1386,7 @@ mod tests {
             };
             w.end_stream(id, &end).unwrap();
             w.finish(&TakeFooter::run_exit(0)).unwrap();
-            let take = JsonlTakeStore.load(&path).unwrap();
+            let take = JsonlTakeStore::default().load(&path).unwrap();
             let ResponseBody::Stream(got) = &take.exchanges[0].response.body else {
                 panic!("streamed");
             };
@@ -1125,7 +1399,7 @@ mod tests {
     fn unfinished_streams_are_dropped_and_counted() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("_main.take");
-        let mut w = JsonlTakeStore
+        let mut w = JsonlTakeStore::default()
             .create(&path, &header(SystemTime::now()))
             .unwrap();
         let id = w
@@ -1136,7 +1410,7 @@ mod tests {
         w.append(&exchange(1)).unwrap();
         // The recording ends with the stream still open.
         w.finish(&TakeFooter::run_exit(0)).unwrap();
-        let take = JsonlTakeStore.load(&path).unwrap();
+        let take = JsonlTakeStore::default().load(&path).unwrap();
         assert_eq!(take.footer, Some(TakeFooter::run_exit(0)));
         assert_eq!(take.unfinished_streams, 1);
         assert_eq!(take.exchanges.len(), 1);
@@ -1150,7 +1424,7 @@ mod tests {
     fn dropped_exchanges_stay_in_the_file_and_are_left_out() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("_main.take");
-        let mut w = JsonlTakeStore
+        let mut w = JsonlTakeStore::default()
             .create(&path, &header(SystemTime::now()))
             .unwrap();
         let first = w.append(&exchange(0)).unwrap();
@@ -1181,7 +1455,7 @@ mod tests {
             last_but_one,
             serde_json::json!({"type": "dropped", "exchange": 1, "retried_by": 2})
         );
-        let take = JsonlTakeStore.load(&path).unwrap();
+        let take = JsonlTakeStore::default().load(&path).unwrap();
         assert_eq!(take.dropped_exchanges, 1);
         assert_eq!(take.exchanges.len(), 2);
         assert!(
@@ -1207,7 +1481,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("_main.take");
         std::fs::write(&path, "old").unwrap();
-        let mut w = JsonlTakeStore
+        let mut w = JsonlTakeStore::default()
             .create(&path, &header(SystemTime::now()))
             .unwrap();
         w.append(&exchange(0)).unwrap();

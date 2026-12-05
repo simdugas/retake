@@ -14,7 +14,7 @@ fn main() {
             std::process::exit(app::SETUP_FAILURE);
         }
     };
-    let code = runtime.block_on(app::run(cli, Backends::production()));
+    let code = runtime.block_on(app::run(cli, Backends::production));
     // Do not wait for lingering blocking tasks (e.g. a stuck writer) on the way out.
     runtime.shutdown_background();
     std::process::exit(code);

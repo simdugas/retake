@@ -85,6 +85,9 @@ pub enum ResponseBody {
     Full(Bytes),
     /// A server-sent event stream (ADR 0004).
     Stream(RecordedStream),
+    /// A body Retake could not scan, withheld from the take (ADR 0005 item 9). Only a
+    /// loaded take has these; replaying one answers `502 retake_withheld`.
+    Withheld(crate::redact::body::Withheld),
 }
 
 impl ResponseBody {
@@ -92,7 +95,7 @@ impl ResponseBody {
     pub fn full(&self) -> Option<&Bytes> {
         match self {
             ResponseBody::Full(bytes) => Some(bytes),
-            ResponseBody::Stream(_) => None,
+            ResponseBody::Stream(_) | ResponseBody::Withheld(_) => None,
         }
     }
 }

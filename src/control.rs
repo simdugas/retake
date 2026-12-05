@@ -195,12 +195,19 @@ fn display(path: &Path) -> String {
 }
 
 impl Takes {
-    /// `main` is `_main.take`'s sink, opened by the caller.
-    pub fn new(kind: Kind, dir: PathBuf, main: Sink, inflight_timeout: Duration) -> Takes {
+    /// `main` is `_main.take`'s sink, opened by the caller. `token` is the run's
+    /// `RETAKE_TOKEN` ([`new_token`]); the caller needs it first to redact it.
+    pub fn new(
+        kind: Kind,
+        dir: PathBuf,
+        main: Sink,
+        inflight_timeout: Duration,
+        token: String,
+    ) -> Takes {
         Takes {
             kind,
             dir,
-            token: new_token(),
+            token,
             inflight_timeout,
             main,
             plugin: AtomicBool::new(false),

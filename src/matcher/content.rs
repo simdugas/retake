@@ -4,14 +4,33 @@
 //! form; two requests match when their prepared `Key`s are equal. The body passes
 //! through a [`Normalizer`] on both sides first: today that is [`NoRules`] (canonical JSON
 //! equality only), and ADR 0008's five-step pipeline (item 15) plugs in there later.
+//!
+//! Redaction (ADR 0005) comes before that. The take holds placeholders where the
+//! recording saw secrets, and withheld hashes where it saw content it could not scan, but
+//! the client sends the real values again. So:
+//!
+//! 1. The incoming request is put in stored form by the same [`Policy`] the recording
+//!    used: unscannable bodies and base64 blocks become hashes (using the take's
+//!    `--allow-unscanned` ranges), secrets become placeholders.
+//! 2. Both sides are renumbered ([`normalize_json`]): every distinct secret or
+//!    placeholder of a pattern becomes `<redacted:NAME:N>`, numbered by first appearance
+//!    in canonical order within the request. This is ADR 0008's placeholder numbering
+//!    (items 3 and 15), with redaction as a built-in rule: which values are equal still
+//!    counts, what they are does not. The recording's numbers (per take) and the
+//!    incoming request's (per request) therefore never need to agree.
 
 use super::{Matched, Matcher, MatcherReport, NoMatch, NoMatchKind};
 use crate::exchange::{Exchange, Headers, Request, Response};
+use crate::redact::body::MediaRange;
+use crate::redact::policy::Policy;
+use crate::redact::{Numbering, Placeholders, normalize_json};
 use crate::take::Take;
+use crate::take::jsonl::request_bytes;
 use bytes::Bytes;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 /// Request headers compared as unordered sets of comma-separated values (ADR 0007
 /// item 15).
@@ -62,6 +81,9 @@ struct Key {
     path: String,
     query: Option<String>,
     beta: BTreeSet<String>,
+    /// User-added headers that count for matching (ADR 0007 item 16), as
+    /// `name: value`, sorted.
+    matched: Vec<String>,
     body: CanonicalBody,
 }
 
@@ -73,17 +95,41 @@ struct Prepared {
     versions: Vec<(String, String)>,
 }
 
-fn prepare(request: &Request, normalizer: &dyn Normalizer) -> Prepared {
+fn prepare(request: &Request, normalizer: &dyn Normalizer, policy: &Policy) -> Prepared {
+    let patterns = &policy.patterns;
+    let renumber = |text: &str| Numbering::default().text(patterns, text);
     let body = match serde_json::from_slice::<Value>(&request.body) {
-        Ok(v) if !request.body.is_empty() => CanonicalBody::Json(normalizer.normalize(v)),
-        _ => CanonicalBody::Raw(request.body.clone()),
+        Ok(v) if !request.body.is_empty() => {
+            CanonicalBody::Json(normalizer.normalize(normalize_json(patterns, v)))
+        }
+        _ => match std::str::from_utf8(&request.body).ok().and_then(renumber) {
+            Some(text) => CanonicalBody::Raw(Bytes::from(text)),
+            None => CanonicalBody::Raw(request.body.clone()),
+        },
     };
+    let headers: Headers = request
+        .headers
+        .iter()
+        .map(|(n, v)| (n.clone(), renumber(v).unwrap_or_else(|| v.clone())))
+        .collect();
+    let match_headers = policy.match_headers();
+    let mut matched: Vec<String> = headers
+        .iter()
+        .filter(|(n, _)| match_headers.contains(n))
+        .map(|(n, v)| format!("{n}: {v}"))
+        .collect();
+    matched.sort();
     Prepared {
         key: Key {
             method: request.method.to_ascii_uppercase(),
-            path: request.path.clone(),
-            query: request.query.clone().filter(|q| !q.is_empty()),
-            beta: header_set(&request.headers, BETA_HEADERS),
+            path: renumber(&request.path).unwrap_or_else(|| request.path.clone()),
+            query: request
+                .query
+                .as_deref()
+                .filter(|q| !q.is_empty())
+                .map(|q| renumber(q).unwrap_or_else(|| q.to_owned())),
+            beta: header_set(&headers, BETA_HEADERS),
+            matched,
             body,
         },
         versions: request
@@ -118,6 +164,10 @@ struct Candidate {
 pub struct ContentMatcher {
     candidates: Vec<Candidate>,
     normalizer: Box<dyn Normalizer>,
+    policy: Arc<Policy>,
+    /// The take's `--allow-unscanned` ranges: incoming requests are withheld as the
+    /// recording withheld them.
+    allow_unscanned: Vec<MediaRange>,
     /// `_main.take` / `_session.take`: unused exchanges warn instead of failing (ADR
     /// 0007 item 9).
     shared: bool,
@@ -126,18 +176,34 @@ pub struct ContentMatcher {
 }
 
 impl ContentMatcher {
-    /// A [`crate::matcher::MatcherCtor`] with no normalization rules.
-    pub fn build(take: Take) -> anyhow::Result<Box<dyn Matcher>> {
-        Ok(Box::new(ContentMatcher::new(take, Box::new(NoRules))))
+    /// A [`crate::matcher::MatcherCtor`] with no normalization rules beyond redaction,
+    /// redacting with `policy`.
+    pub fn ctor(policy: Arc<Policy>) -> crate::matcher::MatcherCtor {
+        Arc::new(move |take| {
+            Ok(Box::new(ContentMatcher::with_policy(
+                take,
+                Box::new(NoRules),
+                Arc::clone(&policy),
+            )) as Box<dyn Matcher>)
+        })
     }
 
+    /// With the built-in redaction patterns.
     pub fn new(take: Take, normalizer: Box<dyn Normalizer>) -> ContentMatcher {
+        ContentMatcher::with_policy(take, normalizer, Arc::new(Policy::builtin()))
+    }
+
+    pub fn with_policy(
+        take: Take,
+        normalizer: Box<dyn Normalizer>,
+        policy: Arc<Policy>,
+    ) -> ContentMatcher {
         let shared = take.header.is_shared();
         let candidates = take
             .exchanges
             .into_iter()
             .map(|Exchange { request, response }| Candidate {
-                prepared: prepare(&request, normalizer.as_ref()),
+                prepared: prepare(&request, normalizer.as_ref(), &policy),
                 response,
                 used: false,
             })
@@ -145,6 +211,8 @@ impl ContentMatcher {
         ContentMatcher {
             candidates,
             normalizer,
+            policy,
+            allow_unscanned: take.allow_unscanned,
             shared,
             stale: BTreeSet::new(),
         }
@@ -186,7 +254,20 @@ impl ContentMatcher {
 
 impl Matcher for ContentMatcher {
     fn find(&mut self, request: &Request) -> Result<Matched, NoMatch> {
-        let prepared = prepare(request, self.normalizer.as_ref());
+        let stored = self.policy.request(
+            request,
+            &self.allow_unscanned,
+            &mut Placeholders::default(),
+            &mut Vec::new(),
+        );
+        let incoming = Request {
+            path: stored.path,
+            query: stored.query,
+            headers: stored.headers,
+            body: request_bytes(&stored.body),
+            ..request.clone()
+        };
+        let prepared = prepare(&incoming, self.normalizer.as_ref(), &self.policy);
         let mut matching = 0;
         let mut chosen = None;
         for (i, c) in self.candidates.iter().enumerate() {
@@ -298,6 +379,11 @@ fn describe_mismatch(index: usize, shared: usize, recorded: &Prepared, sent: &Pr
         "beta headers",
         format!("{:?}", r.beta),
         format!("{:?}", s.beta),
+    );
+    field(
+        "matched headers",
+        format!("{:?}", r.matched),
+        format!("{:?}", s.matched),
     );
 
     match (&r.body, &s.body) {
@@ -428,6 +514,7 @@ mod tests {
                 recorded_at: SystemTime::now(),
                 test_id: test_id.map(str::to_owned),
             },
+            allow_unscanned: Vec::new(),
             footer: Some(crate::take::TakeFooter::run_exit(0)),
             unfinished_streams: 0,
             dropped_exchanges: 0,
@@ -604,5 +691,82 @@ mod tests {
         );
         let other_model = A.replace(r#""model":"m""#, r#""model":"n""#);
         assert_eq!(served(&mut m, &request(&other_model, &[])), "1");
+    }
+
+    const KEY: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    const KEY2: &str = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+    #[test]
+    fn recorded_placeholders_match_the_real_secret_sent_again() {
+        let recorded = r#"{"messages":[{"role":"user","content":"use <redacted:github-token:2> then <redacted:github-token:1> and <redacted:github-token:2>"}]}"#;
+        let mut m = ContentMatcher::new(
+            take(None, vec![(request(recorded, &[]), "1")]),
+            Box::new(NoRules),
+        );
+        let sent = format!(
+            r#"{{"messages":[{{"role":"user","content":"use {KEY} then {KEY2} and {KEY}"}}]}}"#
+        );
+        // The same values in a different pattern of equality do not match.
+        let wrong = format!(
+            r#"{{"messages":[{{"role":"user","content":"use {KEY} then {KEY} and {KEY}"}}]}}"#
+        );
+        let err = m.find(&request(&wrong, &[])).unwrap_err();
+        assert!(
+            !err.message.contains(KEY),
+            "secrets never appear in mismatch messages"
+        );
+        assert_eq!(served(&mut m, &request(&sent, &[])), "1");
+    }
+
+    #[test]
+    fn withheld_base64_blocks_match_by_hash() {
+        let block = |data: &str| {
+            serde_json::json!({"messages": [{"role": "user", "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}
+            ]}]})
+            .to_string()
+        };
+        let mut stored = serde_json::from_str::<Value>(&block("iVBORw0KGgo=")).unwrap();
+        let source = &mut stored["messages"][0]["content"][0]["source"];
+        let obj = source.as_object_mut().unwrap();
+        obj.remove("data");
+        obj.insert(
+            "withheld".into(),
+            crate::redact::body::sha256(b"iVBORw0KGgo=").into(),
+        );
+        obj.insert("bytes".into(), 12.into());
+        let mut m = ContentMatcher::new(
+            take(None, vec![(request(&stored.to_string(), &[]), "img")]),
+            Box::new(NoRules),
+        );
+        assert!(m.find(&request(&block("AAAA"), &[])).is_err());
+        assert_eq!(served(&mut m, &request(&block("iVBORw0KGgo="), &[])), "img");
+    }
+
+    #[test]
+    fn user_headers_count_only_when_declared() {
+        let config = crate::config::Config::parse(
+            "[headers]\nrequest = [{ name = \"x-tenant\", match = true }, { name = \"x-trace\", match = false }]",
+            None,
+        )
+        .unwrap();
+        let policy = Arc::new(Policy::new(&config, None, Vec::new()));
+        let recorded = request(A, &[("x-tenant", "acme"), ("x-trace", "1")]);
+        let mut m = ContentMatcher::with_policy(
+            take(None, vec![(recorded, "1")]),
+            Box::new(NoRules),
+            policy,
+        );
+        assert!(
+            m.find(&request(A, &[("x-tenant", "other"), ("x-trace", "1")]))
+                .is_err()
+        );
+        assert_eq!(
+            served(
+                &mut m,
+                &request(A, &[("x-tenant", "acme"), ("x-trace", "2")])
+            ),
+            "1"
+        );
     }
 }

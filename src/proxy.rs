@@ -12,6 +12,7 @@ use crate::errors::{Observed, classify};
 use crate::exchange::{Exchange, Provider, Request, Response, ResponseBody, StreamOutcome};
 use crate::headers;
 use crate::matcher::{Matched, Matcher, NoMatch, NoMatchKind};
+use crate::redact::policy::Policy;
 use crate::stream::{
     Pacing, PassThrough, RecordContext, StreamRecorder, replay_body, report_write_error,
     with_writer,
@@ -93,15 +94,18 @@ pub struct ProxyState {
     pub abandoned: AtomicBool,
     /// Where each request's exchange goes or comes from, and the plugin protocol.
     pub takes: Arc<Takes>,
+    /// Redaction and header allow-lists (ADR 0005).
+    pub policy: Arc<Policy>,
 }
 
 impl ProxyState {
-    pub fn new(mode: Mode, takes: Arc<Takes>) -> ProxyState {
+    pub fn new(mode: Mode, takes: Arc<Takes>, policy: Arc<Policy>) -> ProxyState {
         ProxyState {
             mode,
             counters: Counters::default(),
             abandoned: AtomicBool::new(false),
             takes,
+            policy,
         }
     }
 }
@@ -228,7 +232,7 @@ async fn handle(
         method: parts.method.as_str().to_owned(),
         path,
         query,
-        headers: headers::allow_listed(&parts.headers, headers::request_allow_list(provider)),
+        headers: headers::allow_listed(&parts.headers, &state.policy.request_allow_list(provider)),
         body,
     };
 
@@ -298,7 +302,6 @@ async fn record(
     request: Request,
 ) -> axum::response::Response {
     let state = Arc::clone(&ctx.state);
-    let counters = &state.counters;
     let mut url = format!("{}{}", upstreams.base(request.provider), request.path);
     if let Some(q) = &request.query {
         url.push('?');
@@ -331,26 +334,16 @@ async fn record(
         Err(e) => return upstream_error(&ctx, &request, &url, &e),
     };
 
-    match unrecordable_reason(&resp_headers) {
-        Some(reason) => {
-            bump(&counters.not_recorded);
-            eprintln!(
-                "retake: not recording {} {}: {reason} (not supported yet)",
-                request.method, request.path
-            );
-        }
-        None => {
-            let response = Response {
-                status: status.as_u16(),
-                headers: headers::allow_listed(
-                    &resp_headers,
-                    headers::response_allow_list(request.provider),
-                ),
-                body: ResponseBody::Full(resp_body.clone()),
-            };
-            append(&ctx, Exchange { request, response }).await;
-        }
-    }
+    // A compressed body is recorded too: the writer withholds it (ADR 0005 item 9).
+    let response = Response {
+        status: status.as_u16(),
+        headers: headers::allow_listed(
+            &resp_headers,
+            &state.policy.response_allow_list(request.provider),
+        ),
+        body: ResponseBody::Full(resp_body.clone()),
+    };
+    append(&ctx, Exchange { request, response }).await;
 
     forwarded_response(status, &resp_headers, Body::from(resp_body))
 }
@@ -407,8 +400,8 @@ async fn relay_stream(
             None
         }
         None => {
-            let allow = headers::response_allow_list(request.provider);
-            let stored_headers = headers::allow_listed(&resp_headers, allow);
+            let allow = state.policy.response_allow_list(request.provider);
+            let stored_headers = headers::allow_listed(&resp_headers, &allow);
             StreamRecorder::begin(
                 ctx,
                 request,
@@ -569,6 +562,19 @@ fn recorded_response(response: Response, pacing: Pacing) -> axum::response::Resp
     let body = match response.body {
         ResponseBody::Full(bytes) => Body::from(bytes),
         ResponseBody::Stream(stream) => replay_body(stream, pacing),
+        // ADR 0005 item 9: the recorded body was not stored, so there is nothing to serve.
+        ResponseBody::Withheld(w) => {
+            return error_response(
+                StatusCode::BAD_GATEWAY,
+                "retake_withheld",
+                &format!(
+                    "the recorded response body ({}, {} bytes) could not be scanned for \
+                     secrets and was withheld from the take; record with \
+                     `--allow-unscanned {}` to store it",
+                    w.media_type, w.bytes, w.media_type
+                ),
+            );
+        }
     };
     builder
         .body(body)
