@@ -123,7 +123,7 @@ def test_dependents_are_finalized_together(project: Path, upstream: MockUpstream
     out = retake(project, "record", "--yes", *record, env=partial_env)
     assert out.returncode == 1, out.stdout + out.stderr
     assert "2 passed, 1 deselected" in out.stdout
-    assert "test_a.take: recorded 1 exchange(s); finalized at the end of the run" in out.stderr
+    assert "test_a.take: recorded 1 exchange(s); waiting for the end of the run" in out.stderr
     assert "end-of-run finalization refused" in out.stderr
     assert "tests/test_suite.py::test_b (tests/test_suite.py/test_b.take): not run" in out.stderr
     assert "tests/test_suite.py::test_a (" not in out.stderr.split("must be included")[1]
