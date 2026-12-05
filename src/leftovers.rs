@@ -144,29 +144,110 @@ fn unreferenced_blobs(dir: &Path) -> anyhow::Result<Result<Vec<PathBuf>, String>
 /// `retake init`: adds [`GITIGNORE_LINE`] to `gitignore`, creating the file if needed.
 /// Returns whether it changed anything (running it again changes nothing).
 pub fn init(gitignore: &Path) -> anyhow::Result<bool> {
-    let existing = match std::fs::read_to_string(gitignore) {
+    add_line(
+        gitignore,
+        "# Takes still being recorded or left behind by retake (`retake clean`)",
+        GITIGNORE_LINE,
+    )
+}
+
+/// The `.gitattributes` line `retake init` adds: the blob files of `takes_dir` (relative
+/// to the current directory `cwd`) are binary, so Git never diffs or merges them as text.
+pub fn gitattributes_line(takes_dir: &Path, cwd: &Path) -> anyhow::Result<String> {
+    let relative = if takes_dir.is_absolute() {
+        takes_dir.strip_prefix(cwd).map_err(|_| {
+            anyhow::anyhow!(
+                "the takes directory {} is not under the current directory",
+                takes_dir.display()
+            )
+        })?
+    } else {
+        takes_dir
+    };
+    let mut parts = Vec::new();
+    for c in relative.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(p) => {
+                let p = p.to_str().ok_or_else(|| {
+                    anyhow::anyhow!("the takes directory {} is not UTF-8", takes_dir.display())
+                })?;
+                anyhow::ensure!(
+                    !p.contains(|ch: char| ch.is_whitespace() || "*?[]\\\"!#".contains(ch)),
+                    "the takes directory {} cannot be written as a .gitattributes pattern",
+                    takes_dir.display()
+                );
+                parts.push(p);
+            }
+            _ => anyhow::bail!(
+                "the takes directory {} is not under the current directory",
+                takes_dir.display()
+            ),
+        }
+    }
+    parts.push(crate::take::blobs::DIR);
+    Ok(format!("{}/** binary", parts.join("/")))
+}
+
+/// `retake init`: adds `line` (from [`gitattributes_line`]) to `gitattributes`, creating
+/// the file if needed. Returns whether it changed anything.
+pub fn init_gitattributes(gitattributes: &Path, line: &str) -> anyhow::Result<bool> {
+    add_line(
+        gitattributes,
+        "# Blob files stored by retake (`--allow-unscanned`)",
+        line,
+    )
+}
+
+/// Appends `comment` and `line` to `file` unless a line of it already is `line`.
+fn add_line(file: &Path, comment: &str, line: &str) -> anyhow::Result<bool> {
+    let existing = match std::fs::read_to_string(file) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => anyhow::bail!("cannot read {}: {e}", gitignore.display()),
+        Err(e) => anyhow::bail!("cannot read {}: {e}", file.display()),
     };
-    if existing.lines().any(|l| l.trim() == GITIGNORE_LINE) {
+    let same = |l: &str| l.split_whitespace().eq(line.split_whitespace());
+    if existing.lines().any(same) {
         return Ok(false);
     }
     let mut text = existing;
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
-    text.push_str("# Takes still being recorded or left behind by retake (`retake clean`)\n");
-    text.push_str(GITIGNORE_LINE);
+    text.push_str(comment);
     text.push('\n');
-    std::fs::write(gitignore, text)
-        .map_err(|e| anyhow::anyhow!("cannot write {}: {e}", gitignore.display()))?;
+    text.push_str(line);
+    text.push('\n');
+    std::fs::write(file, text)
+        .map_err(|e| anyhow::anyhow!("cannot write {}: {e}", file.display()))?;
     Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gitattributes_line_for_the_takes_dir() {
+        let cwd = Path::new("/proj");
+        let line = |d: &str| gitattributes_line(Path::new(d), cwd);
+        assert_eq!(line("tests/takes").unwrap(), "tests/takes/_blobs/** binary");
+        assert_eq!(line("./t/").unwrap(), "t/_blobs/** binary");
+        assert_eq!(line("/proj/a/takes").unwrap(), "a/takes/_blobs/** binary");
+        assert!(line("/elsewhere/takes").is_err());
+        assert!(line("../takes").is_err());
+        assert!(line("my takes").is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".gitattributes");
+        std::fs::write(&file, "*.png binary").unwrap();
+        let l = "t/_blobs/** binary";
+        assert!(init_gitattributes(&file, l).unwrap());
+        assert!(!init_gitattributes(&file, l).unwrap());
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("*.png binary\n#"), "{text}");
+        assert_eq!(text.matches(l).count(), 1, "{text}");
+    }
 
     #[test]
     fn clean_lists_and_removes_partials_at_any_depth() {

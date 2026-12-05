@@ -620,4 +620,21 @@ fn init_adds_partials_to_gitignore_once() {
     }
     let text = std::fs::read_to_string(dir.path().join(".gitignore")).unwrap();
     assert_eq!(text.matches("*.take.partial").count(), 1, "{text}");
+    let text = std::fs::read_to_string(dir.path().join(".gitattributes")).unwrap();
+    assert_eq!(
+        text.matches("tests/takes/_blobs/** binary").count(),
+        1,
+        "{text}"
+    );
+
+    // Another takes directory adds its own line, keeping the first.
+    let out = run(retake()
+        .args(["init", "--takes-dir", "spec/takes"])
+        .current_dir(dir.path()));
+    assert!(out.status.success());
+    let text = std::fs::read_to_string(dir.path().join(".gitattributes")).unwrap();
+    assert!(text.contains("tests/takes/_blobs/** binary\n"), "{text}");
+    assert!(text.contains("spec/takes/_blobs/** binary\n"), "{text}");
+    let text = std::fs::read_to_string(dir.path().join(".gitignore")).unwrap();
+    assert_eq!(text.matches("*.take.partial").count(), 1, "{text}");
 }

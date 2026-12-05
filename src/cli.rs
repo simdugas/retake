@@ -46,9 +46,16 @@ pub enum Command {
     /// their meaning. Every take this Retake reads is in format 1, the only format so
     /// far, so there is nothing to rewrite yet.
     Upgrade(UpgradeArgs),
-    /// Set up a project for Retake: add `*.take.partial` to `.gitignore` in the current
-    /// directory (creating it if needed). Running it again changes nothing.
-    Init,
+    /// Set up a project for Retake: add `*.take.partial` to `.gitignore` and mark the
+    /// takes directory's `_blobs/` files as binary in `.gitattributes`, both in the current
+    /// directory (creating them if needed). Running it again changes nothing.
+    Init(InitArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct InitArgs {
+    #[command(flatten)]
+    pub takes: TakesDirArg,
 }
 
 #[derive(Debug, Args)]
@@ -363,10 +370,10 @@ mod tests {
         };
         assert!(args.dry_run);
         assert_eq!(args.takes.takes_dir, Path::new("t"));
-        assert!(matches!(
-            Cli::try_parse_from(["retake", "init"]).unwrap().command,
-            Command::Init
-        ));
+        let Command::Init(args) = Cli::try_parse_from(["retake", "init"]).unwrap().command else {
+            panic!("expected init")
+        };
+        assert_eq!(args.takes.takes_dir, Path::new("tests/takes"));
     }
 
     #[test]
