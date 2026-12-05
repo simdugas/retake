@@ -14,6 +14,7 @@
 pub mod app;
 pub mod child;
 pub mod cli;
+pub mod config;
 pub mod control;
 pub mod errors;
 pub mod exchange;
