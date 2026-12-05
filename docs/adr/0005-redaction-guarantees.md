@@ -24,8 +24,10 @@ events, and inside tool-call deltas it appears as fragments of escaped JSON.
 3. **Every record is redacted before it is appended.** Known key formats and user patterns
    are redacted in bodies and in the values of allow-listed headers.
 4. **Split secrets in streams are caught with a sliding window per content block.** Retake
-   holds back one event per content block until the next one arrives, so a secret spanning
-   two events can be redacted before either is written. The whole placeholder is written in
+   holds back a content block's events until the text after the oldest held event covers
+   the window (item 6), or the block ends, so a secret spanning two or more events (models
+   often stream one token per event) can be redacted before any of them is written. Only
+   writes to the take wait; the client receives every event as it arrives. The whole placeholder is written in
    the earlier event, and the rest of the secret is trimmed from the later one (ADR 0004).
 5. **The window scans both decoded text and raw JSON fragments** (e.g. `input_json_delta`).
 6. **The window size is the longest possible match across all active patterns.**
@@ -46,9 +48,12 @@ events, and inside tool-call deltas it appears as fragments of escaped JSON.
      `{"withheld": "sha256:…", "bytes": 48213, "media_type": "image/png"}`. Matching
      compares hashes, so replay still works.
    - *Responses:* the body is withheld. Replaying that exchange returns an explicit error
-     (`502`, type `retake_withheld`).
+     (`502`, type `retake_withheld`), and the run fails (exit 1), as for an unmatched
+     request.
    - *Opt-in:* `--allow-unscanned <media types>` (e.g. `image/*`) stores matching content
-     as-is. The take header lists every part stored unscanned, so reviewers can see it.
+     as-is. The take header lists the allowed media types and the footer lists every part
+     stored unscanned, so reviewers can see it (the header is written before any part is
+     known, ADR 0003).
    - Which base64 media types can be decoded and scanned (e.g. `text/plain` documents) is
      left to the binary-content ADR.
 

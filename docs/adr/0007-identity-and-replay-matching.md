@@ -85,7 +85,17 @@ Several earlier decisions constrain this:
 15. **Beta flag headers** (`anthropic-beta`, `openai-beta`) **must match**, compared as
     unordered sets of comma-separated, trimmed values.
 16. **User-added headers** (ADR 0005) must declare whether they count for matching when they
-    are added, e.g. `record_headers = [{ name = "x-tenant", match = true }]`.
+    are added, e.g. `request = [{ name = "x-tenant", match = true }]` under `[headers]`
+    in `retake.toml`. Their values are scanned by the redaction patterns like any other
+    value, but not redacted unconditionally.
+
+### Redacted values
+
+16a. **Recorded placeholders match the real secret.** On replay the incoming request is
+    first put in stored form by the same redaction and withholding policy, then both sides
+    are renumbered per request in canonical order (ADR 0008 numbering, with redaction as a
+    built-in rule), so the recording's per-take placeholder numbers never need to line up.
+    The equality pattern still counts: two different keys never match one.
 
 ### Resources
 

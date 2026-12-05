@@ -186,3 +186,8 @@ All matcher decisions captured in ADR 0008.
 | P5 | Passing test with no requests while recording | Its previous take is deleted | Accepted → ADR 0003 |
 | P6 | `_session.take` dependents (ADR 0007 #12) and reruns | Deferred: dependents before v0.1; reruns (second `begin` replacing the first) later | Accepted |
 | P7 | Skipped tests | A third outcome, `skipped` (replaces skipped → passed from P2): recording discards what it recorded and keeps the previous take; replay skips the unused-exchanges check; xfail stays `failed` | Accepted → ADR 0003, 0006 |
+| X1 | Stream hold-back for redaction | Hold events until the window is covered or the block ends (one event is not enough for token-sized deltas); client never delayed; PEM window ~6 KiB accepted | Accepted → ADR 0005 |
+| X2 | Unscanned parts | Header lists the allowed media types, footer lists the parts stored unscanned | Accepted → ADR 0005 |
+| X3 | Replaying a withheld response | 502 `retake_withheld` and the run fails (exit 1) | Accepted → ADR 0005 |
+| X4 | Headers added in retake.toml | Scanned by patterns, not force-redacted | Accepted → ADR 0007 |
+| X5 | Placeholders vs real secrets on replay | Incoming request redacted by the same policy, then per-request renumbering (ADR 0008) | Accepted → ADR 0007 |
