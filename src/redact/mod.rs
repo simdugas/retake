@@ -12,7 +12,9 @@
 //!   distinct secret (or placeholder) becomes `<redacted:NAME:N>`, numbered by first
 //!   appearance in canonical order within that request (ADR 0008 items 2–3 and 15).
 
+pub mod body;
 pub mod patterns;
+pub mod policy;
 
 use patterns::PatternSet;
 use regex::Regex;
@@ -139,6 +141,9 @@ impl Placeholders {
             Value::Array(items) => items
                 .iter_mut()
                 .fold(false, |acc, v| self.redact_json(set, v) | acc),
+            // A base64 block left in place was allowed by `--allow-unscanned`: stored
+            // as-is, never rewritten (a placeholder would corrupt the data).
+            Value::Object(map) if is_base64_block(map) => false,
             Value::Object(map) => {
                 let mut changed = false;
                 let old = std::mem::take(map);
@@ -158,6 +163,13 @@ impl Placeholders {
             _ => false,
         }
     }
+}
+
+/// Whether `map` is a base64 media block (`{"type":"base64","data":…}`) still holding
+/// its data. See [`body`].
+pub fn is_base64_block(map: &serde_json::Map<String, Value>) -> bool {
+    map.get("type").and_then(Value::as_str) == Some("base64")
+        && map.get("data").is_some_and(Value::is_string)
 }
 
 /// Per-request numbering for matching: every distinct secret value or recorded
