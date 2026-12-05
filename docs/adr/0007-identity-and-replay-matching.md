@@ -73,7 +73,18 @@ Several earlier decisions constrain this:
       (overriding ADR 0003 decision 2). If every dependent take was re-recorded, all
       `.partial` files are renamed. Otherwise none are; the run fails and lists the tests
       that must be included.
-    - After a crash, `retake finalize` performs the end-of-run step on the `.partial` files.
+    - After a crash, `retake finalize` performs the end-of-run step on the `.partial` files,
+      also for runs whose `_session.take` had no dependents.
+    - An **ID** is a whole JSON string value in a `_session.take` response (bodies and stream
+      event data) that is a prefixed provider ID (2–20 lowercase letters, `_` or `-`, then 16
+      or more ASCII letters and digits with at least one of each) or a canonical UUID. Model
+      names, stop reasons and event types never match. A test take is a dependent when a
+      request contains such an ID in its path, query or body.
+    - A dependent is **re-recorded** when it ran in this run and left a new `.partial`,
+      including one kept with `--keep-failed`.
+    - Known limit: a take removal pending at the end of a deferred run (ADR 0003 #3, a
+      passing test that made no requests) is lost if the run crashes; the old take then
+      fails replay as unused, so it does not go unnoticed.
 
 ### Headers
 

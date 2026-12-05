@@ -214,3 +214,5 @@ All matcher decisions captured in ADR 0008.
 | B8 | Blob integrity | Verified when a take loads; missing or changed blob refuses it (exit 2) | Accepted → ADR 0009 |
 | B9 | Relaxed binary rule syntax | `media` + `match = "any"` on `[[match.rules]]`, sharing `select`, `tests`, `except` | Accepted → ADR 0009 |
 | B10 | Storing decoded text payloads | Readable text with a marker; re-encoded for replay and matching | Accepted → ADR 0009 |
+| S6-1 | Shared take finalized after a crash | Footer `"run_exit": null`; replay warns as for a non-zero exit | Accepted → ADR 0002 |
+| S6-2 | Dependents: ID shape, "re-recorded", finalize scope, crash limit | As implemented in slice 6 (prefixed provider IDs or UUIDs; re-recorded = new `.partial` this run, incl. --keep-failed; finalize also without dependents; pending removal lost on crash, accepted) | Accepted → ADR 0007 #12 |

@@ -43,7 +43,9 @@ which test sent a request.
      `RETAKE_ASSUME_YES=1` is given.
    - It is always kept, even when the wrapped command fails. The wrapped command's exit
      code is recorded in the take's `footer` record (`run_exit`, ADR 0001), and replay **warns** (does not fail) when
-     replaying a cassette recorded from a failing run.
+     replaying a cassette recorded from a failing run. A shared take completed by
+     `retake finalize` after a crash has `"run_exit": null` (the run never exited), and
+     replay warns about it the same way.
 7. **With a plugin active, requests that carry no test ID go to `_session.take`.** These come
    from session-scoped fixtures and module-level clients. The file is replaced on every
    recording run, **without** a confirmation prompt or a headless refusal, since it only
