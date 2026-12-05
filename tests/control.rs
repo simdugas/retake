@@ -417,15 +417,18 @@ wait
         .arg(upstream.uri())
         .args(["--inflight-timeout", "0"]);
     let out = run(sh(&mut cmd));
-    assert!(!out.status.success());
+    assert!(out.status.success(), "{}", stderr(&out));
     let (_, e) = read(&work, "e");
-    assert_eq!(e["result"], "no requests; nothing written");
+    assert_eq!(
+        e["result"],
+        "no requests; nothing written; 1 request(s) still in flight 0s after the test \
+         ended were dropped"
+    );
+    assert_eq!(e["failures"], json!([]));
     assert!(
-        e["failures"][0]
-            .as_str()
-            .unwrap()
-            .contains("still in flight"),
-        "{e}"
+        stderr(&out).contains("dropped POST /v1/messages"),
+        "{}",
+        stderr(&out)
     );
     let (status, _) = read(&work, "a");
     assert_eq!(status, "200", "the client still gets its response");
