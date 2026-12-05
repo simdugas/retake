@@ -122,6 +122,9 @@ pub enum BodyForm {
     /// Not scannable, stored in a blob because `--allow-unscanned` covers its media type
     /// (ADR 0009 item 3).
     Blob(BlobRef),
+    /// A `multipart/form-data` request, part by part ([`super::multipart`], ADR 0009
+    /// item 11).
+    Multipart(Vec<Value>),
 }
 
 /// A part stored without being scanned, for the take's list (ADR 0005 item 9), with the
@@ -177,7 +180,7 @@ pub enum Side {
 }
 
 impl Side {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Side::Request => "request",
             Side::Response => "response",
@@ -196,11 +199,15 @@ pub fn media_type(headers: &Headers) -> Option<String> {
     })
 }
 
-/// Why a body cannot be scanned as a whole, if it cannot.
-fn unscannable(body: &[u8], headers: &Headers, media: Option<&str>) -> Option<&'static str> {
-    if header(headers, "content-encoding")
+fn compressed(headers: &Headers) -> bool {
+    header(headers, "content-encoding")
         .is_some_and(|e| !e.trim().is_empty() && !e.trim().eq_ignore_ascii_case("identity"))
-    {
+}
+
+/// Why a body cannot be scanned as a whole, if it cannot. A well-formed
+/// `multipart/form-data` request never gets here: it is parsed instead.
+fn unscannable(body: &[u8], headers: &Headers, media: Option<&str>) -> Option<&'static str> {
+    if compressed(headers) {
         return Some("compressed");
     }
     if let Some(m) = media {
@@ -241,6 +248,14 @@ pub fn store(
         return BodyForm::Empty;
     }
     let media = media_type(headers);
+    if side == Side::Request
+        && let Some(parts) = header(headers, "content-type")
+            .filter(|_| !compressed(headers))
+            .and_then(super::multipart::boundary)
+            .and_then(|b| super::multipart::parse(body, &b))
+    {
+        return super::multipart::store(&parts, patterns, allow, placeholders, unscanned);
+    }
     if let Some(reason) = unscannable(body, headers, media.as_deref()) {
         let media = media.unwrap_or_else(|| "application/octet-stream".to_owned());
         // Content still compressed could not be replayed faithfully (its encoding header

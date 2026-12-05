@@ -244,6 +244,10 @@ struct StoredBody {
     /// `{"blob":"sha256:…","bytes":N,"media_type":…}` (ADR 0009 item 3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     body_blob: Option<Value>,
+    /// A `multipart/form-data` request's parts (ADR 0009 item 11,
+    /// [`crate::redact::multipart`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body_multipart: Option<Vec<Value>>,
     /// Content stored inline unscanned, as earlier builds wrote it. Read, never written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     body_base64: Option<String>,
@@ -264,6 +268,7 @@ impl StoredBody {
             BodyForm::Text(text) => stored.body_text = Some(text),
             BodyForm::Withheld(w) => stored.body_withheld = Some(w.to_json()),
             BodyForm::Blob(b) => stored.body_blob = Some(b.to_json()),
+            BodyForm::Multipart(parts) => stored.body_multipart = Some(parts),
         }
         stored
     }
@@ -272,6 +277,9 @@ impl StoredBody {
     fn blobs(&self, out: &mut BTreeSet<BlobRef>) {
         for v in [&self.body, &self.body_blob].into_iter().flatten() {
             super::blobs::references(v, out);
+        }
+        for part in self.body_multipart.iter().flatten() {
+            super::blobs::references(part, out);
         }
     }
 
@@ -283,12 +291,13 @@ impl StoredBody {
             self.body_text.is_some(),
             self.body_withheld.is_some(),
             self.body_blob.is_some(),
+            self.body_multipart.is_some(),
             self.body_base64.is_some(),
         ];
         anyhow::ensure!(
             keys.iter().filter(|k| **k).count() <= 1,
             "record has more than one of body, body_text, body_withheld, body_blob, \
-             body_base64"
+             body_multipart, body_base64"
         );
         Ok(if let Some(mut value) = self.body {
             if let Some(blobs) = blobs {
@@ -301,6 +310,10 @@ impl StoredBody {
             Decoded::Withheld(
                 Withheld::from_json(&w).context("body_withheld is not a withheld body")?,
             )
+        } else if let Some(parts) = self.body_multipart {
+            // Requests only: compared in this form (see `request_bytes`).
+            let value = crate::redact::multipart::comparable(&parts);
+            Decoded::Bytes(Bytes::from(serde_json::to_vec(&value)?))
         } else if let Some(b) = self.body_blob {
             let blob = BlobRef::from_json(&b).context("body_blob is not a blob reference")?;
             Decoded::Bytes(match blobs {
@@ -340,6 +353,9 @@ pub fn request_bytes(form: &BodyForm) -> Bytes {
         BodyForm::Text(t) => Bytes::from(t.clone()),
         BodyForm::Withheld(w) => Bytes::from(serde_json::to_vec(&w.to_json()).unwrap_or_default()),
         BodyForm::Blob(b) => Bytes::from(serde_json::to_vec(&b.to_json()).unwrap_or_default()),
+        BodyForm::Multipart(parts) => Bytes::from(
+            serde_json::to_vec(&crate::redact::multipart::comparable(parts)).unwrap_or_default(),
+        ),
     }
 }
 

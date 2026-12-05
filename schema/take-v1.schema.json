@@ -70,12 +70,17 @@
       }
     },
     "body": {
-      "description": "A body is stored under at most one key: body (parsed JSON, redacted), body_text (UTF-8 text that is not JSON, redacted), body_withheld (content Retake could not scan), body_blob (content stored unscanned with --allow-unscanned, in a blob file, ADR 0009 item 3), body_base64 (content stored unscanned inline by earlier builds; read, no longer written). No key means an empty body. Inside a JSON body, base64 blocks ({\"type\": \"base64\", \"media_type\": ..., \"data\": ...}) are stored in one of three forms instead of data (ADR 0009): text (text-like content decoded and redacted, see base64_text), withheld and bytes (unscannable content, hash only, see withheld_part) or blob and bytes (opted-in content in a blob file, see blob).",
+      "description": "A body is stored under at most one key: body (parsed JSON, redacted), body_text (UTF-8 text that is not JSON, redacted), body_withheld (content Retake could not scan), body_blob (content stored unscanned with --allow-unscanned, in a blob file, ADR 0009 item 3), body_multipart (the parts of a multipart/form-data request), body_base64 (content stored unscanned inline by earlier builds; read, no longer written). No key means an empty body. Inside a JSON body, base64 blocks ({\"type\": \"base64\", \"media_type\": ..., \"data\": ...}) are stored in one of three forms instead of data (ADR 0009): text (text-like content decoded and redacted, see base64_text), withheld and bytes (unscannable content, hash only, see withheld_part) or blob and bytes (opted-in content in a blob file, see blob).",
       "properties": {
         "body": { "description": "The body parsed as JSON, redacted. Key order and whitespace are not preserved; number text is." },
         "body_text": { "description": "A UTF-8 body that is not JSON, redacted.", "type": "string" },
         "body_withheld": { "$ref": "#/$defs/withheld" },
         "body_blob": { "$ref": "#/$defs/blob" },
+        "body_multipart": {
+          "description": "A multipart/form-data request, part by part, in order (ADR 0009 item 11). The boundary is not stored; the content-type header is stored as multipart/form-data. Matching compares the parts as the JSON document {\"multipart\": [...]}.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/multipart_part" }
+        },
         "body_base64": { "description": "Content stored unscanned inline, base64-encoded (standard alphabet, padded), as builds before blob files wrote it. Read, no longer written.", "type": "string" }
       },
       "not": {
@@ -83,13 +88,18 @@
           { "required": ["body", "body_text"] },
           { "required": ["body", "body_withheld"] },
           { "required": ["body", "body_blob"] },
+          { "required": ["body", "body_multipart"] },
           { "required": ["body", "body_base64"] },
           { "required": ["body_text", "body_withheld"] },
           { "required": ["body_text", "body_blob"] },
+          { "required": ["body_text", "body_multipart"] },
           { "required": ["body_text", "body_base64"] },
           { "required": ["body_withheld", "body_blob"] },
+          { "required": ["body_withheld", "body_multipart"] },
           { "required": ["body_withheld", "body_base64"] },
-          { "required": ["body_blob", "body_base64"] }
+          { "required": ["body_blob", "body_multipart"] },
+          { "required": ["body_blob", "body_base64"] },
+          { "required": ["body_multipart", "body_base64"] }
         ]
       }
     },
@@ -107,6 +117,24 @@
         "bytes": { "description": "The content's length in bytes.", "type": "integer", "minimum": 0 },
         "media_type": { "description": "The content's media type.", "type": "string" }
       }
+    },
+    "multipart_part": {
+      "description": "One part of a multipart/form-data request. A text field (no filename, or a text-like media type) that is UTF-8 has text, redacted; any other part is a binary part with bytes and either withheld (hash only) or blob (opted in, ADR 0009 item 3). name and filename are redacted.",
+      "type": "object",
+      "properties": {
+        "name": { "description": "The form field name.", "type": "string" },
+        "filename": { "description": "The uploaded file's name.", "type": "string" },
+        "media_type": { "description": "The part's content type, without parameters.", "type": "string" },
+        "text": { "type": "string" },
+        "withheld": { "$ref": "#/$defs/sha256" },
+        "blob": { "$ref": "#/$defs/sha256" },
+        "bytes": { "type": "integer", "minimum": 0 }
+      },
+      "oneOf": [
+        { "required": ["text"], "not": { "anyOf": [{ "required": ["withheld"] }, { "required": ["blob"] }] } },
+        { "required": ["withheld", "bytes", "media_type"], "not": { "anyOf": [{ "required": ["text"] }, { "required": ["blob"] }] } },
+        { "required": ["blob", "bytes", "media_type"], "not": { "anyOf": [{ "required": ["text"] }, { "required": ["withheld"] }] } }
+      ]
     },
     "withheld_part": {
       "description": "A base64 block of a JSON request body that Retake could not scan (ADR 0009 items 1, 6): data replaced by withheld (SHA-256 of the decoded content, or of the text when it is not valid base64) and bytes. Matching compares the hash, unless a media rule relaxes it.",
@@ -170,6 +198,7 @@
             { "required": ["body_text"] },
             { "required": ["body_withheld"] },
             { "required": ["body_blob"] },
+            { "required": ["body_multipart"] },
             { "required": ["body_base64"] }
           ]
         }

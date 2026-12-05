@@ -6,6 +6,9 @@
 Two messages behave differently: `upload ...` gets a fresh provider-style ID
 (`msg_01...`, 22 random characters) on every call, as a real provider would issue, and
 `status NNN` gets an error response with that status.
+
+`POST /v1/files` takes a `multipart/form-data` upload and answers a file object with a
+fresh `file_011...` ID, as the Files API does.
 """
 
 from __future__ import annotations
@@ -96,7 +99,12 @@ def _events(text: str) -> list[tuple[str, dict]]:
 class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802 (http.server's naming)
         length = int(self.headers.get("content-length", 0))
-        body = json.loads(self.rfile.read(length))
+        raw = self.rfile.read(length)
+        if self.path == "/v1/files":
+            self.server.requests.append((self.path, dict(self.headers), raw))  # type: ignore[attr-defined]
+            self._upload(raw)
+            return
+        body = json.loads(raw)
         self.server.requests.append((self.path, dict(self.headers), body))  # type: ignore[attr-defined]
         if self.path != "/v1/messages":
             self.send_error(404)
@@ -122,6 +130,24 @@ class _Handler(BaseHTTPRequestHandler):
                 self.wfile.flush()
             return
         payload = json.dumps(_message(text)).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _upload(self, raw: bytes) -> None:
+        if not self.headers.get("content-type", "").startswith("multipart/form-data"):
+            self.send_error(400)
+            return
+        alphabet = string.ascii_letters + string.digits
+        file = {
+            "id": "file_011" + "".join(secrets.choice(alphabet) for _ in range(21)),
+            "type": "file",
+            "filename": "upload",
+            "size_bytes": len(raw),
+        }
+        payload = json.dumps(file).encode()
         self.send_response(200)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(payload)))

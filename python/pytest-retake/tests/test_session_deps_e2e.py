@@ -232,3 +232,65 @@ def test_refused_recording_keeps_its_partial(project: Path, upstream: MockUpstre
     text = partial.read_text()
     assert '"status":401' in text and '"type":"footer"' not in text
     assert not (project / ROOT / "tests/test_suite.py/test_denied.take").exists()
+
+
+UPLOADS = """
+import anthropic
+import pytest
+
+CLIENT = anthropic.Anthropic()
+
+
+@pytest.fixture(scope="session")
+def notes():
+    # A Files API upload (multipart/form-data) in a session fixture.
+    uploaded = CLIENT.beta.files.upload(file=("notes.txt", b"q3 numbers", "text/plain"))
+    return uploaded.id
+
+
+def ask(file_id, text):
+    content = [
+        {"type": "document", "source": {"type": "file", "file_id": file_id}},
+        {"type": "text", "text": text},
+    ]
+    reply = CLIENT.messages.create(
+        model="claude-test", max_tokens=16, messages=[{"role": "user", "content": content}]
+    )
+    return reply.content[0].text
+
+
+def test_summary(notes):
+    assert ask(notes, "summarize") == "re:  summarize"
+
+
+def test_free():
+    assert CLIENT.messages.create(
+        model="claude-test", max_tokens=16, messages=[{"role": "user", "content": "x"}]
+    ).content[0].text == "re: x"
+"""
+
+
+def test_uploaded_file_ids_make_dependents(project: Path, upstream: MockUpstream):
+    """ADR 0009 items 11-12: a multipart upload in a session fixture is recorded and
+    replayed whatever its boundary, and the file ID it returns makes the tests that use it
+    dependents of `_session.take`."""
+    (project / "tests" / "test_suite.py").write_text(UPLOADS)
+    record = ("--record-anthropic-url", upstream.url)
+    env = clean_env(ANTHROPIC_API_KEY="sk-test")
+    out = retake(project, "record", *record, env=env)
+    assert out.returncode == 0, out.stdout + out.stderr
+    session = (project / ROOT / "_session.take").read_text()
+    assert '"body_multipart":[' in session
+    assert '"text":"q3 numbers"' in session
+    assert "boundary" not in session
+
+    out = retake(project, "record", *record, env=env)
+    assert out.returncode == 2, out.stderr
+    assert "1 test take(s) use IDs from _session.take" in out.stderr
+    assert "tests/test_suite.py::test_summary" in out.stderr
+
+    # The SDK picks a new boundary on every run; replay still matches the upload.
+    upstream.stop()
+    out = retake(project, "replay", env=clean_env())
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "2 passed" in out.stdout
