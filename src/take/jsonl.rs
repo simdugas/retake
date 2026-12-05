@@ -48,8 +48,11 @@
 //! Bodies that parse as JSON are stored as JSON values (`body`), so key order and
 //! whitespace are not preserved but values are, numbers included (serde_json's
 //! `arbitrary_precision` keeps their original text). Other UTF-8 bodies are stored as
-//! `body_text`; an empty body has neither key. Bodies that are not UTF-8 are refused
-//! (ADR 0005 item 9 says unscannable content is withheld; withholding is a later slice).
+//! `body_text`; an empty body has neither key. Every record is redacted before it is
+//! written (ADR 0005, [`crate::redact`]). A body Retake cannot scan is stored as
+//! `body_withheld` (`{"withheld":"sha256:…","bytes":N,"media_type":…}`), or, opted in
+//! with `--allow-unscanned`, as `body_text` / `body_base64`; the header then carries
+//! `allow_unscanned` and the footer lists each such part in `unscanned`.
 
 use super::{
     ExchangeId, StreamId, Take, TakeFooter, TakeHeader, TakeStore, TakeWriter, TestOutcome,
