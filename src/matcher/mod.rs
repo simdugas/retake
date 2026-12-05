@@ -8,6 +8,8 @@
 //! calls [`Matcher::finish`] once after the wrapped command has exited.
 
 pub mod content;
+pub mod rules;
+pub mod select;
 
 use crate::exchange::{Request, Response};
 use crate::take::Take;

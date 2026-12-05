@@ -1,9 +1,8 @@
 //! `retake.toml`: project configuration.
 //!
 //! Found in the current directory, or given with `--config` / `RETAKE_CONFIG`. This
-//! version defines what redaction needs (ADR 0005); every section is a table of its own,
-//! so later sections (ADR 0008's `[match]` normalization rules) are added beside them
-//! without changing these. Unknown keys are an error.
+//! file holds redaction (ADR 0005), extra headers, and replay matching rules (ADR 0008).
+//! Unknown keys are an error.
 //!
 //! ```toml
 //! [redact]
@@ -18,8 +17,30 @@
 //! [headers]
 //! request  = [{ name = "x-tenant", match = true }]
 //! response = [{ name = "x-ratelimit-remaining" }]
+//!
+//! [match]
+//! unordered = ["/metadata/tags"]       # raw paths of arrays compared in any order
+//!
+//! [match.builtins]
+//! iso-date = true                      # turn an off-by-default built-in on
+//! temp-path = false                    # or one off
+//! uuid = { select = ["tool_results", "tool_call_args"] }   # or re-scope it
+//!
+//! [[match.rules]]
+//! name    = "prompt-date"
+//! select  = "system"                   # a selector, `all`, a raw path, or a list
+//! pattern = '\d{4}-\d{2}-\d{2}'
+//! replace = "DATE"                     # <DATE_1>, <DATE_2>, ...
+//! tests   = ["tests/agent/test_booking.py::*"]
+//!
+//! [[match.rules]]
+//! name      = "price-noise"
+//! select    = "tool_results"
+//! tolerance = 1e-9
 //! ```
 
+use crate::matcher::rules::{self, Action, BUILTINS as MATCH_BUILTINS, MatchRules, Rule};
+use crate::matcher::select::{RawPath, Selector};
 use crate::redact::patterns::{BUILTINS, Pattern, PatternSet, TOKEN_PATTERN};
 use anyhow::Context;
 use serde::Deserialize;
@@ -35,9 +56,8 @@ struct FileConfig {
     redact: RedactSection,
     #[serde(default)]
     headers: HeadersSection,
-    /// Reserved for ADR 0008's normalization rules; refused until they exist.
     #[serde(default, rename = "match")]
-    match_rules: Option<toml::Table>,
+    match_section: MatchSection,
 }
 
 #[derive(Debug, Deserialize)]
@@ -118,6 +138,8 @@ pub struct Config {
     pub request_headers: Vec<ExtraHeader>,
     /// Lowercase.
     pub response_headers: Vec<String>,
+    /// Normalization rules for replay matching (ADR 0008).
+    pub match_rules: MatchRules,
 }
 
 impl Default for Config {
@@ -164,11 +186,7 @@ impl Config {
     }
 
     fn from_file(file: FileConfig, source: Option<PathBuf>) -> anyhow::Result<Config> {
-        anyhow::ensure!(
-            file.match_rules.is_none(),
-            "[match]: normalization rules (ADR 0008) are not supported by this version of \
-             Retake yet"
-        );
+        let match_rules = file.match_section.build()?;
         let redact = file.redact;
         for name in &redact.disable {
             anyhow::ensure!(
@@ -230,6 +248,7 @@ impl Config {
             builtins,
             request_headers,
             response_headers,
+            match_rules,
         })
     }
 
@@ -239,6 +258,195 @@ impl Config {
         let mut builtins = self.builtins.clone();
         builtins.extend(token.filter(|t| !t.is_empty()).map(Pattern::token));
         PatternSet::new(self.patterns.clone(), builtins)
+    }
+}
+
+/// `[match]` (ADR 0008).
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MatchSection {
+    /// Built-in name → `true`/`false`, or a table re-scoping it.
+    #[serde(default)]
+    builtins: toml::Table,
+    /// Raw paths of arrays compared as unordered collections.
+    #[serde(default)]
+    unordered: Vec<String>,
+    #[serde(default)]
+    rules: Vec<RuleEntry>,
+}
+
+/// One or several selectors.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum OneOrMany {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl OneOrMany {
+    fn selectors(&self, what: &str) -> anyhow::Result<Vec<Selector>> {
+        let list = match self {
+            OneOrMany::One(s) => std::slice::from_ref(s),
+            OneOrMany::Many(v) => v.as_slice(),
+        };
+        anyhow::ensure!(!list.is_empty(), "{what} is empty");
+        list.iter()
+            .map(|s| Selector::parse(s).with_context(|| what.to_owned()))
+            .collect()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuleEntry {
+    name: String,
+    select: OneOrMany,
+    #[serde(default)]
+    except: Option<OneOrMany>,
+    pattern: Option<String>,
+    replace: Option<String>,
+    #[serde(default)]
+    tests: Vec<String>,
+    tolerance: Option<f64>,
+}
+
+/// A built-in re-scoped in `[match.builtins]`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BuiltinEntry {
+    #[serde(default = "yes")]
+    enabled: bool,
+    select: Option<OneOrMany>,
+    except: Option<OneOrMany>,
+    #[serde(default)]
+    tests: Vec<String>,
+}
+
+fn except_list(except: &Option<OneOrMany>, what: &str) -> anyhow::Result<Vec<Selector>> {
+    except
+        .as_ref()
+        .map(|e| e.selectors(what))
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+
+fn check_tests(tests: &[String], what: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        tests.iter().all(|t| !t.is_empty()),
+        "{what}: tests holds an empty glob"
+    );
+    Ok(())
+}
+
+impl MatchSection {
+    fn build(self) -> anyhow::Result<MatchRules> {
+        let mut out = MatchRules {
+            rules: Vec::new(),
+            structural: Default::default(),
+            unordered: Vec::new(),
+        };
+        for entry in self.rules {
+            let what = format!("[[match.rules]] {:?}", entry.name);
+            rules::validate_name(&entry.name).context(what.clone())?;
+            anyhow::ensure!(
+                !out.rules.iter().any(|r| r.name == entry.name),
+                "{what}: the name is already used"
+            );
+            check_tests(&entry.tests, &what)?;
+            let action = match (&entry.pattern, &entry.replace, entry.tolerance) {
+                (Some(pattern), Some(replace), None) => {
+                    rules::validate_kind(replace).context(what.clone())?;
+                    let regex = regex::Regex::new(pattern)
+                        .map_err(|e| anyhow::anyhow!("{what}: invalid regex: {e}"))?;
+                    Action::Replace {
+                        regex,
+                        kind: replace.clone(),
+                    }
+                }
+                (None, None, Some(t)) => {
+                    anyhow::ensure!(
+                        t.is_finite() && t >= 0.0,
+                        "{what}: tolerance must be a number >= 0"
+                    );
+                    Action::Tolerance(t)
+                }
+                (None, None, None) => {
+                    anyhow::bail!("{what}: needs `pattern` and `replace`, or `tolerance`")
+                }
+                (_, _, Some(_)) => {
+                    anyhow::bail!("{what}: `tolerance` cannot be combined with `pattern`")
+                }
+                _ => anyhow::bail!("{what}: `pattern` and `replace` go together"),
+            };
+            out.rules.push(Rule {
+                select: entry.select.selectors(&format!("{what} select"))?,
+                except: except_list(&entry.except, &format!("{what} except"))?,
+                name: entry.name,
+                builtin: false,
+                tests: entry.tests,
+                action,
+            });
+        }
+
+        for name in self.builtins.keys() {
+            anyhow::ensure!(
+                MATCH_BUILTINS.iter().any(|b| b.name == name)
+                    || rules::STRUCTURAL.contains(&name.as_str()),
+                "[match.builtins]: no built-in is called {name:?} (built-ins: {}, {})",
+                MATCH_BUILTINS
+                    .iter()
+                    .map(|b| b.name)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                rules::STRUCTURAL.join(", ")
+            );
+        }
+        for &name in rules::STRUCTURAL {
+            let on = match self.builtins.get(name) {
+                None => true,
+                Some(toml::Value::Boolean(b)) => *b,
+                Some(_) => anyhow::bail!("[match.builtins] {name}: must be true or false"),
+            };
+            let s = &mut out.structural;
+            match name {
+                rules::CRLF => s.crlf = on,
+                rules::EMBEDDED_JSON => s.embedded_json = on,
+                _ => s.unordered_tools = on,
+            }
+        }
+        for b in MATCH_BUILTINS {
+            let what = format!("[match.builtins] {}", b.name);
+            let mut rule = Rule::builtin(b);
+            let on = match self.builtins.get(b.name) {
+                None => b.on,
+                Some(toml::Value::Boolean(on)) => *on,
+                Some(v) => {
+                    let entry: BuiltinEntry = v
+                        .clone()
+                        .try_into()
+                        .map_err(|e| anyhow::anyhow!("{what}: {e}"))?;
+                    check_tests(&entry.tests, &what)?;
+                    if let Some(select) = &entry.select {
+                        rule.select = select.selectors(&format!("{what} select"))?;
+                        rule.except = Vec::new();
+                    }
+                    if entry.except.is_some() {
+                        rule.except = except_list(&entry.except, &format!("{what} except"))?;
+                    }
+                    rule.tests = entry.tests;
+                    entry.enabled
+                }
+            };
+            if on {
+                out.rules.push(rule);
+            }
+        }
+
+        for path in self.unordered {
+            out.unordered
+                .push(RawPath::parse(&path).context("[match] unordered")?);
+        }
+        Ok(out)
     }
 }
 
@@ -311,7 +519,6 @@ mod tests {
         for (text, needle) in [
             ("colour = 1", "unknown field"),
             ("[redact]\nfoo = 1", "unknown field"),
-            ("[[match.rules]]\nname = 'x'", "not supported"),
             ("[redact]\ndisable = ['nope']", "no built-in"),
             (
                 "[redact]\ndisable = ['retake-token']",
@@ -344,6 +551,95 @@ mod tests {
             ),
         ] {
             let err = format!("{:#}", Config::parse(text, None).unwrap_err());
+            assert!(err.contains(needle), "{text}: {err}");
+        }
+    }
+
+    #[test]
+    fn parses_match_rules() {
+        use crate::matcher::select::Region;
+        let c = Config::parse(
+            r#"
+            [match]
+            unordered = ["/metadata/tags"]
+            [match.builtins]
+            iso-date = true
+            temp-path = false
+            crlf = false
+            uuid = { select = ["tool_results", "/metadata/user_id"], tests = ["a::*"] }
+            [[match.rules]]
+            name = "prompt-date"
+            select = "system"
+            pattern = '\d{4}'
+            replace = "YEAR"
+            [[match.rules]]
+            name = "price"
+            select = ["tool_results"]
+            except = "user_messages"
+            tolerance = 0.01
+            "#,
+            None,
+        )
+        .unwrap();
+        let m = &c.match_rules;
+        let names: Vec<_> = m.rules.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["prompt-date", "price", "uuid", "iso-timestamp", "iso-date"]
+        );
+        assert_eq!(m.rules[2].select.len(), 2);
+        assert!(m.rules[2].except.is_empty());
+        assert_eq!(m.rules[2].tests, ["a::*"]);
+        assert_eq!(m.rules[1].except, [Selector::Region(Region::UserMessages)]);
+        assert!(matches!(m.rules[1].action, Action::Tolerance(t) if t == 0.01));
+        assert!(!m.structural.crlf && m.structural.embedded_json);
+        assert_eq!(m.unordered[0].text, "/metadata/tags");
+        let d = Config::parse("", None).unwrap().match_rules;
+        assert_eq!(d.rules.len(), 3);
+    }
+
+    #[test]
+    fn rejects_bad_match_rules() {
+        let rule = |body: &str| format!("[[match.rules]]\nname = 'r'\nselect = 'system'\n{body}");
+        for (text, needle) in [
+            ("[match]\nfoo = 1".to_owned(), "unknown field"),
+            (rule("pattern = '('\nreplace = 'X'"), "invalid regex"),
+            (rule("pattern = 'a'"), "go together"),
+            (rule(""), "needs"),
+            (
+                rule("pattern = 'a'\nreplace = 'X'\ntolerance = 1.0"),
+                "cannot be combined",
+            ),
+            (rule("tolerance = -1.0"), ">= 0"),
+            (rule("pattern = 'a'\nreplace = 'a b'"), "replace"),
+            (
+                rule("pattern = 'a'\nreplace = 'X'\nfoo = 1"),
+                "unknown field",
+            ),
+            (
+                "[[match.rules]]\nname = 'r'\nselect = 'users'\ntolerance = 1.0".to_owned(),
+                "not a selector",
+            ),
+            (
+                "[[match.rules]]\nname = 'uuid'\nselect = 'all'\ntolerance = 1.0".to_owned(),
+                "built-in",
+            ),
+            (
+                format!("{}\n{}", rule("tolerance = 1.0"), rule("tolerance = 1.0")),
+                "already used",
+            ),
+            ("[match.builtins]\nnope = true".to_owned(), "no built-in"),
+            (
+                "[match.builtins]\ncrlf = { enabled = false }".to_owned(),
+                "true or false",
+            ),
+            (
+                "[match.builtins]\nuuid = { colour = 1 }".to_owned(),
+                "unknown field",
+            ),
+            ("[match]\nunordered = ['tools']".to_owned(), "raw path"),
+        ] {
+            let err = format!("{:#}", Config::parse(&text, None).unwrap_err());
             assert!(err.contains(needle), "{text}: {err}");
         }
     }
