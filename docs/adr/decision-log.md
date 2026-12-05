@@ -262,3 +262,15 @@ All matcher decisions captured in ADR 0008.
 | C4 | `resource` records | Stay in format 1; implemented before v0.1 | Accepted |
 | C5 | `ls` with unreadable takes | Lists them and exits 1 | Accepted → ADR 0010 #7 |
 | C6 | `.partial` files in `check` | Reported, not scanned for secrets | Accepted → ADR 0010 #6 |
+
+## Binary content slice review (2026-12-05)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| BC1 | What a binary part's hash covers | The decoded bytes, not the base64 text | Accepted → ADR 0009 #1 |
+| BC2 | Matching decoded text | Compared decoded (rules and redaction apply); re-encoded only on replay | Accepted → ADR 0009 #7 |
+| BC3 | Multipart on replay | Stored as `body_multipart`; no body rebuild needed | Accepted → ADR 0009 #11 |
+| BC4 | Blobs and `mv`/`prune` | Shared `_blobs/` needs no changes on move; `clean` removes unreferenced blobs | Accepted → ADR 0009 #4 |
+| BC5 | Base64 in streamed events | Withheld unless opted in, then blobs, as in other responses | Accepted → ADR 0009 #9 |
+| BC6 | Media rule ranges | Any type in the written range matches (`image/*` covers png and jpeg) | Accepted |
+| BC7 | `.gitattributes` for blobs | `retake init` marks `_blobs/` files as binary | Accepted → ADR 0009 #4 |

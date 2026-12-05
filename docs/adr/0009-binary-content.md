@@ -27,7 +27,8 @@ re-encoded uploads, PDFs with a creation date) could never match.
 
 ### Matching
 
-1. **Binary parts match by exact hash by default.** A part is stored as
+1. **Binary parts match by exact hash by default** (of the decoded bytes, so the same
+   content matches however it is base64-encoded). A part is stored as
    `{"withheld": "sha256:…", "bytes": N, "media_type": "…"}` (ADR 0005 #9), or as a blob
    reference (item 4), and two parts match when their hashes are equal.
 2. **A normalization rule can relax binary matching** for chosen locations to "any content
@@ -58,8 +59,11 @@ re-encoded uploads, PDFs with a creation date) could never match.
 4. **One `_blobs/` directory at the root of the takes directory**, shared by all takes, with
    files named `sha256-<hex>.<ext>` (extension from the media type, `bin` when unknown).
    Blobs are written before the record that refers to them, so a finalized take never refers
-   to a missing blob. `retake clean` also removes blobs that no take refers to; `retake mv`
-   and `retake prune` follow references.
+   to a missing blob. `retake clean` also removes blobs that no take refers to. Since the
+   directory is shared, moving or pruning takes (`retake mv`, `retake prune`, when they exist)
+   needs no blob changes; `retake clean` removes what becomes unreferenced. `retake init`
+   adds a `.gitattributes` entry marking `_blobs/` files as binary; Git LFS is optional and
+   documented.
 5. **Blobs are verified when a take is loaded.** Every blob a take refers to must exist and
    match its hash, or the take is refused (exit 2) naming the missing or changed blob, as
    for a take without a footer (ADR 0001).
@@ -71,8 +75,9 @@ re-encoded uploads, PDFs with a creation date) could never match.
 7. **Text-like base64 payloads are decoded and scanned.** For `text/*`, `application/json`
    and `application/xml` (and `+json` / `+xml` types), Retake decodes the payload, redacts it
    (ADR 0005), and stores it as readable text with a marker, e.g.
-   `{"type": "base64", "media_type": "text/plain", "text": "…"}`. Replay and matching
-   re-encode it, so the wire format is unchanged. Payloads that do not decode as UTF-8 stay
+   `{"type": "base64", "media_type": "text/plain", "text": "…"}`. Replay re-encodes it,
+   so the wire format is unchanged; matching compares the decoded text, so redaction and
+   normalization rules apply to it. Payloads that do not decode as UTF-8 stay
    unscannable.
 8. **Images and PDFs are never decoded to scan them.** They stay hash-only unless opted in.
    Extracting PDF text would need a heavy dependency, and "no secret found in the extracted
@@ -82,7 +87,8 @@ re-encoded uploads, PDFs with a creation date) could never match.
 
 9. **Binary responses stay withheld unless opted in** with `--allow-unscanned`; opted-in
    content goes to blobs (item 3). Replay never serves stand-in content (e.g. a blank image)
-   for a withheld part: tests must not pass on fake data unnoticed.
+   for a withheld part: tests must not pass on fake data unnoticed. This also applies to
+   base64 blocks inside streamed events.
 10. **Compressed responses are decompressed while recording** (gzip, br, zstd), then
     treated like any other response: classified (ADR 0003 #4), redacted, and stored decoded.
     Replay serves them uncompressed, without `content-encoding`. This also applies to
@@ -92,8 +98,8 @@ re-encoded uploads, PDFs with a creation date) could never match.
 
 11. **Multipart requests are parsed.** Text fields are compared as text, with redaction and
     normalization; file parts are compared as binary parts (items 1–2) and stored as
-    hash-only or blobs (items 3, 6). The boundary string is ignored for matching and
-    regenerated on replay where a body must be rebuilt.
+    hash-only or blobs (items 3, 6), as `body_multipart`. The boundary string is ignored for
+    matching; replay never rebuilds a request body, so it is not needed there.
 12. **File IDs returned by uploads are ordinary JSON** in the response. When a session
     fixture uploads a file that tests refer to, the reference is a `_session.take`
     dependency like any other ID (ADR 0007 #12).
