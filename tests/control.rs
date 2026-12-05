@@ -521,3 +521,62 @@ end e t.py::test_x "$OUTCOME"
     let (e, _) = record("0", "passed");
     assert_eq!(e["result"], "no requests; nothing written");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skipped_test_keeps_its_take_and_is_not_checked_on_replay() {
+    let upstream = echo_upstream(Duration::ZERO).await;
+    let (_dir, takes, work) = work_dirs();
+    let uri = upstream.uri();
+    let script = r#"
+ctl hello /_retake/hello
+begin b t.py::test_x
+[ "$CALL" -ge 1 ] && ask a t.py::test_x one
+[ "$CALL" -ge 2 ] && ask a2 t.py::test_x two
+end e t.py::test_x "$OUTCOME"
+"#;
+    let run_mode = |mode: &str, call: &str, outcome: &str| {
+        let mut cmd = retake(mode, &takes, &work, script);
+        if mode == "record" {
+            cmd.arg("--record-anthropic-url").arg(&uri);
+        }
+        cmd.env("CALL", call).env("OUTCOME", outcome);
+        let out = run(sh(&mut cmd));
+        (out.status.success(), read(&work, "e").1, stderr(&out))
+    };
+    let take = takes.join("t.py/test_x.take");
+    assert!(run_mode("record", "2", "passed").0);
+    let recorded = std::fs::read(&take).unwrap();
+
+    // Skipped before any request (skipif) or after one (skipped mid-test), with
+    // --keep-failed or not: the previous take is kept byte for byte.
+    for call in ["0", "1"] {
+        let (ok, e, err) = run_mode("record", call, "skipped");
+        assert!(ok, "{err}");
+        assert_eq!(
+            e["result"],
+            "test skipped; recording discarded, previous take kept"
+        );
+        assert_eq!(e["failures"], json!([]));
+        assert!(err.contains("t.py/test_x.take: test skipped"), "{err}");
+        assert_eq!(std::fs::read(&take).unwrap(), recorded);
+    }
+    let mut cmd = retake("record", &takes, &work, script);
+    cmd.arg("--record-anthropic-url")
+        .arg(&uri)
+        .arg("--keep-failed")
+        .env("CALL", "1")
+        .env("OUTCOME", "skipped");
+    assert!(run(sh(&mut cmd)).status.success());
+    assert_eq!(std::fs::read(&take).unwrap(), recorded);
+    assert!(!takes.join("t.py/test_x.take.partial").exists());
+
+    // Replay: a skipped test leaving exchanges unused passes; a passing one fails.
+    drop(upstream);
+    let (ok, e, err) = run_mode("replay", "1", "skipped");
+    assert!(ok, "{err}");
+    assert_eq!(e["result"], "test skipped");
+    assert_eq!(e["failures"], json!([]));
+    let (ok, e, _) = run_mode("replay", "1", "passed");
+    assert!(!ok);
+    assert!(e["failures"].to_string().contains("never requested"), "{e}");
+}
