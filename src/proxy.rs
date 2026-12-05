@@ -12,7 +12,10 @@ use crate::errors::{Observed, classify};
 use crate::exchange::{Exchange, Provider, Request, Response, ResponseBody, StreamOutcome};
 use crate::headers;
 use crate::matcher::{Matched, Matcher, NoMatch, NoMatchKind};
-use crate::stream::{Pacing, PassThrough, RecordContext, StreamRecorder, replay_body, with_writer};
+use crate::stream::{
+    Pacing, PassThrough, RecordContext, StreamRecorder, replay_body, report_write_error,
+    with_writer,
+};
 use crate::take::TakeWriter;
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -501,10 +504,7 @@ async fn append(ctx: &RecordContext, exchange: Exchange) {
                 .await;
             }
         }
-        Err(e) => {
-            bump(&counters.write_errors);
-            eprintln!("retake: failed to record {what}: {e:#}");
-        }
+        Err(e) => report_write_error(&ctx.state, &what, &e),
     }
 }
 

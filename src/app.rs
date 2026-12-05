@@ -164,7 +164,7 @@ async fn record(args: RecordArgs, backends: &Backends) -> anyhow::Result<i32> {
     let c = &state.counters;
     let write_errors = Counters::get(&c.write_errors);
     let target = if main_unused {
-        format!("{} test-runner takes", args.common.takes_dir.display())
+        format!("per-test takes in {}", args.common.takes_dir.display())
     } else {
         path.display().to_string()
     };
@@ -279,7 +279,7 @@ async fn replay(args: ReplayArgs, backends: &Backends) -> anyhow::Result<i32> {
     let c = &state.counters;
     let (unmatched, exhausted) = (Counters::get(&c.unmatched), Counters::get(&c.exhausted));
     let source = if plugin {
-        format!("{} test-runner takes", args.common.takes_dir.display())
+        format!("per-test takes in {}", args.common.takes_dir.display())
     } else {
         path.display().to_string()
     };
