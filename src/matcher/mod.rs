@@ -94,6 +94,10 @@ pub struct MatcherReport {
     pub failed: bool,
     /// How the take's requests were matched (ADR 0008 item 17).
     pub stats: MatchStats,
+    /// Why the take is stale (ADR 0007 item 14, ADR 0010 item 4), e.g. `anthropic-version:
+    /// recorded 2023-06-01, sent 2026-10-21`. The caller reports it with the take's path
+    /// ([`crate::staleness::warning`]); `--fail-on-stale` makes it fail the run.
+    pub stale: Vec<String>,
 }
 
 /// Exact and rule-dependent matches (ADR 0008 items 17–18).

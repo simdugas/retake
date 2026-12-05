@@ -439,9 +439,9 @@ impl Matcher for ContentMatcher {
             report.failed = !self.shared;
         }
         for (name, recorded, sent) in &self.stale {
-            report.lines.push(format!(
-                "warning: take is stale ({name}: recorded {recorded}, sent {sent}); re-record it"
-            ));
+            report
+                .stale
+                .push(format!("{name}: recorded {recorded}, sent {sent}"));
         }
         report
     }
@@ -836,7 +836,10 @@ mod tests {
         assert!(err.message.contains("beta"), "{}", err.message);
 
         let report = m.finish();
-        assert!(report.lines.iter().any(|l| l.contains("stale")));
+        assert_eq!(
+            report.stale,
+            ["anthropic-version: recorded 2023-06-01, sent 2026-10-21"]
+        );
     }
 
     #[test]

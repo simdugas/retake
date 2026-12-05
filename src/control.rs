@@ -150,6 +150,8 @@ pub struct Takes {
     registry: Mutex<Registry>,
     /// Matches in the run's test takes and `_session.take` (ADR 0008 item 17).
     stats: Mutex<MatchStats>,
+    /// Stale takes replayed in this run (ADR 0010 item 4), as (path, reason).
+    stale: Mutex<Vec<(PathBuf, String)>>,
     /// Record runs where `_session.take` has these dependents finalize every take at the
     /// end of the run instead of per test (ADR 0007 item 12).
     deferred: Option<Vec<Dependent>>,
@@ -224,6 +226,7 @@ impl Takes {
             plugin: AtomicBool::new(false),
             registry: Mutex::new(Registry::default()),
             stats: Mutex::new(MatchStats::default()),
+            stale: Mutex::new(Vec::new()),
             deferred: None,
         }
     }
@@ -386,7 +389,12 @@ impl Takes {
                     eprintln!("retake: warning: {warning}");
                 }
                 let recorded_at = take.header.recorded_at;
+                let by_version =
+                    crate::staleness::by_version(take.header.retake_version.as_deref());
                 let matcher = matcher(take).map_err(unusable)?;
+                if let Some(reason) = by_version {
+                    lock(&self.stale).push((path.clone(), reason));
+                }
                 let sink = Sink::Replay {
                     matcher: Some(Arc::new(Mutex::new(matcher))),
                     missing: String::new(),
@@ -723,6 +731,7 @@ impl Takes {
                     None => MatcherReport::default(),
                 };
                 lock(&self.stats).add(&report.stats);
+                self.note_stale(&self.dir.join(&test.name), &report.stale);
                 let mut result = "replayed".to_owned();
                 if outcome == Outcome::Skipped {
                     // Not checked for unused exchanges (ADR 0006 item 9).
@@ -780,6 +789,8 @@ pub struct RunReport {
     pub failed: bool,
     /// Matches in the test takes and `_session.take` (replay).
     pub stats: MatchStats,
+    /// Stale test takes and `_session.take` (replay), as (path, reason).
+    pub stale: Vec<(PathBuf, String)>,
 }
 
 impl Takes {
@@ -868,7 +879,15 @@ impl Takes {
             report.failed |= outcome.failed;
         }
         report.stats = lock(&self.stats).clone();
+        report.stale = lock(&self.stale).clone();
         report
+    }
+
+    fn note_stale(&self, path: &Path, reasons: &[String]) {
+        let mut stale = lock(&self.stale);
+        for reason in reasons {
+            stale.push((path.to_owned(), reason.clone()));
+        }
     }
 
     fn is_record(&self) -> bool {
@@ -955,6 +974,7 @@ impl Takes {
             } => {
                 let r = lock(&m).finish();
                 lock(&self.stats).add(&r.stats);
+                self.note_stale(&path, &r.stale);
                 report.lines.extend(r.lines);
                 report.failed |= r.failed;
             }

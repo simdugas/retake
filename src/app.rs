@@ -322,8 +322,11 @@ async fn replay(args: ReplayArgs, setup: Setup) -> anyhow::Result<i32> {
     // A run with a test-runner plugin may have no `_main.take`; its absence is then
     // reported after the command. With no take at all in the directory, nothing can be
     // replayed: fail before running the command, as without a plugin.
+    let mut stale: Vec<(PathBuf, String)> = Vec::new();
     let main = if path.exists() || !has_any_take(&args.common.takes_dir) {
-        Some(load_main(&path, backends)?)
+        let (matcher, by_version) = load_main(&path, backends)?;
+        stale.extend(by_version.map(|reason| (path.clone(), reason)));
+        Some(matcher)
     } else {
         None
     };
@@ -420,9 +423,24 @@ async fn replay(args: ReplayArgs, setup: Setup) -> anyhow::Result<i32> {
              ({unmatched} unmatched, {exhausted} exhausted, {withheld} withheld)"
         );
     }
+    // ADR 0010 items 4-5: stale takes warn, or fail with --fail-on-stale.
+    if !plugin {
+        stale.extend(report.stale.iter().map(|r| (path.clone(), r.clone())));
+    }
+    stale.extend(run.stale.iter().cloned());
+    for (take, reason) in &stale {
+        eprintln!("retake: {}", crate::staleness::warning(take, reason));
+    }
+    let stale_failed = args.fail_on_stale && !stale.is_empty();
+    if stale_failed {
+        eprintln!(
+            "retake: replay failed: {} stale take(s) (--fail-on-stale)",
+            stale.len()
+        );
+    }
     Ok(fail_if(
         code,
-        report.failed || run.failed || failed_requests > 0,
+        report.failed || run.failed || failed_requests > 0 || stale_failed,
     ))
 }
 
@@ -442,8 +460,8 @@ fn has_any_take(dir: &Path) -> bool {
     })
 }
 
-/// Loads `_main.take` for replay, with its warnings.
-fn load_main(path: &Path, backends: &Backends) -> anyhow::Result<SharedMatcher> {
+/// Loads `_main.take` for replay, with its warnings, and why it is stale by version.
+fn load_main(path: &Path, backends: &Backends) -> anyhow::Result<(SharedMatcher, Option<String>)> {
     let take = backends
         .store
         .load(path)
@@ -467,9 +485,10 @@ fn load_main(path: &Path, backends: &Backends) -> anyhow::Result<SharedMatcher> 
             take.unfinished_streams
         );
     }
+    let stale = crate::staleness::by_version(take.header.retake_version.as_deref());
     let matcher = (backends.matcher)(take)
         .map_err(|e| e.context(format!("cannot load {}", path.display())))?;
-    Ok(Arc::new(Mutex::new(matcher)))
+    Ok((Arc::new(Mutex::new(matcher)), stale))
 }
 
 /// Closes `_session.take` and collects the per-test summary (blocking I/O).
