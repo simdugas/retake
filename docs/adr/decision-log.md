@@ -251,3 +251,14 @@ All matcher decisions captured in ADR 0008.
 | J3 | Publication | `schema/` in the repo with stable `$id`s; takes carry no `$schema` | Accepted → ADR 0012 |
 | J4 | Strictness | Extra fields allowed; unknown record types rejected (matches ADR 0011) | Accepted → ADR 0012 |
 | J5 | Scope | Takes, `retake.toml`, and `check`/`ls` JSON output | Accepted → ADR 0012 |
+
+## Check and ls slice review (2026-12-05)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| C1 | API-version staleness in `check` | Replay only; `check` reports Retake-version staleness | Accepted → ADR 0007 #14, 0010 #6 |
+| C2 | Unknown record type in `check` | An error finding (exit 1), not a load refusal (exit 2) | Accepted → ADR 0010 #6 |
+| C3 | Ordering rules | `check` enforces response-after-request and existing `dropped` references | Accepted → ADR 0012 #5 |
+| C4 | `resource` records | Stay in format 1; implemented before v0.1 | Accepted |
+| C5 | `ls` with unreadable takes | Lists them and exits 1 | Accepted → ADR 0010 #7 |
+| C6 | `.partial` files in `check` | Reported, not scanned for secrets | Accepted → ADR 0010 #6 |
