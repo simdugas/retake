@@ -140,11 +140,12 @@ async fn built_ins_hide_run_to_run_noise_and_the_summary_counts_them() {
         base("s", "ok", TOOLS_AB, "four"),
         // Exactly the same.
         base("s", "ok", TOOLS_AB, "five"),
-        // Secrets: the second request is recorded as "<redacted:github-token:2> and
-        // <redacted:github-token:1>" (numbered per take) and compared as ":1 and :2"
-        // (numbered per request). Only redaction differs, so both count as exact.
+        // Secrets: recorded as <redacted:github-token:1> and :2 (numbered per take),
+        // compared as :1 in each request (numbered per request). The two are identical
+        // requests, served in recorded order, and only redaction differs, so both count
+        // as exact; redaction never triggers the guard.
         base("s", "ok", TOOLS_AB, KEY1),
-        base("s", "ok", TOOLS_AB, &format!("{KEY2} and {KEY1}")),
+        base("s", "ok", TOOLS_AB, KEY2),
     ];
     record(d, &recorded).await;
 
@@ -161,7 +162,7 @@ async fn built_ins_hide_run_to_run_noise_and_the_summary_counts_them() {
         base("s", "ok", tools_ba, "four"),
         base("s", "ok", TOOLS_AB, "five"),
         base("s", "ok", TOOLS_AB, KEY1),
-        base("s", "ok", TOOLS_AB, &format!("{KEY2} and {KEY1}")),
+        base("s", "ok", TOOLS_AB, KEY2),
     ];
     let (out, err) = replay(d, &sent, &["--verbose"]);
     assert!(out.status.success(), "{err}");
