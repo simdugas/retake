@@ -199,3 +199,18 @@ All matcher decisions captured in ADR 0008.
 | D2 | Compressed error responses | Not classified; left to the binary-content ADR | Accepted → ADR 0003 #4 |
 | D3 | When refusal is decided | At the end of the run or test; the run is never stopped early | Accepted → ADR 0003 #4 |
 | D4 | Refused .partial files | Kept for debugging until `retake clean`, except when the final redaction scan found a secret | Accepted → ADR 0003 #4 |
+
+## Binary content — Round 1 (2026-12-05)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| B1 | Binary parts whose bytes change between runs | Exact hash by default; a rule can relax chosen locations to "any content of a matching media type" | Accepted → ADR 0009 |
+| B2 | Storing opted-in binaries | Content-addressed blob files referenced by hash, not inline base64 | Accepted → ADR 0009 |
+| B3 | Base64 payloads that are text | Decode text-like media types, scan and redact them; images and PDFs never decoded | Accepted → ADR 0009 |
+| B4 | Binary responses | Withheld unless `--allow-unscanned`, then stored as blobs; no stand-in content | Accepted → ADR 0009 |
+| B5 | Multipart uploads | Parsed: text fields as text, file parts as binary parts, boundary ignored | Accepted → ADR 0009 |
+| B6 | Compressed responses | Decompressed (gzip, br, zstd) while recording, then classified, redacted and stored decoded | Accepted → ADR 0009 |
+| B7 | Blob location | One shared `_blobs/` at the takes directory root | Accepted → ADR 0009 |
+| B8 | Blob integrity | Verified when a take loads; missing or changed blob refuses it (exit 2) | Accepted → ADR 0009 |
+| B9 | Relaxed binary rule syntax | `media` + `match = "any"` on `[[match.rules]]`, sharing `select`, `tests`, `except` | Accepted → ADR 0009 |
+| B10 | Storing decoded text payloads | Readable text with a marker; re-encoded for replay and matching | Accepted → ADR 0009 |
