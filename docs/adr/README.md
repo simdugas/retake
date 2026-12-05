@@ -16,5 +16,6 @@ Status values: Proposed → Accepted → (Superseded by NNNN | Deprecated).
 | [0007](0007-identity-and-replay-matching.md) | Identity and replay matching | Accepted |
 | [0008](0008-matcher-normalization-rules.md) | Matcher normalization rules | Accepted |
 | [0009](0009-binary-content.md) | Binary content | Accepted |
+| [0010](0010-metadata-and-staleness.md) | Metadata and staleness | Accepted |
 
 Working notes and open questions: [decision-log.md](decision-log.md).

@@ -60,8 +60,9 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
 7. **Records are written in arrival order.** Parallel sub-agents in one test may interleave
    differently between runs.
 8. **Reproducibility is semantic, not byte-for-byte.** Re-recording identical behaviour may
-   produce a file with different bytes. Drift is detected with `retake check`, not
-   `git diff --exit-code`.
+   produce a file with different bytes, so `git diff --exit-code` is not a drift check.
+   Semantic drift detection is a planned follow-up (ADR 0010 #8); `retake check` validates
+   takes statically.
 9. **Server-side resources created while recording are tracked in the take file.** Provider
    adapters recognise endpoints that create and delete resources (files, stored responses,
    sessions, batches, vector stores, containers) and append a `resource` record (ADR 0001).

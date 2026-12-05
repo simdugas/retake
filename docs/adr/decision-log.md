@@ -216,3 +216,17 @@ All matcher decisions captured in ADR 0008.
 | B10 | Storing decoded text payloads | Readable text with a marker; re-encoded for replay and matching | Accepted → ADR 0009 |
 | S6-1 | Shared take finalized after a crash | Footer `"run_exit": null`; replay warns as for a non-zero exit | Accepted → ADR 0002 |
 | S6-2 | Dependents: ID shape, "re-recorded", finalize scope, crash limit | As implemented in slice 6 (prefixed provider IDs or UUIDs; re-recorded = new `.partial` this run, incl. --keep-failed; finalize also without dependents; pending removal lost on crash, accepted) | Accepted → ADR 0007 #12 |
+
+## Metadata and staleness — Round 1 (2026-12-05)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| M1 | What a take records | Retake version only (plus what exchanges already hold); no SDK, git, host, user or OS | Accepted → ADR 0010 |
+| M2 | Header or footer | Retake version in the header | Accepted → ADR 0010 |
+| M3 | What makes a take stale | API version header differs, or recorded by an older minor (pre-1.0) / major Retake; never age | Accepted → ADR 0010 |
+| M4 | Does staleness fail | Warning; `--fail-on-stale` / `RETAKE_FAIL_ON_STALE` makes it fail | Accepted → ADR 0010 |
+| M5 | `retake check` | Static: parse, footer, blobs, guard, redaction re-scan, stray `.partial`, failed/unfinished runs, staleness | Accepted → ADR 0010 |
+| M6 | Viewing metadata | `retake ls` with `--json` | Accepted → ADR 0010 |
+| F1 | Version staleness rule | Older minor before 1.0, older major from 1.0; patches never | Accepted → ADR 0010 |
+| F2 | Models in metadata | Not stored; read from exchanges | Accepted → ADR 0010 |
+| F3 | Drift detection | Planned follow-up after v0.1 work (owner: follow up soon); ADR 0003 #8 amended | Accepted → ADR 0010 |
