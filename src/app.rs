@@ -103,7 +103,7 @@ pub async fn run(cli: Cli, backends: fn(Arc<Policy>, &Path) -> Backends) -> i32 
             }
             i32::from(outcome.failed)
         }),
-        Command::Init => init(),
+        Command::Init(args) => init(&args.takes.takes_dir),
     };
     result.unwrap_or_else(|e| {
         eprintln!("retake: {e:#}");
@@ -159,13 +159,22 @@ fn ls(args: &crate::cli::LsArgs) -> anyhow::Result<i32> {
 }
 
 /// `retake init` (ADR 0003 item 5).
-fn init() -> anyhow::Result<i32> {
+fn init(takes_dir: &Path) -> anyhow::Result<i32> {
     let path = Path::new(".gitignore");
     let line = crate::leftovers::GITIGNORE_LINE;
     if crate::leftovers::init(path)? {
         eprintln!("retake: added {line} to {}", path.display());
     } else {
         eprintln!("retake: {} already ignores {line}", path.display());
+    }
+    let path = Path::new(".gitattributes");
+    let cwd = std::env::current_dir()
+        .map_err(|e| anyhow::anyhow!("cannot read the current directory: {e}"))?;
+    let line = crate::leftovers::gitattributes_line(takes_dir, &cwd)?;
+    if crate::leftovers::init_gitattributes(path, &line)? {
+        eprintln!("retake: added {line} to {}", path.display());
+    } else {
+        eprintln!("retake: {} already has {line}", path.display());
     }
     Ok(0)
 }

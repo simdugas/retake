@@ -245,8 +245,10 @@ take, since its removal was only pending in memory.
 A crash, a refused recording, or a refused end-of-run finalization leaves `.partial`
 files next to the takes. They are never replayed. `retake clean --takes-dir <dir>` lists
 and removes every `*.take.partial` under the takes directory; `--dry-run` only lists them.
-`retake init` adds `*.take.partial` to `.gitignore` in the current directory, creating it
-if needed; running it again changes nothing.
+`retake init` adds `*.take.partial` to `.gitignore` in the current directory, and marks
+the takes directory's blob files as binary in `.gitattributes` (`tests/takes/_blobs/**
+binary`, following `--takes-dir`), creating either file if needed; running it again changes
+nothing.
 
 `retake clean` also removes blob files in `_blobs/` that no take refers to (see
 [Blobs](#blobs)); `--dry-run` lists them. If a take cannot be read, no blob is removed,
@@ -598,7 +600,8 @@ blob it refers to must exist and match its hash; otherwise replay refuses the ta
 removes blobs no take refers to.
 
 Commit `_blobs/` with the takes. Git diffs of binary files are not useful, so mark them
-binary, and consider Git LFS for large ones, e.g. in `.gitattributes`:
+binary (`retake init` adds the first line below), and consider Git LFS for large ones, e.g.
+in `.gitattributes`:
 
 ```text
 tests/takes/_blobs/** binary
