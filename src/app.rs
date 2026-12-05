@@ -96,6 +96,12 @@ pub async fn run(cli: Cli, backends: fn(Arc<Policy>) -> Backends) -> i32 {
         Command::Finalize(args) => finalize(&args, backends),
         Command::Check(args) => check(&args),
         Command::Ls(args) => ls(&args),
+        Command::Upgrade(args) => crate::upgrade::run(&args.takes.takes_dir).map(|outcome| {
+            for line in &outcome.lines {
+                eprintln!("retake: {line}");
+            }
+            i32::from(outcome.failed)
+        }),
         Command::Init => init(),
     };
     result.unwrap_or_else(|e| {

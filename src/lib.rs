@@ -15,6 +15,7 @@
 //! - [`take`] (ADR 0001–0003): take files, JSONL implementation in [`take::jsonl`].
 //! - [`matcher`] (ADR 0007, hooks for 0008): replay matching, in [`matcher::content`].
 //! - [`staleness`] (ADR 0010 items 4–5): when a take is stale.
+//! - [`upgrade`] (ADR 0011 item 3): `retake upgrade`.
 //! - [`schema`] (ADR 0012): the JSON Schemas under `schema/`, embedded.
 
 pub mod app;
@@ -40,3 +41,4 @@ pub mod sse;
 pub mod staleness;
 pub mod stream;
 pub mod take;
+pub mod upgrade;

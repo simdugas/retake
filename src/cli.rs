@@ -41,6 +41,10 @@ pub enum Command {
     /// List every take: its test ID, age, the Retake version that recorded it, the models
     /// in its exchanges, its outcome or exit code, and why it is stale, if it is.
     Ls(LsArgs),
+    /// Rewrite takes recorded in the previous take format to the current one, keeping
+    /// their meaning. Every take this Retake reads is in format 1, the only format so
+    /// far, so there is nothing to rewrite yet.
+    Upgrade(UpgradeArgs),
     /// Set up a project for Retake: add `*.take.partial` to `.gitignore` in the current
     /// directory (creating it if needed). Running it again changes nothing.
     Init,
@@ -89,6 +93,12 @@ pub struct LsArgs {
     /// Print the list as JSON (`"version": 1`, see schema/ls-v1.schema.json).
     #[arg(long)]
     pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct UpgradeArgs {
+    #[command(flatten)]
+    pub takes: TakesDirArg,
 }
 
 #[derive(Debug, Args)]
@@ -356,6 +366,34 @@ mod tests {
             Cli::try_parse_from(["retake", "init"]).unwrap().command,
             Command::Init
         ));
+    }
+
+    #[test]
+    fn parses_check_ls_and_upgrade() {
+        let cli = Cli::try_parse_from([
+            "retake",
+            "check",
+            "--json",
+            "--fail-on-stale",
+            "--takes-dir",
+            "t",
+        ])
+        .unwrap();
+        let Command::Check(args) = cli.command else {
+            panic!("expected check")
+        };
+        assert!(args.json && args.fail_on_stale);
+        assert_eq!(args.takes.takes_dir, Path::new("t"));
+        let Command::Ls(args) = Cli::try_parse_from(["retake", "ls"]).unwrap().command else {
+            panic!("expected ls")
+        };
+        assert!(!args.json);
+        assert_eq!(args.takes.takes_dir, Path::new("tests/takes"));
+        assert!(matches!(
+            Cli::try_parse_from(["retake", "upgrade"]).unwrap().command,
+            Command::Upgrade(_)
+        ));
+        assert!(Cli::try_parse_from(["retake", "ls", "--fail-on-stale"]).is_err());
     }
 
     #[test]

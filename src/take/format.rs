@@ -5,7 +5,7 @@
 //! message naming both versions (item 4), and always writes the current one (item 5).
 //! Format 1 is the only format so far, so there is no previous format to read yet: when
 //! format 2 arrives, [`PREVIOUS`] becomes `Some(1)`, the format-1 reader is kept beside
-//! the new one, and [`crate::upgrade`] gains the rewrite.
+//! the new one, and `retake upgrade` ([`crate::upgrade`]) gains the rewrite.
 
 use serde_json::Value;
 
