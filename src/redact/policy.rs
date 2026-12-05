@@ -1,11 +1,13 @@
 //! A run's redaction policy: the active patterns, `--allow-unscanned`, and the header
-//! allow-list extensions from `retake.toml`.
+//! allow-list extensions from `retake.toml`. It also carries the `[match]` rules, since
+//! replay matching runs redaction as one of its rules (ADR 0007 item 16a).
 
 use super::body::{self, BodyForm, MediaRange, Side, UnscannedPart};
 use super::{Placeholders, patterns::PatternSet};
 use crate::config::{Config, ExtraHeader};
 use crate::exchange::{Headers, Provider, Request};
 use crate::headers;
+use crate::matcher::rules::MatchRules;
 
 #[derive(Debug, Clone, Default)]
 pub struct Policy {
@@ -14,6 +16,8 @@ pub struct Policy {
     pub allow_unscanned: Vec<MediaRange>,
     pub request_headers: Vec<ExtraHeader>,
     pub response_headers: Vec<String>,
+    /// Normalization rules for replay matching (ADR 0008).
+    pub match_rules: MatchRules,
 }
 
 /// A request in the form it is stored: everything that can carry a secret redacted.
@@ -33,6 +37,7 @@ impl Policy {
             allow_unscanned,
             request_headers: config.request_headers.clone(),
             response_headers: config.response_headers.clone(),
+            match_rules: config.match_rules.clone(),
         }
     }
 

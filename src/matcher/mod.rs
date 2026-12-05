@@ -59,6 +59,10 @@ pub struct Matched {
     pub response: Response,
     /// Human-readable warnings printed to stderr, e.g. a stale `anthropic-version`.
     pub warnings: Vec<String>,
+    /// Differences between the recorded and the sent request that normalization rules
+    /// hid (ADR 0008 item 17), shown by `retake replay --verbose`. Empty for an exact
+    /// match.
+    pub hidden: Vec<String>,
 }
 
 /// Why no exchange answered a request.
@@ -88,4 +92,49 @@ pub struct MatcherReport {
     /// Whether the run must fail (e.g. unused exchanges in a per-test take). A run that
     /// fails here exits 1 when the wrapped command itself succeeded.
     pub failed: bool,
+    /// How the take's requests were matched (ADR 0008 item 17).
+    pub stats: MatchStats,
+}
+
+/// Exact and rule-dependent matches (ADR 0008 items 17–18).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MatchStats {
+    /// Requests equal to their recording without any rule.
+    pub exact: usize,
+    /// Requests that matched only because of normalization rules.
+    pub with_rules: usize,
+    /// Per rule, the matches that needed it. Rules that never made a difference are
+    /// absent (item 18).
+    pub by_rule: std::collections::BTreeMap<String, usize>,
+}
+
+impl MatchStats {
+    pub fn add(&mut self, other: &MatchStats) {
+        self.exact += other.exact;
+        self.with_rules += other.with_rules;
+        for (rule, n) in &other.by_rule {
+            *self.by_rule.entry(rule.clone()).or_default() += n;
+        }
+    }
+
+    /// `matches: 4 exact, 2 with rules (iso-timestamp 2, uuid 1)`, or `None` when
+    /// nothing matched.
+    pub fn summary(&self) -> Option<String> {
+        if self.exact + self.with_rules == 0 {
+            return None;
+        }
+        let mut line = format!(
+            "matches: {} exact, {} with rules",
+            self.exact, self.with_rules
+        );
+        if !self.by_rule.is_empty() {
+            let rules: Vec<String> = self
+                .by_rule
+                .iter()
+                .map(|(rule, n)| format!("{rule} {n}"))
+                .collect();
+            line.push_str(&format!(" ({})", rules.join(", ")));
+        }
+        Some(line)
+    }
 }

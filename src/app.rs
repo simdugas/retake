@@ -293,6 +293,7 @@ async fn replay(args: ReplayArgs, setup: Setup) -> anyhow::Result<i32> {
     let state = Arc::new(ProxyState::new(
         Mode::Replay {
             pacing: args.pacing,
+            verbose: args.verbose,
         },
         Arc::clone(&takes),
         Arc::clone(&setup.policy),
@@ -314,11 +315,13 @@ async fn replay(args: ReplayArgs, setup: Setup) -> anyhow::Result<i32> {
             Err(_) => MatcherReport {
                 lines: vec!["matcher is unusable after an earlier panic".to_owned()],
                 failed: true,
+                ..MatcherReport::default()
             },
         },
         (None, false) => MatcherReport {
             lines: vec![missing],
             failed: true,
+            ..MatcherReport::default()
         },
     };
 
@@ -344,6 +347,12 @@ async fn replay(args: ReplayArgs, setup: Setup) -> anyhow::Result<i32> {
         }
     }
     eprintln!("{summary}");
+    // ADR 0008 item 17: exact and rule-dependent matches, per rule, over every take.
+    let mut stats = report.stats.clone();
+    stats.add(&run.stats);
+    if let Some(line) = stats.summary() {
+        eprintln!("retake: {line}");
+    }
     for line in report.lines.iter().chain(&run.lines) {
         eprintln!("retake: {line}");
     }
@@ -418,6 +427,7 @@ async fn finish_run(takes: &Arc<Takes>, code: i32, fail_on_late: bool) -> RunRep
         .unwrap_or_else(|e| RunReport {
             lines: vec![format!("finishing the run's takes panicked: {e}")],
             failed: true,
+            ..RunReport::default()
         })
 }
 

@@ -110,6 +110,17 @@ pub struct ReplayArgs {
         value_parser = clap::builder::FalseyValueParser::new()
     )]
     pub allow_failed: bool,
+
+    /// Print every difference between a recorded and a sent request that normalization
+    /// rules hid, as each request is matched.
+    #[arg(
+        long,
+        short = 'v',
+        env = "RETAKE_VERBOSE",
+        action = clap::ArgAction::SetTrue,
+        value_parser = clap::builder::FalseyValueParser::new()
+    )]
+    pub verbose: bool,
 }
 
 #[derive(Debug, Args)]
