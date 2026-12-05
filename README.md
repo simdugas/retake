@@ -58,7 +58,7 @@ retake: no recorded response for POST /v1/messages (retake_no_match):
 closest recorded exchange is #0 (first 1 of 1 message(s) identical); it differs in:
   body model: recorded "claude-haiku-5-5", request "claude-sonnet-5-5"
 ...
-retake: replay failed: 1 request(s) had no recorded response (1 unmatched, 0 exhausted)
+retake: replay failed: 1 request(s) had no recorded response (1 unmatched, 0 exhausted, 0 withheld)
 ```
 
 ### Record (needs an API key)
@@ -353,7 +353,9 @@ withheld:
   Retake does not decode base64 to scan it. (The committed examples send no images or
   documents, so their takes are unaffected.)
 - **Responses**: the body is withheld. Replaying that exchange answers `502` with error
-  type `retake_withheld`. A JSON response containing a base64 block is withheld whole.
+  type `retake_withheld`, and the run fails (exit 1) as for an unmatched request; the
+  replay summary counts it as withheld (with a test-runner plugin, the test that made the
+  request fails). A JSON response containing a base64 block is withheld whole.
 - **`--allow-unscanned <media types>`** (`RETAKE_ALLOW_UNSCANNED`), e.g.
   `--allow-unscanned 'image/*,application/pdf'`, stores matching content as-is (non-UTF-8
   bodies as `body_base64`) without scanning it. The take's header lists the media ranges,

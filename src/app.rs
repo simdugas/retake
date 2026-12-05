@@ -324,6 +324,7 @@ async fn replay(args: ReplayArgs, setup: Setup) -> anyhow::Result<i32> {
 
     let c = &state.counters;
     let (unmatched, exhausted) = (Counters::get(&c.unmatched), Counters::get(&c.exhausted));
+    let withheld = Counters::get(&c.withheld);
     let source = if plugin {
         format!("per-test takes in {}", args.common.takes_dir.display())
     } else {
@@ -333,7 +334,11 @@ async fn replay(args: ReplayArgs, setup: Setup) -> anyhow::Result<i32> {
         "retake: replayed {} exchange(s) from {source}",
         Counters::get(&c.replayed),
     );
-    for (n, what) in [(unmatched, "unmatched"), (exhausted, "exhausted")] {
+    for (n, what) in [
+        (unmatched, "unmatched"),
+        (exhausted, "exhausted"),
+        (withheld, "withheld"),
+    ] {
         if n > 0 {
             summary.push_str(&format!(", {n} {what}"));
         }
@@ -343,11 +348,12 @@ async fn replay(args: ReplayArgs, setup: Setup) -> anyhow::Result<i32> {
         eprintln!("retake: {line}");
     }
     // ADR 0007 items 7-8: a request without a recorded response fails the run.
-    let failed_requests = unmatched + exhausted;
+    // ADR 0005 item 9: so does a recorded response whose body was withheld.
+    let failed_requests = unmatched + exhausted + withheld;
     if failed_requests > 0 {
         eprintln!(
             "retake: replay failed: {failed_requests} request(s) had no recorded response \
-             ({unmatched} unmatched, {exhausted} exhausted)"
+             ({unmatched} unmatched, {exhausted} exhausted, {withheld} withheld)"
         );
     }
     Ok(fail_if(

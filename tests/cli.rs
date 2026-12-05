@@ -247,7 +247,7 @@ async fn replay_without_match_returns_provider_style_400() {
     assert!(err.contains("never requested: #0"), "unused warning: {err}");
     assert!(
         err.contains(
-            "replay failed: 1 request(s) had no recorded response (1 unmatched, 0 exhausted)"
+            "replay failed: 1 request(s) had no recorded response (1 unmatched, 0 exhausted, 0 withheld)"
         ),
         "{err}"
     );
@@ -271,7 +271,10 @@ async fn replay_exhausted_fails_the_run() {
     assert_eq!(read_json(&b)["error"]["type"], "retake_exhausted");
     let err = stderr(&out);
     assert!(err.contains("1 exhausted"), "{err}");
-    assert!(err.contains("(0 unmatched, 1 exhausted)"), "{err}");
+    assert!(
+        err.contains("(0 unmatched, 1 exhausted, 0 withheld)"),
+        "{err}"
+    );
 
     // The command's own failure code still wins over retake's 1.
     let out = run(retake().args(["replay", "--takes-dir"]).arg(&takes).args([
