@@ -1,17 +1,28 @@
-//! What becomes of a body before it is stored (ADR 0005 items 3 and 9).
+//! What becomes of a body before it is stored (ADR 0005 items 3 and 9, ADR 0009).
 //!
 //! A body Retake can scan (UTF-8 JSON or text) is redacted. One it cannot scan
-//! (compressed, multipart, binary media types, invalid UTF-8) is withheld: replaced by
-//! its SHA-256 and size. Inside a JSON request, base64 media blocks
-//! (`{"type":"base64","media_type":…,"data":…}`, e.g. images) are unscannable parts:
-//! their `data` is replaced by its hash, so the rest of the request is still stored and
-//! matched. Decoding base64 to scan it is left to the binary-content ADR.
+//! (compressed with an encoding Retake cannot decode, binary media types, invalid UTF-8)
+//! is withheld: replaced by its SHA-256 and size. Inside a JSON body, base64 blocks
+//! (`{"type":"base64","media_type":…,"data":…}`, e.g. images) are parts of their own
+//! (ADR 0009):
 //!
-//! `--allow-unscanned <media types>` keeps matching content as it is; every such part is
-//! reported so the take can list it.
+//! - text-like ones (`text/*`, `application/json`, `application/xml`, `+json`, `+xml`)
+//!   that decode to UTF-8 are stored decoded and redacted, `data` replaced by `text`
+//!   (item 7); replay re-encodes them;
+//! - others are unscannable (images and PDFs are never decoded to scan them, item 8):
+//!   `data` is replaced by the hash and size of the decoded content (`withheld`, `bytes`),
+//!   so the rest of the request is still stored and matched (item 6).
+//!
+//! `--allow-unscanned <media types>` stores matching content in a blob file instead
+//! ([`crate::take::blobs`], item 3): the body or block refers to it by hash
+//! (`blob`, `bytes`, `media_type`). Every such part is reported so the take can list it.
 
 use super::{Placeholders, patterns::PatternSet};
 use crate::exchange::{Headers, header};
+use crate::take::blobs::{BlobDir, BlobRef};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use bytes::Bytes;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
@@ -102,25 +113,60 @@ pub fn sha256(bytes: &[u8]) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub enum BodyForm {
     Empty,
-    /// Parsed JSON, redacted (and, in requests, base64 blocks withheld or kept).
+    /// Parsed JSON, redacted (base64 blocks decoded, withheld or referring to blobs).
     Json(Value),
     /// UTF-8 text that is not JSON, redacted.
     Text(String),
     /// Not scannable, not allowed: replaced by its hash.
     Withheld(Withheld),
-    /// Not scannable, stored as-is because `--allow-unscanned` covers its media type.
-    Unscanned(bytes::Bytes),
+    /// Not scannable, stored in a blob because `--allow-unscanned` covers its media type
+    /// (ADR 0009 item 3).
+    Blob(BlobRef),
 }
 
-/// A part stored without being scanned, for the take's list (ADR 0005 item 9).
+/// A part stored without being scanned, for the take's list (ADR 0005 item 9), with the
+/// content its blob file must hold (ADR 0009 item 3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnscannedPart {
     /// `request` or `response`.
     pub record: &'static str,
     /// JSON Pointer into the body (`""` for the whole body).
     pub pointer: String,
-    pub media_type: String,
-    pub bytes: usize,
+    pub blob: BlobRef,
+    pub data: Bytes,
+}
+
+impl UnscannedPart {
+    pub fn media_type(&self) -> &str {
+        &self.blob.media_type
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.blob.bytes
+    }
+}
+
+/// Whether base64 content of `media_type` is text Retake decodes and scans (ADR 0009
+/// item 7).
+pub fn is_text_like(media_type: &str) -> bool {
+    let m = media_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let (main, sub) = m.split_once('/').unwrap_or((&m, ""));
+    main == "text"
+        || matches!(m.as_str(), "application/json" | "application/xml")
+        || (!sub.is_empty() && (sub.ends_with("+json") || sub.ends_with("+xml")))
+}
+
+/// Decodes standard base64, tolerating line breaks.
+fn decode_base64(data: &str) -> Option<Vec<u8>> {
+    BASE64.decode(data).ok().or_else(|| {
+        let compact: String = data.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+        BASE64.decode(compact).ok()
+    })
 }
 
 /// Which side a body is on.
@@ -180,8 +226,8 @@ fn unscannable(body: &[u8], headers: &Headers, media: Option<&str>) -> Option<&'
     None
 }
 
-/// Decides how `body` is stored: redacted, withheld or (opted in) unscanned. Parts stored
-/// unscanned are pushed to `unscanned`.
+/// Decides how `body` is stored: redacted, withheld or (opted in) in a blob. Parts
+/// stored unscanned are pushed to `unscanned`; the caller writes their blobs.
 pub fn store(
     side: Side,
     body: &[u8],
@@ -197,16 +243,17 @@ pub fn store(
     let media = media_type(headers);
     if let Some(reason) = unscannable(body, headers, media.as_deref()) {
         let media = media.unwrap_or_else(|| "application/octet-stream".to_owned());
-        // Compressed content could not be replayed faithfully (its encoding header is not
-        // served), so it is always withheld.
+        // Content still compressed could not be replayed faithfully (its encoding header
+        // is not served), so it is always withheld.
         if reason != "compressed" && allowed(allow, &media) {
+            let blob = BlobRef::of(body, &media);
             unscanned.push(UnscannedPart {
                 record: side.name(),
                 pointer: String::new(),
-                media_type: media,
-                bytes: body.len(),
+                blob: blob.clone(),
+                data: Bytes::copy_from_slice(body),
             });
-            return BodyForm::Unscanned(bytes::Bytes::copy_from_slice(body));
+            return BodyForm::Blob(blob);
         }
         return BodyForm::Withheld(Withheld::of(body, &media));
     }
@@ -214,9 +261,9 @@ pub fn store(
     match serde_json::from_str::<Value>(text) {
         Ok(mut value) if !value.is_null() => {
             let mut parts = Vec::new();
-            let mut blocks = 0;
-            base64_blocks(&mut value, "", allow, side, &mut parts, &mut blocks);
-            if side == Side::Response && blocks > parts.len() {
+            let mut withheld = 0;
+            base64_blocks(&mut value, "", allow, side, &mut parts, &mut withheld);
+            if side == Side::Response && withheld > 0 {
                 // A response cannot be served with a part missing: withhold all of it.
                 let media = media.unwrap_or_else(|| "application/json".to_owned());
                 return BodyForm::Withheld(Withheld::of(body, &media));
@@ -233,43 +280,64 @@ pub fn store(
     }
 }
 
-/// Finds base64 media blocks. In requests, blocks whose media type is not allowed have
-/// their `data` replaced by `withheld` and `bytes`; allowed ones are kept and listed.
-/// `blocks` counts every block found.
+/// Handles base64 blocks (ADR 0009 items 6–8): text-like ones are decoded (`data` becomes
+/// `text`, redacted later with the rest of the body); allowed ones go to blobs (`data`
+/// becomes `blob` and `bytes`) and are listed; the rest are withheld (`data` becomes
+/// `withheld` and `bytes`) and counted in `withheld`. In a response nothing is replaced
+/// for a withheld block: the caller withholds the whole body.
 fn base64_blocks(
     value: &mut Value,
     pointer: &str,
     allow: &[MediaRange],
     side: Side,
     parts: &mut Vec<UnscannedPart>,
-    blocks: &mut usize,
+    withheld: &mut usize,
 ) {
     match value {
         Value::Object(map) => {
             if let Some((media, data)) = base64_block(map) {
-                *blocks += 1;
-                if allowed(allow, &media) {
-                    parts.push(UnscannedPart {
-                        record: side.name(),
-                        pointer: pointer.to_owned(),
-                        media_type: media,
-                        bytes: data.len(),
-                    });
-                } else if side == Side::Request {
+                let decoded = decode_base64(&data);
+                if is_text_like(&media)
+                    && let Some(text) = decoded.as_ref().and_then(|d| std::str::from_utf8(d).ok())
+                {
                     map.remove("data");
-                    map.insert("withheld".into(), Value::String(sha256(data.as_bytes())));
-                    map.insert("bytes".into(), Value::from(data.len()));
+                    map.insert("text".into(), Value::String(text.to_owned()));
+                    return;
+                }
+                match decoded {
+                    Some(decoded) if allowed(allow, &media) => {
+                        let blob = BlobRef::of(&decoded, &media);
+                        map.remove("data");
+                        map.insert("blob".into(), Value::String(blob.hash.clone()));
+                        map.insert("bytes".into(), Value::from(blob.bytes));
+                        parts.push(UnscannedPart {
+                            record: side.name(),
+                            pointer: pointer.to_owned(),
+                            blob,
+                            data: Bytes::from(decoded),
+                        });
+                    }
+                    decoded => {
+                        // Content that is not valid base64 is hashed as it is.
+                        let content = decoded.unwrap_or_else(|| data.clone().into_bytes());
+                        *withheld += 1;
+                        if side == Side::Request {
+                            map.remove("data");
+                            map.insert("withheld".into(), Value::String(sha256(&content)));
+                            map.insert("bytes".into(), Value::from(content.len()));
+                        }
+                    }
                 }
                 return;
             }
             for (key, v) in map.iter_mut() {
                 let child = format!("{pointer}/{}", key.replace('~', "~0").replace('/', "~1"));
-                base64_blocks(v, &child, allow, side, parts, blocks);
+                base64_blocks(v, &child, allow, side, parts, withheld);
             }
         }
         Value::Array(items) => {
             for (i, v) in items.iter_mut().enumerate() {
-                base64_blocks(v, &format!("{pointer}/{i}"), allow, side, parts, blocks);
+                base64_blocks(v, &format!("{pointer}/{i}"), allow, side, parts, withheld);
             }
         }
         _ => {}
@@ -288,6 +356,36 @@ fn base64_block(map: &Map<String, Value>) -> Option<(String, String)> {
         .unwrap_or("application/octet-stream")
         .to_ascii_lowercase();
     Some((media, data))
+}
+
+/// A stored JSON response body back in wire form for replay: decoded text blocks are
+/// re-encoded and blob references replaced by their content, as base64 `data` (ADR 0009
+/// items 3 and 7). Fails when a blob is missing or changed.
+pub fn to_wire(value: &mut Value, blobs: &BlobDir) -> anyhow::Result<()> {
+    match value {
+        Value::Object(map) => {
+            if map.get("type").and_then(Value::as_str) == Some("base64")
+                && !map.contains_key("data")
+            {
+                if let Some(Value::String(text)) = map.get("text") {
+                    let data = BASE64.encode(text.as_bytes());
+                    map.remove("text");
+                    map.insert("data".into(), Value::String(data));
+                    return Ok(());
+                }
+                if let Some(blob) = BlobRef::from_map(map) {
+                    let data = BASE64.encode(blobs.read(&blob)?);
+                    map.remove("blob");
+                    map.remove("bytes");
+                    map.insert("data".into(), Value::String(data));
+                    return Ok(());
+                }
+            }
+            map.values_mut().try_for_each(|v| to_wire(v, blobs))
+        }
+        Value::Array(items) => items.iter_mut().try_for_each(|v| to_wire(v, blobs)),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -367,8 +465,9 @@ mod tests {
         assert_eq!(form, BodyForm::Withheld(Withheld::of(png, "image/png")));
         assert!(parts.is_empty());
         let (form, parts) = run(Side::Response, png, &headers("image/png"), &["image/*"]);
-        assert!(matches!(form, BodyForm::Unscanned(_)));
+        assert_eq!(form, BodyForm::Blob(BlobRef::of(png, "image/png")));
         assert_eq!(parts[0].pointer, "");
+        assert_eq!(&parts[0].data[..], png);
         // Text in a binary media type, multipart, bad UTF-8, compression.
         let (form, _) = run(
             Side::Request,
@@ -394,6 +493,8 @@ mod tests {
 
     #[test]
     fn base64_blocks_in_requests_are_hashed_or_listed() {
+        // `iVBORw0KGgo=` is the PNG signature.
+        let png = BASE64.decode("iVBORw0KGgo=").unwrap();
         let body = json!({"messages": [{"role": "user", "content": [
             {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}},
             {"type": "text", "text": GH}
@@ -407,10 +508,11 @@ mod tests {
         );
         let BodyForm::Json(v) = form else { panic!() };
         let source = &v["messages"][0]["content"][0]["source"];
+        // The hash and size are those of the decoded image.
         assert_eq!(
             source,
-            &json!({"type": "base64", "media_type": "image/png", "bytes": 12,
-                    "withheld": sha256(b"iVBORw0KGgo=")})
+            &json!({"type": "base64", "media_type": "image/png", "bytes": 8,
+                    "withheld": sha256(&png)})
         );
         assert_eq!(
             v["messages"][0]["content"][1]["text"],
@@ -426,10 +528,12 @@ mod tests {
         );
         let BodyForm::Json(v) = form else { panic!() };
         assert_eq!(
-            v["messages"][0]["content"][0]["source"]["data"],
-            "iVBORw0KGgo="
+            v["messages"][0]["content"][0]["source"],
+            json!({"type": "base64", "media_type": "image/png", "bytes": 8,
+                   "blob": sha256(&png)})
         );
         assert_eq!(parts[0].pointer, "/messages/0/content/0/source");
+        assert_eq!(parts[0].data, png);
 
         // In a response, an unscannable part withholds the whole body.
         let (form, _) = run(
@@ -439,5 +543,75 @@ mod tests {
             &[],
         );
         assert!(matches!(form, BodyForm::Withheld(_)));
+    }
+
+    #[test]
+    fn text_like_base64_is_decoded_redacted_and_restored() {
+        assert!(is_text_like("text/csv") && is_text_like("application/ld+json"));
+        assert!(is_text_like("application/xml") && is_text_like("image/svg+xml"));
+        assert!(!is_text_like("application/pdf") && !is_text_like("image/png"));
+        let doc = format!("token: {GH}\n");
+        let block = |media: &str, data: &str| {
+            json!({"content": [{"type": "document",
+                "source": {"type": "base64", "media_type": media, "data": data}}]})
+        };
+        let body = block("text/plain", &BASE64.encode(&doc)).to_string();
+        for side in [Side::Request, Side::Response] {
+            let (form, parts) = run(side, body.as_bytes(), &headers("application/json"), &[]);
+            let BodyForm::Json(mut v) = form else {
+                panic!()
+            };
+            assert!(parts.is_empty());
+            assert_eq!(
+                v["content"][0]["source"],
+                json!({"type": "base64", "media_type": "text/plain",
+                       "text": "token: <redacted:github-token:1>\n"})
+            );
+            let dir = tempfile::tempdir().unwrap();
+            to_wire(&mut v, &BlobDir::of_takes_dir(dir.path())).unwrap();
+            assert_eq!(
+                v,
+                block(
+                    "text/plain",
+                    &BASE64.encode("token: <redacted:github-token:1>\n")
+                )
+            );
+        }
+        // Not UTF-8: unscannable. PDFs are never decoded.
+        for b in [
+            block("text/plain", &BASE64.encode(b"\xff\xfe")),
+            block("application/pdf", &BASE64.encode(GH)),
+        ] {
+            let (form, _) = run(
+                Side::Request,
+                b.to_string().as_bytes(),
+                &headers("application/json"),
+                &[],
+            );
+            let BodyForm::Json(v) = form else { panic!() };
+            assert!(v["content"][0]["source"]["withheld"].is_string(), "{v}");
+        }
+    }
+
+    #[test]
+    fn blob_blocks_are_restored_for_replay() {
+        let png = b"\x89PNG\r\n\x1a\nimage".to_vec();
+        let body = json!({"content": [{"type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": BASE64.encode(&png)}}]});
+        let (form, parts) = run(
+            Side::Response,
+            body.to_string().as_bytes(),
+            &headers("application/json"),
+            &["image/*"],
+        );
+        let BodyForm::Json(mut v) = form else {
+            panic!()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = BlobDir::of_takes_dir(dir.path());
+        assert!(to_wire(&mut v.clone(), &blobs).is_err(), "missing blob");
+        blobs.write(&parts[0].blob, &parts[0].data).unwrap();
+        to_wire(&mut v, &blobs).unwrap();
+        assert_eq!(v, body);
     }
 }

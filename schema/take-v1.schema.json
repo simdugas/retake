@@ -70,30 +70,70 @@
       }
     },
     "body": {
-      "description": "A body is stored under at most one key: body (parsed JSON, redacted), body_text (UTF-8 text that is not JSON, redacted), body_withheld (content Retake could not scan), body_base64 (non-UTF-8 content stored unscanned with --allow-unscanned). No key means an empty body.",
+      "description": "A body is stored under at most one key: body (parsed JSON, redacted), body_text (UTF-8 text that is not JSON, redacted), body_withheld (content Retake could not scan), body_blob (content stored unscanned with --allow-unscanned, in a blob file, ADR 0009 item 3), body_base64 (content stored unscanned inline by earlier builds; read, no longer written). No key means an empty body. Inside a JSON body, base64 blocks ({\"type\": \"base64\", \"media_type\": ..., \"data\": ...}) are stored in one of three forms instead of data (ADR 0009): text (text-like content decoded and redacted, see base64_text), withheld and bytes (unscannable content, hash only, see withheld_part) or blob and bytes (opted-in content in a blob file, see blob).",
       "properties": {
         "body": { "description": "The body parsed as JSON, redacted. Key order and whitespace are not preserved; number text is." },
-        "body_text": { "description": "A UTF-8 body that is not JSON, redacted, or text stored unscanned with --allow-unscanned.", "type": "string" },
+        "body_text": { "description": "A UTF-8 body that is not JSON, redacted.", "type": "string" },
         "body_withheld": { "$ref": "#/$defs/withheld" },
-        "body_base64": { "description": "A non-UTF-8 body stored unscanned with --allow-unscanned, base64-encoded (standard alphabet, padded).", "type": "string" }
+        "body_blob": { "$ref": "#/$defs/blob" },
+        "body_base64": { "description": "Content stored unscanned inline, base64-encoded (standard alphabet, padded), as builds before blob files wrote it. Read, no longer written.", "type": "string" }
       },
       "not": {
         "anyOf": [
           { "required": ["body", "body_text"] },
           { "required": ["body", "body_withheld"] },
+          { "required": ["body", "body_blob"] },
           { "required": ["body", "body_base64"] },
           { "required": ["body_text", "body_withheld"] },
+          { "required": ["body_text", "body_blob"] },
           { "required": ["body_text", "body_base64"] },
-          { "required": ["body_withheld", "body_base64"] }
+          { "required": ["body_withheld", "body_blob"] },
+          { "required": ["body_withheld", "body_base64"] },
+          { "required": ["body_blob", "body_base64"] }
         ]
       }
     },
+    "sha256": {
+      "description": "A SHA-256 hash as sha256:<64 lowercase hex digits>.",
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "blob": {
+      "description": "A reference to a blob file (ADR 0009 items 3-5): content stored unscanned with --allow-unscanned lives in <takes-dir>/_blobs/sha256-<hex>.<ext>, the extension from the media type (bin when unknown). Every referenced blob must exist and match its hash, or the take is refused (exit 2). The same three keys, next to type: base64, replace data in a base64 block of a JSON body.",
+      "type": "object",
+      "required": ["blob", "bytes", "media_type"],
+      "properties": {
+        "blob": { "$ref": "#/$defs/sha256", "description": "SHA-256 of the content (decoded, for a base64 block)." },
+        "bytes": { "description": "The content's length in bytes.", "type": "integer", "minimum": 0 },
+        "media_type": { "description": "The content's media type.", "type": "string" }
+      }
+    },
+    "withheld_part": {
+      "description": "A base64 block of a JSON request body that Retake could not scan (ADR 0009 items 1, 6): data replaced by withheld (SHA-256 of the decoded content, or of the text when it is not valid base64) and bytes. Matching compares the hash, unless a media rule relaxes it.",
+      "type": "object",
+      "required": ["type", "media_type", "withheld", "bytes"],
+      "properties": {
+        "type": { "const": "base64" },
+        "withheld": { "$ref": "#/$defs/sha256" },
+        "bytes": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "base64_text": {
+      "description": "A text-like base64 block (text/*, application/json, application/xml, +json, +xml) whose content decodes as UTF-8 (ADR 0009 item 7): data replaced by the decoded, redacted text. Replay re-encodes it as base64.",
+      "type": "object",
+      "required": ["type", "media_type", "text"],
+      "properties": {
+        "type": { "const": "base64" },
+        "media_type": { "type": "string" },
+        "text": { "type": "string" }
+      }
+    },
     "withheld": {
-      "description": "A body Retake could not scan and did not store (ADR 0005 item 9). Replaying it answers 502 retake_withheld.",
+      "description": "A body Retake could not scan and did not store (ADR 0005 item 9, ADR 0009 item 6). Replaying a withheld response answers 502 retake_withheld.",
       "type": "object",
       "required": ["withheld", "bytes", "media_type"],
       "properties": {
-        "withheld": { "description": "SHA-256 of the body, as sha256:<64 lowercase hex digits>.", "type": "string" },
+        "withheld": { "$ref": "#/$defs/sha256", "description": "SHA-256 of the body." },
         "bytes": { "description": "The body's length in bytes.", "type": "integer", "minimum": 0 },
         "media_type": { "description": "The body's media type.", "type": "string" }
       },
@@ -129,6 +169,7 @@
             { "required": ["body"] },
             { "required": ["body_text"] },
             { "required": ["body_withheld"] },
+            { "required": ["body_blob"] },
             { "required": ["body_base64"] }
           ]
         }
@@ -189,7 +230,8 @@
               "record": { "description": "The record holding the part.", "enum": ["request", "response"] },
               "pointer": { "description": "JSON Pointer to the part within the record's body; empty for the whole body.", "type": "string" },
               "media_type": { "description": "The part's media type.", "type": "string" },
-              "bytes": { "description": "The part's length in bytes.", "type": "integer", "minimum": 0 }
+              "bytes": { "description": "The part's length in bytes.", "type": "integer", "minimum": 0 },
+              "blob": { "$ref": "#/$defs/sha256", "description": "The blob file holding the part (ADR 0009 item 3)." }
             }
           }
         }

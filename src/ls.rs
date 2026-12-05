@@ -78,7 +78,7 @@ pub fn list(dir: &Path, now: SystemTime) -> anyhow::Result<Listing> {
             let rel = path.strip_prefix(dir).unwrap_or(path);
             let loaded = std::fs::read(path)
                 .map_err(anyhow::Error::from)
-                .and_then(|b| jsonl::parse_bytes(&b));
+                .and_then(|b| jsonl::parse_bytes(&b, None));
             match loaded {
                 Ok(take) => entry(display(rel), &take, now),
                 Err(e) => Entry {

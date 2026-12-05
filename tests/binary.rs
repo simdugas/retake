@@ -2,6 +2,8 @@
 //! upstream; the wrapped command is `curl`. Nothing here contacts the internet.
 #![cfg(unix)]
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -49,7 +51,6 @@ fn replay(takes: &Path, script: &str) -> (Output, String) {
         .args(["--", "sh", "-c", script]))
 }
 
-#[allow(dead_code)] // used by later tests
 fn check(takes: &Path) -> (Output, String) {
     let out = retake()
         .args(["check", "--takes-dir"])
@@ -240,4 +241,259 @@ async fn a_gzip_401_refuses_the_recording() {
     // The kept `.partial` holds the decoded error, not a withheld body.
     let partial = take_lines(&takes.join("_main.take.partial"));
     assert_eq!(records(&partial, "response")[0]["body"], error);
+}
+
+/// A fake PNG: the signature, then `fill`.
+fn png(fill: u8) -> Vec<u8> {
+    let mut data = b"\x89PNG\r\n\x1a\n".to_vec();
+    data.extend(std::iter::repeat_n(fill, 300));
+    data
+}
+
+fn image_block(data: &[u8]) -> Value {
+    json!({"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                        "data": BASE64.encode(data)}})
+}
+
+/// A two-turn conversation that sends `image` on both turns, as agents re-send history.
+fn image_turns(dir: &Path, image: &[u8]) -> String {
+    let first = json!({"model": "m", "max_tokens": 10, "messages": [
+        {"role": "user", "content": [image_block(image), {"type": "text", "text": "what is it?"}]}
+    ]});
+    let mut second = first.clone();
+    second["messages"].as_array_mut().unwrap().extend([
+        json!({"role": "assistant", "content": "a cat"}),
+        json!({"role": "user", "content": "sure?"}),
+    ]);
+    post_json(dir, "t1", &first) + &post_json(dir, "t2", &second)
+}
+
+async fn ok_upstream() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(
+                json!({"id": "msg_1", "content": [{"type": "text", "text": "a cat"}]}),
+            ),
+        )
+        .mount(&server)
+        .await;
+    server
+}
+
+fn blob_files(takes: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(takes.join("_blobs"))
+        .map(|d| d.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    files.sort();
+    files
+}
+
+/// ADR 0009 items 3–5: an opted-in image re-sent on every turn is stored once, as a
+/// blob; the take refers to it; replay matches it; a missing or changed blob refuses the
+/// take (exit 2) and `retake check` reports it; `retake clean` removes blobs no take
+/// refers to.
+#[tokio::test(flavor = "multi_thread")]
+async fn images_go_to_one_blob_verified_on_load_and_cleaned() {
+    let (dir, takes) = setup();
+    let d = dir.path();
+    let server = ok_upstream().await;
+    let image = png(7);
+    let script = image_turns(d, &image);
+    let (out, err) = record(
+        &takes,
+        &server.uri(),
+        &["--allow-unscanned", "image/*"],
+        &script,
+    );
+    assert_eq!(out.status.code(), Some(0), "{err}");
+
+    let blobs = blob_files(&takes);
+    assert_eq!(blobs.len(), 1, "{blobs:?}");
+    let name = blobs[0].file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        name.starts_with("sha256-") && name.ends_with(".png"),
+        "{name}"
+    );
+    assert_eq!(std::fs::read(&blobs[0]).unwrap(), image);
+    let lines = take_lines(&takes.join("_main.take"));
+    for r in records(&lines, "request") {
+        let source = &r["body"]["messages"][0]["content"][0]["source"];
+        assert_eq!(
+            source["blob"],
+            format!("sha256:{}", &name[7..71]),
+            "{source}"
+        );
+        assert_eq!(source["bytes"], image.len());
+        assert!(source.get("data").is_none(), "{source}");
+    }
+    let footer = records(&lines, "footer")[0];
+    assert_eq!(footer["unscanned"].as_array().unwrap().len(), 2, "{footer}");
+
+    let (out, err) = replay(&takes, &script);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    // A different image does not match.
+    let other = tempfile::tempdir().unwrap();
+    let (out, err) = replay(&takes, &image_turns(other.path(), &png(8)));
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    let (out, text) = check(&takes);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+
+    // A changed blob refuses the take, naming it.
+    std::fs::write(&blobs[0], png(9)).unwrap();
+    let (out, err) = replay(&takes, &script);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains("was changed") && err.contains(&name), "{err}");
+    let (out, text) = check(&takes);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains("blob") && text.contains("was changed"),
+        "{text}"
+    );
+    // So does a missing one.
+    std::fs::remove_file(&blobs[0]).unwrap();
+    let (out, err) = replay(&takes, &script);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains("is missing") && err.contains(&name), "{err}");
+    let (_, text) = check(&takes);
+    assert!(text.contains("is missing"), "{text}");
+
+    // `retake clean` keeps referenced blobs and removes the rest.
+    std::fs::write(&blobs[0], &image).unwrap();
+    let orphan = takes
+        .join("_blobs")
+        .join(format!("sha256-{}.pdf", "0".repeat(64)));
+    std::fs::write(&orphan, b"%PDF").unwrap();
+    let out = retake()
+        .args(["clean", "--dry-run", "--takes-dir"])
+        .arg(&takes)
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("would remove"));
+    assert!(orphan.exists());
+    let out = retake()
+        .args(["clean", "--takes-dir"])
+        .arg(&takes)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(!orphan.exists());
+    assert_eq!(blob_files(&takes), blobs);
+    let (out, err) = replay(&takes, &script);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+}
+
+/// ADR 0009 item 6: without the opt-in, only the hash reaches the disk.
+#[tokio::test(flavor = "multi_thread")]
+async fn images_not_opted_in_stay_hash_only() {
+    let (dir, takes) = setup();
+    let server = ok_upstream().await;
+    let image = png(7);
+    let script = image_turns(dir.path(), &image);
+    let (out, err) = record(&takes, &server.uri(), &[], &script);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(blob_files(&takes).is_empty());
+    let text = read(&takes.join("_main.take"));
+    assert!(!text.contains(&BASE64.encode(&image)[..40]), "{text}");
+    let lines = take_lines(&takes.join("_main.take"));
+    let source = &records(&lines, "request")[0]["body"]["messages"][0]["content"][0]["source"];
+    assert!(
+        source["withheld"].as_str().unwrap().starts_with("sha256:"),
+        "{source}"
+    );
+    let (out, err) = replay(&takes, &script);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+}
+
+/// ADR 0009 items 7–8: a base64 `text/plain` document is decoded, its secret redacted,
+/// stored as readable text, and matched and replayed with the real secret sent again.
+#[tokio::test(flavor = "multi_thread")]
+async fn base64_text_documents_are_decoded_redacted_and_replayed() {
+    let (dir, takes) = setup();
+    let d = dir.path();
+    let secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    let doc = format!("Quarterly notes\ndeploy token: {secret}\n");
+    let server = MockServer::start().await;
+    let echo = json!({"id": "msg_1", "content": [{"type": "document", "source":
+        {"type": "base64", "media_type": "text/plain", "data": BASE64.encode("summary: fine")}}]});
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(echo.clone()))
+        .mount(&server)
+        .await;
+    let body = json!({"model": "m", "max_tokens": 10, "messages": [{"role": "user", "content": [
+        {"type": "document", "source": {"type": "base64", "media_type": "text/plain",
+                                        "data": BASE64.encode(&doc)}},
+        {"type": "text", "text": "summarize"}
+    ]}]});
+    let script = post_json(d, "r", &body);
+    let (out, err) = record(&takes, &server.uri(), &[], &script);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    let text = read(&takes.join("_main.take"));
+    assert!(!text.contains(&secret[4..]), "{text}");
+    let lines = take_lines(&takes.join("_main.take"));
+    let source = &records(&lines, "request")[0]["body"]["messages"][0]["content"][0]["source"];
+    assert_eq!(
+        source,
+        &json!({"type": "base64", "media_type": "text/plain",
+                "text": "Quarterly notes\ndeploy token: <redacted:github-token:1>\n"})
+    );
+    let response = &records(&lines, "response")[0]["body"]["content"][0]["source"];
+    assert_eq!(response["text"], "summary: fine");
+
+    std::fs::remove_file(d.join("r")).unwrap();
+    let (out, err) = replay(&takes, &script);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    // Served re-encoded, as the provider sent it.
+    assert_eq!(
+        serde_json::from_str::<Value>(&read(&d.join("r"))).unwrap(),
+        echo
+    );
+    let (out, text) = check(&takes);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+}
+
+/// ADR 0009 item 9: a binary response is withheld without the opt-in, and replaying it
+/// still fails; with the opt-in it goes to a blob and replays byte for byte.
+#[tokio::test(flavor = "multi_thread")]
+async fn binary_responses_are_withheld_unless_opted_in() {
+    let image = png(3);
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(image.clone(), "image/png"))
+        .mount(&server)
+        .await;
+    for opt_in in [false, true] {
+        let (dir, takes) = setup();
+        let d = dir.path();
+        let script = post_json(d, "r", &message("draw"));
+        let extra: &[&str] = if opt_in {
+            &["--allow-unscanned", "image/png"]
+        } else {
+            &[]
+        };
+        let (out, err) = record(&takes, &server.uri(), extra, &script);
+        assert_eq!(out.status.code(), Some(0), "{err}");
+        let lines = take_lines(&takes.join("_main.take"));
+        let response = records(&lines, "response")[0];
+        std::fs::remove_file(d.join("r")).unwrap();
+        let (out, err) = replay(&takes, &script);
+        if opt_in {
+            assert_eq!(
+                response["body_blob"]["media_type"], "image/png",
+                "{response}"
+            );
+            assert_eq!(blob_files(&takes).len(), 1);
+            assert_eq!(out.status.code(), Some(0), "{err}");
+            assert_eq!(std::fs::read(d.join("r")).unwrap(), image);
+        } else {
+            assert!(response["body_withheld"].is_object(), "{response}");
+            assert!(blob_files(&takes).is_empty());
+            assert_eq!(out.status.code(), Some(1), "{err}");
+            assert_eq!(read(&d.join("r.s")), "502");
+            assert!(read(&d.join("r")).contains("retake_withheld"));
+        }
+    }
 }

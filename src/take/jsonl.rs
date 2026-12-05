@@ -51,8 +51,13 @@
 //! `body_text`; an empty body has neither key. Every record is redacted before it is
 //! written (ADR 0005, [`crate::redact`]). A body Retake cannot scan is stored as
 //! `body_withheld` (`{"withheld":"sha256:…","bytes":N,"media_type":…}`), or, opted in
-//! with `--allow-unscanned`, as `body_text` / `body_base64`; the header then carries
-//! `allow_unscanned` and the footer lists each such part in `unscanned`.
+//! with `--allow-unscanned`, in a blob file referred to by `body_blob`
+//! (`{"blob":"sha256:…","bytes":N,"media_type":…}`, ADR 0009 item 3, [`super::blobs`]);
+//! the header then carries `allow_unscanned` and the footer lists each such part in
+//! `unscanned`. Base64 blocks inside JSON bodies are decoded, withheld or moved to blobs
+//! the same way ([`crate::redact::body`]). Every blob a take refers to is checked when
+//! it is loaded (ADR 0009 item 5); a missing or changed blob refuses the take.
+//! `body_base64` (opted-in content stored inline) is still read, never written.
 //!
 //! Versioning (ADR 0011): the reader ignores fields it does not know and refuses record
 //! types it does not know; the header's `format` is checked first, by
@@ -60,6 +65,7 @@
 //! `retake_version` (ADR 0010 item 1) is optional on read: takes recorded before it
 //! existed lack it. The schema of every record is `schema/take-v1.schema.json`.
 
+use super::blobs::{BlobDir, BlobRef};
 use super::{
     ExchangeId, Leftover, RunExit, Sealed, StreamId, Take, TakeFooter, TakeHeader, TakeStore,
     TakeWriter, TestOutcome,
@@ -189,6 +195,9 @@ struct StoredUnscanned {
     pointer: String,
     media_type: String,
     bytes: usize,
+    /// The blob holding the part (ADR 0009 item 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blob: Option<String>,
 }
 
 /// A per-test take's outcome in the footer.
@@ -231,7 +240,11 @@ struct StoredBody {
     /// (ADR 0005 item 9).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     body_withheld: Option<Value>,
-    /// A non-UTF-8 body stored unscanned with `--allow-unscanned`.
+    /// A body stored unscanned with `--allow-unscanned`, in a blob file:
+    /// `{"blob":"sha256:…","bytes":N,"media_type":…}` (ADR 0009 item 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body_blob: Option<Value>,
+    /// Content stored inline unscanned, as earlier builds wrote it. Read, never written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     body_base64: Option<String>,
 }
@@ -250,26 +263,37 @@ impl StoredBody {
             BodyForm::Json(value) => stored.body = Some(value),
             BodyForm::Text(text) => stored.body_text = Some(text),
             BodyForm::Withheld(w) => stored.body_withheld = Some(w.to_json()),
-            BodyForm::Unscanned(bytes) => match String::from_utf8(bytes.to_vec()) {
-                Ok(text) => stored.body_text = Some(text),
-                Err(_) => stored.body_base64 = Some(BASE64.encode(&bytes)),
-            },
+            BodyForm::Blob(b) => stored.body_blob = Some(b.to_json()),
         }
         stored
     }
 
-    fn decode(self) -> anyhow::Result<Decoded> {
+    /// The blobs this body refers to.
+    fn blobs(&self, out: &mut BTreeSet<BlobRef>) {
+        for v in [&self.body, &self.body_blob].into_iter().flatten() {
+            super::blobs::references(v, out);
+        }
+    }
+
+    /// The body as served: blob references and decoded text back in wire form when
+    /// `blobs` is given (ADR 0009 items 3 and 7), stored form otherwise.
+    fn decode(self, blobs: Option<&BlobDir>) -> anyhow::Result<Decoded> {
         let keys = [
             self.body.is_some(),
             self.body_text.is_some(),
             self.body_withheld.is_some(),
+            self.body_blob.is_some(),
             self.body_base64.is_some(),
         ];
         anyhow::ensure!(
             keys.iter().filter(|k| **k).count() <= 1,
-            "record has more than one of body, body_text, body_withheld, body_base64"
+            "record has more than one of body, body_text, body_withheld, body_blob, \
+             body_base64"
         );
-        Ok(if let Some(value) = self.body {
+        Ok(if let Some(mut value) = self.body {
+            if let Some(blobs) = blobs {
+                crate::redact::body::to_wire(&mut value, blobs)?;
+            }
             Decoded::Bytes(Bytes::from(serde_json::to_vec(&value)?))
         } else if let Some(text) = self.body_text {
             Decoded::Bytes(Bytes::from(text))
@@ -277,6 +301,12 @@ impl StoredBody {
             Decoded::Withheld(
                 Withheld::from_json(&w).context("body_withheld is not a withheld body")?,
             )
+        } else if let Some(b) = self.body_blob {
+            let blob = BlobRef::from_json(&b).context("body_blob is not a blob reference")?;
+            Decoded::Bytes(match blobs {
+                Some(blobs) => Bytes::from(blobs.read(&blob)?),
+                None => Bytes::from(serde_json::to_vec(&b)?),
+            })
         } else if let Some(b64) = self.body_base64 {
             Decoded::Bytes(Bytes::from(
                 BASE64.decode(b64).context("body_base64 is not base64")?,
@@ -286,10 +316,15 @@ impl StoredBody {
         })
     }
 
-    /// For a request: a withheld body compares as its JSON description, which is what an
-    /// incoming request withheld the same way turns into (see [`request_bytes`]).
+    /// For a request: a withheld body, or one in a blob, compares as its JSON
+    /// description, which is what an incoming request stored the same way turns into (see
+    /// [`request_bytes`]); decoded text stays decoded.
     fn decode_request(self) -> anyhow::Result<Bytes> {
-        Ok(match self.decode()? {
+        if let Some(b) = &self.body_blob {
+            BlobRef::from_json(b).context("body_blob is not a blob reference")?;
+            return Ok(Bytes::from(serde_json::to_vec(b)?));
+        }
+        Ok(match self.decode(None)? {
             Decoded::Bytes(b) => b,
             Decoded::Withheld(w) => Bytes::from(serde_json::to_vec(&w.to_json())?),
         })
@@ -304,7 +339,7 @@ pub fn request_bytes(form: &BodyForm) -> Bytes {
         BodyForm::Json(v) => Bytes::from(serde_json::to_vec(v).unwrap_or_default()),
         BodyForm::Text(t) => Bytes::from(t.clone()),
         BodyForm::Withheld(w) => Bytes::from(serde_json::to_vec(&w.to_json()).unwrap_or_default()),
-        BodyForm::Unscanned(b) => b.clone(),
+        BodyForm::Blob(b) => Bytes::from(serde_json::to_vec(&b.to_json()).unwrap_or_default()),
     }
 }
 
@@ -383,6 +418,9 @@ fn to_millis(d: Duration) -> u64 {
 #[derive(Debug, Clone)]
 pub struct JsonlTakeStore {
     policy: Arc<Policy>,
+    /// `_blobs/` of the takes directory (ADR 0009 item 4); `None` finds it next to each
+    /// take ([`BlobDir::near`]).
+    blobs: Option<BlobDir>,
 }
 
 impl Default for JsonlTakeStore {
@@ -394,7 +432,20 @@ impl Default for JsonlTakeStore {
 
 impl JsonlTakeStore {
     pub fn new(policy: Arc<Policy>) -> JsonlTakeStore {
-        JsonlTakeStore { policy }
+        JsonlTakeStore {
+            policy,
+            blobs: None,
+        }
+    }
+
+    /// Blobs go to `<takes_dir>/_blobs` (ADR 0009 item 4).
+    pub fn with_takes_dir(mut self, takes_dir: &Path) -> JsonlTakeStore {
+        self.blobs = Some(BlobDir::of_takes_dir(takes_dir));
+        self
+    }
+
+    fn blob_dir(&self, take: &Path) -> BlobDir {
+        self.blobs.clone().unwrap_or_else(|| BlobDir::near(take))
     }
 }
 
@@ -409,7 +460,7 @@ impl TakeStore for JsonlTakeStore {
         if reader.fill_buf()?.starts_with(&ZSTD_MAGIC) {
             bail!("compressed takes (ADR 0001 item 6) are not supported yet");
         }
-        parse(reader)
+        parse(reader, Some(&self.blob_dir(path)))
     }
 
     fn complete(&self, partial: &Path, footer: &TakeFooter) -> anyhow::Result<()> {
@@ -462,7 +513,8 @@ impl TakeStore for JsonlTakeStore {
         check_schema(&record)?;
         out.extend_from_slice(&serde_json::to_vec(&record)?);
         out.push(b'\n');
-        parse(out.as_slice()).with_context(|| format!("cannot complete {}", partial.display()))?;
+        parse(out.as_slice(), Some(&self.blob_dir(partial)))
+            .with_context(|| format!("cannot complete {}", partial.display()))?;
         let findings = crate::redact::scan::scan(&self.policy.patterns, out.as_slice())?;
         if !findings.is_empty() {
             std::fs::remove_file(partial)
@@ -500,6 +552,7 @@ impl JsonlTakeStore {
             policy: Arc::clone(&self.policy),
             placeholders: Arc::new(Mutex::new(Placeholders::default())),
             unscanned: Vec::new(),
+            blobs: self.blob_dir(path),
         };
         let allow = self
             .policy
@@ -526,6 +579,8 @@ pub struct JsonlTakeWriter {
     placeholders: Arc<Mutex<Placeholders>>,
     /// Parts stored unscanned so far, for the footer.
     unscanned: Vec<StoredUnscanned>,
+    /// Where parts stored unscanned go (ADR 0009 item 4).
+    blobs: BlobDir,
 }
 
 impl JsonlTakeWriter {
@@ -543,27 +598,37 @@ impl JsonlTakeWriter {
         self.placeholders.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn note_unscanned(&mut self, exchange: usize, parts: Vec<UnscannedPart>) {
-        self.unscanned
-            .extend(parts.into_iter().map(|p| StoredUnscanned {
+    /// Writes the blobs of `parts` (before the record referring to them, ADR 0009 item 4)
+    /// and lists them for the footer.
+    fn store_unscanned(
+        &mut self,
+        exchange: usize,
+        parts: Vec<UnscannedPart>,
+    ) -> anyhow::Result<()> {
+        for p in parts {
+            self.blobs.write(&p.blob, &p.data)?;
+            self.unscanned.push(StoredUnscanned {
                 exchange,
                 record: p.record.to_owned(),
                 pointer: p.pointer,
-                media_type: p.media_type,
-                bytes: p.bytes,
-            }));
+                media_type: p.blob.media_type.clone(),
+                bytes: p.blob.bytes,
+                blob: Some(p.blob.hash),
+            });
+        }
+        Ok(())
     }
 
     /// The request record, redacted (ADR 0005 item 3).
-    fn request_record(&mut self, index: usize, request: &Request) -> Record {
+    fn request_record(&mut self, index: usize, request: &Request) -> anyhow::Result<Record> {
         let mut parts = Vec::new();
         let stored = {
             let policy = Arc::clone(&self.policy);
             let mut ph = self.placeholders();
             policy.request(request, &policy.allow_unscanned, &mut ph, &mut parts)
         };
-        self.note_unscanned(index, parts);
-        Record::Request {
+        self.store_unscanned(index, parts)?;
+        Ok(Record::Request {
             exchange: index,
             provider: request.provider.prefix().to_owned(),
             method: request.method.clone(),
@@ -571,7 +636,7 @@ impl JsonlTakeWriter {
             query: stored.query,
             headers: stored.headers,
             body: StoredBody::from_form(stored.body),
-        }
+        })
     }
 
     fn response_headers(&self, headers: &Headers) -> Headers {
@@ -596,14 +661,14 @@ impl TakeWriter for JsonlTakeWriter {
         let Some(body) = response.body.full() else {
             bail!("streamed responses are recorded with begin_stream, not append");
         };
-        let request_record = self.request_record(index, request);
+        let request_record = self.request_record(index, request)?;
         let mut parts = Vec::new();
         let form = {
             let policy = Arc::clone(&self.policy);
             let mut ph = self.placeholders();
             policy.response_body(body, &response.headers, &mut ph, &mut parts)
         };
-        self.note_unscanned(index, parts);
+        self.store_unscanned(index, parts)?;
         let response_record = Record::Response {
             exchange: index,
             status: response.status,
@@ -626,7 +691,7 @@ impl TakeWriter for JsonlTakeWriter {
         headers: &Headers,
     ) -> anyhow::Result<StreamId> {
         let index = self.next_exchange;
-        let request_record = self.request_record(index, request);
+        let request_record = self.request_record(index, request)?;
         let response_record = Record::Response {
             exchange: index,
             status,
@@ -805,11 +870,14 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 /// Parses a whole take held in memory, as [`TakeStore::load`] does for a file (used by
 /// `retake check` and `retake ls`, which read the bytes once for several checks).
-pub fn parse_bytes(bytes: &[u8]) -> anyhow::Result<Take> {
+///
+/// With `blobs`, every blob the take refers to is checked (ADR 0009 item 5) and response
+/// bodies come back in wire form; without, blobs are not read and bodies stay as stored.
+pub fn parse_bytes(bytes: &[u8], blobs: Option<&BlobDir>) -> anyhow::Result<Take> {
     if is_compressed(bytes) {
         bail!("compressed takes (ADR 0001 item 6) are not supported yet");
     }
-    parse(bytes)
+    parse(bytes, blobs)
 }
 
 /// Whether `bytes` start with the zstd magic number (ADR 0001 item 6).
@@ -826,7 +894,7 @@ pub fn is_compressed(bytes: &[u8]) -> bool {
 /// trailing exchange whose response never made it to disk. Streamed exchanges without a
 /// `stream_end` are dropped and counted, footer or not. Any other bad line, or any record
 /// after the footer, is an error.
-fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
+fn parse(mut reader: impl BufRead, blobs: Option<&BlobDir>) -> anyhow::Result<Take> {
     let mut header = None;
     let mut requests: BTreeMap<usize, Request> = BTreeMap::new();
     let mut responses: BTreeMap<usize, PendingResponse> = BTreeMap::new();
@@ -896,6 +964,7 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
                 headers,
                 body,
             } => {
+                verify_blobs(&body, blobs).with_context(|| format!("line {number}"))?;
                 let provider = Provider::from_prefix(&provider)
                     .with_context(|| format!("line {number}: unknown provider {provider:?}"))?;
                 let request = Request {
@@ -919,7 +988,10 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
                 stream,
                 body,
             } => {
-                let body = body.decode().with_context(|| format!("line {number}"))?;
+                verify_blobs(&body, blobs).with_context(|| format!("line {number}"))?;
+                let body = body
+                    .decode(blobs)
+                    .with_context(|| format!("line {number}"))?;
                 let body = match (stream, body) {
                     (true, Decoded::Bytes(b)) if b.is_empty() => PendingBody::Stream {
                         events: Vec::new(),
@@ -1047,6 +1119,16 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
         unfinished_streams,
         dropped_exchanges,
     })
+}
+
+/// Checks every blob `body` refers to (ADR 0009 item 5).
+fn verify_blobs(body: &StoredBody, blobs: Option<&BlobDir>) -> anyhow::Result<()> {
+    let Some(blobs) = blobs else {
+        return Ok(());
+    };
+    let mut refs = BTreeSet::new();
+    body.blobs(&mut refs);
+    refs.iter().try_for_each(|r| blobs.read(r).map(drop))
 }
 
 /// The format of the take whose first line is `line`, if this Retake reads it (ADR 0011
@@ -1323,7 +1405,7 @@ mod tests {
 
         // Records after the footer are an error.
         let extra = format!("{text}{}\n", text.lines().nth(1).unwrap());
-        assert!(parse(extra.as_bytes()).is_err());
+        assert!(parse(extra.as_bytes(), None).is_err());
     }
 
     #[test]
@@ -1339,12 +1421,12 @@ mod tests {
         drop(w);
         let full = std::fs::read(with_suffix(&path, ".partial")).unwrap();
 
-        let take = parse(&full[..]).unwrap();
+        let take = parse(&full[..], None).unwrap();
         assert_eq!(take.footer, None);
         assert_eq!(take.exchanges.len(), 2);
 
         // Cut inside the last (response) line: no crash, exchange 1 is dropped.
-        let take = parse(&full[..full.len() - 10]).unwrap();
+        let take = parse(&full[..full.len() - 10], None).unwrap();
         assert_eq!(take.footer, None);
         assert_eq!(take.exchanges.len(), 1);
 
@@ -1352,7 +1434,7 @@ mod tests {
         let text = String::from_utf8(full).unwrap();
         let mut lines: Vec<&str> = text.lines().collect();
         lines[1] = "{not json";
-        assert!(parse(lines.join("\n").as_bytes()).is_err());
+        assert!(parse(lines.join("\n").as_bytes(), None).is_err());
     }
 
     #[test]
@@ -1361,27 +1443,39 @@ mod tests {
         for (form, bytes) in [
             (BodyForm::Empty, Bytes::new()),
             (BodyForm::Text("plain".into()), Bytes::from("plain")),
-            (
-                BodyForm::Unscanned(Bytes::from_static(b"\xff\x00")),
-                Bytes::from_static(b"\xff\x00"),
-            ),
-            (
-                BodyForm::Unscanned(Bytes::from_static(b"text")),
-                Bytes::from_static(b"text"),
-            ),
         ] {
-            let Decoded::Bytes(got) = StoredBody::from_form(form).decode().unwrap() else {
+            let Decoded::Bytes(got) = StoredBody::from_form(form).decode(None).unwrap() else {
                 panic!("not bytes")
             };
             assert_eq!(got, bytes);
         }
         let stored = StoredBody::from_form(BodyForm::Withheld(w.clone()));
-        assert!(matches!(stored.decode().unwrap(), Decoded::Withheld(x) if x == w));
+        assert!(matches!(stored.decode(None).unwrap(), Decoded::Withheld(x) if x == w));
         let stored = StoredBody::from_form(BodyForm::Withheld(w.clone()));
         assert_eq!(
             stored.decode_request().unwrap(),
             request_bytes(&BodyForm::Withheld(w))
         );
+        // A blob: its content when blobs are read, its reference otherwise.
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = BlobDir::of_takes_dir(dir.path());
+        let blob = BlobRef::of(b"\xff\x00", "application/octet-stream");
+        blobs.write(&blob, b"\xff\x00").unwrap();
+        let stored = || StoredBody::from_form(BodyForm::Blob(blob.clone()));
+        let Decoded::Bytes(got) = stored().decode(Some(&blobs)).unwrap() else {
+            panic!("not bytes")
+        };
+        assert_eq!(&got[..], b"\xff\x00");
+        assert_eq!(
+            stored().decode_request().unwrap(),
+            request_bytes(&BodyForm::Blob(blob.clone()))
+        );
+        // Takes written before blobs stored opted-in content inline.
+        let old = StoredBody {
+            body_base64: Some(BASE64.encode(b"\xff")),
+            ..StoredBody::default()
+        };
+        assert!(matches!(old.decode(None).unwrap(), Decoded::Bytes(b) if &b[..] == b"\xff"));
     }
 
     const SECRET: &str = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEF";
@@ -1443,11 +1537,16 @@ mod tests {
             .collect();
         assert_eq!(lines[0]["allow_unscanned"], serde_json::json!(["audio/*"]));
         assert_eq!(lines[2]["body_withheld"]["media_type"], "image/png");
-        assert_eq!(lines[4]["body_base64"], BASE64.encode(b"RIFF\xff"));
+        let blob = BlobRef::of(b"RIFF\xff", "audio/wav");
+        assert_eq!(lines[4]["body_blob"], blob.to_json());
+        assert_eq!(
+            std::fs::read(dir.path().join("_blobs").join(blob.file_name())).unwrap(),
+            b"RIFF\xff"
+        );
         assert_eq!(
             lines[5]["unscanned"],
             serde_json::json!([{"exchange": 1, "record": "response", "pointer": "",
-                                "media_type": "audio/wav", "bytes": 5}])
+                                "media_type": "audio/wav", "bytes": 5, "blob": blob.hash}])
         );
         let take = store.load(&path).unwrap();
         assert!(matches!(
@@ -1459,6 +1558,18 @@ mod tests {
             &Bytes::from_static(b"RIFF\xff")
         );
         assert_eq!(take.allow_unscanned, policy_ranges(&["audio/*"]));
+
+        // ADR 0009 item 5: a missing or changed blob refuses the take, naming it.
+        let blob_path = dir.path().join("_blobs").join(blob.file_name());
+        std::fs::write(&blob_path, b"RIFF\x00").unwrap();
+        let e = format!("{:#}", store.load(&path).unwrap_err());
+        assert!(
+            e.contains("was changed") && e.contains(&blob.file_name()),
+            "{e}"
+        );
+        std::fs::remove_file(&blob_path).unwrap();
+        let e = format!("{:#}", store.load(&path).unwrap_err());
+        assert!(e.contains("is missing"), "{e}");
     }
 
     #[test]
@@ -1522,7 +1633,7 @@ mod tests {
         let mut w = store.open(&path, &header(SystemTime::now())).unwrap();
         w.append(&exchange(1)).unwrap();
         // A request whose response never made it, then a cut-off line.
-        let request = w.request_record(1, &exchange(2).request);
+        let request = w.request_record(1, &exchange(2).request).unwrap();
         w.write_line(&request).unwrap();
         w.out.write_all(br#"{"type":"respo"#).unwrap();
         w.out.flush().unwrap();
@@ -1558,7 +1669,7 @@ mod tests {
                 "{{\"type\":\"header\",\"format\":1,\"test_id\":\"_main\",\
                  \"recorded_at\":\"2026-12-01T00:00:00.000Z\"}}\n{line}\n"
             );
-            let take = parse(text.as_bytes()).unwrap();
+            let take = parse(text.as_bytes(), None).unwrap();
             let footer = take.footer.unwrap();
             assert_eq!(footer.run_exit, run_exit, "{line}");
             let written = serde_json::to_string(&Record::Footer {
@@ -1594,7 +1705,7 @@ mod tests {
 
     #[test]
     fn rejects_missing_header_and_compressed_files() {
-        assert!(parse(&b""[..]).is_err());
+        assert!(parse(&b""[..], None).is_err());
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("_main.take");
         std::fs::write(&path, [0x28, 0xB5, 0x2F, 0xFD, 0]).unwrap();
@@ -1623,7 +1734,7 @@ mod tests {
         assert_eq!(take.format, 1);
 
         let old = format!("{OLD_HEADER}\n{{\"type\":\"footer\",\"run_exit\":0}}\n");
-        let take = parse(old.as_bytes()).unwrap();
+        let take = parse(old.as_bytes(), None).unwrap();
         assert_eq!(take.header.retake_version, None);
     }
 
@@ -1634,20 +1745,20 @@ mod tests {
 {"type":"response","exchange":0,"status":200,"headers":[],"body":{"b":2},"latency_ms":3}
 {"type":"footer","run_exit":0,"host_hint":null}
 "#;
-        let take = parse(extra.as_bytes()).unwrap();
+        let take = parse(extra.as_bytes(), None).unwrap();
         assert_eq!(take.exchanges.len(), 1);
 
         let unknown = format!(
             "{OLD_HEADER}\n{{\"type\":\"resource\",\"exchange\":0}}\n{{\"type\":\"footer\",\"run_exit\":0}}\n"
         );
-        let err = format!("{:#}", parse(unknown.as_bytes()).unwrap_err());
+        let err = format!("{:#}", parse(unknown.as_bytes(), None).unwrap_err());
         assert!(
             err.contains("line 2: unknown record type \"resource\""),
             "{err}"
         );
         // Even as an unterminated last line, an unknown type is refused, not dropped.
         let cut = format!("{OLD_HEADER}\n{{\"type\":\"resource\"}}");
-        assert!(parse(cut.as_bytes()).is_err());
+        assert!(parse(cut.as_bytes(), None).is_err());
     }
 
     #[test]
@@ -1655,7 +1766,7 @@ mod tests {
         let newer = r#"{"type":"header","format":3,"retake_version":"0.6.0","renamed":true}
 {"type":"footer","run_exit":0}
 "#;
-        let err = format!("{:#}", parse(newer.as_bytes()).unwrap_err());
+        let err = format!("{:#}", parse(newer.as_bytes(), None).unwrap_err());
         assert!(
             err.contains("recorded with format 3 by Retake 0.6.0; this is Retake"),
             "{err}"
@@ -1878,10 +1989,10 @@ mod tests {
         let mut moved = lines.clone();
         moved.remove(lines.len() - 2);
         moved.insert(1, dropped);
-        assert!(parse(moved.join("\n").as_bytes()).is_err());
+        assert!(parse(moved.join("\n").as_bytes(), None).is_err());
         let mut twice = lines.clone();
         twice.insert(lines.len() - 1, dropped);
-        assert!(parse(twice.join("\n").as_bytes()).is_err());
+        assert!(parse(twice.join("\n").as_bytes(), None).is_err());
     }
 
     #[test]
@@ -1908,7 +2019,7 @@ mod tests {
         let event = r#"{"type":"event","exchange":0,"offset_ms":1,"data_text":"x"}"#;
         let end = r#"{"type":"stream_end","exchange":0,"offset_ms":2,"outcome":"complete"}"#;
         let footer = r#"{"type":"footer","run_exit":0}"#;
-        let take = |lines: &[&str]| parse(format!("{}\n", lines.join("\n")).as_bytes());
+        let take = |lines: &[&str]| parse(format!("{}\n", lines.join("\n")).as_bytes(), None);
 
         assert!(take(&[head, req, streamed, event, end, footer]).is_ok());
         assert!(

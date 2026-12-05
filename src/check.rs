@@ -20,11 +20,13 @@
 use crate::leftovers::{PARTIAL_SUFFIX, files_ending};
 use crate::matcher::content::ContentMatcher;
 use crate::redact::policy::Policy;
+use crate::take::blobs::BlobDir;
 use crate::take::format::{self, Readable};
 use crate::take::jsonl;
 use crate::take::{Take, TestOutcome};
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -103,8 +105,9 @@ pub fn run(dir: &Path, policy: &Arc<Policy>, fail_on_stale: bool) -> anyhow::Res
     let partials = list(PARTIAL_SUFFIX)?;
 
     let mut findings = Vec::new();
+    let blobs = BlobDir::of_takes_dir(dir);
     for take in &takes {
-        check_take(take, policy, &mut findings);
+        check_take(take, policy, &blobs, &mut findings);
     }
     for partial in &partials {
         findings.push(Finding {
@@ -135,7 +138,7 @@ pub fn run(dir: &Path, policy: &Arc<Policy>, fail_on_stale: bool) -> anyhow::Res
 }
 
 /// Collects the findings for one take.
-fn check_take(path: &Path, policy: &Arc<Policy>, findings: &mut Vec<Finding>) {
+fn check_take(path: &Path, policy: &Arc<Policy>, blobs: &BlobDir, findings: &mut Vec<Finding>) {
     let mut add = |line, severity, kind, message: String| {
         findings.push(Finding {
             path: display(path),
@@ -191,7 +194,8 @@ fn check_take(path: &Path, policy: &Arc<Policy>, findings: &mut Vec<Finding>) {
         }
         return;
     }
-    let take = match jsonl::parse_bytes(&bytes) {
+    // Blobs are checked below, each reported on its own.
+    let take = match jsonl::parse_bytes(&bytes, None) {
         Ok(t) => t,
         Err(e) => return add(None, Severity::Error, "structure", format!("{e:#}")),
     };
@@ -222,7 +226,7 @@ fn check_take(path: &Path, policy: &Arc<Policy>, findings: &mut Vec<Finding>) {
         let msg = format!("in the previous format {f}; `retake upgrade` rewrites it");
         add(None, warn, "format", msg);
     }
-    for problem in check_blobs(path, &take) {
+    for problem in check_blobs(blobs, &take) {
         add(None, Severity::Error, "blob", problem);
     }
     // ADR 0008 item 16: the rules of the current retake.toml must not make two different
@@ -350,10 +354,20 @@ fn exchange_references(bytes: &[u8]) -> Vec<(usize, String)> {
 }
 
 /// ADR 0009 item 5: every blob a take refers to exists under `_blobs/` and matches its
-/// hash. Format 1 has no blob references, so there is nothing to check yet; binary
-/// content support adds the check here.
-fn check_blobs(_path: &Path, _take: &Take) -> Vec<String> {
-    Vec::new()
+/// hash. Dropped exchanges are not checked: replay never reads them.
+fn check_blobs(blobs: &BlobDir, take: &Take) -> Vec<String> {
+    let mut refs = BTreeSet::new();
+    for exchange in &take.exchanges {
+        let bodies = [Some(&exchange.request.body), exchange.response.body.full()];
+        for body in bodies.into_iter().flatten() {
+            if let Ok(value) = serde_json::from_slice::<Value>(body) {
+                crate::take::blobs::references(&value, &mut refs);
+            }
+        }
+    }
+    refs.iter()
+        .filter_map(|r| blobs.read(r).err().map(|e| format!("{e:#}")))
+        .collect()
 }
 
 /// The text output: one line per finding, then a summary.
