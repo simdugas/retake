@@ -21,6 +21,8 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
 futures-util = { version = "0.3", default-features = false }
+regex = "1"
+regex-syntax = "0.8"
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }

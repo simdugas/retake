@@ -1,0 +1,360 @@
+//! Secret patterns (ADR 0005 items 3 and 6): the built-in list, user patterns from
+//! `retake.toml`, and finding matches in text.
+//!
+//! Every pattern has a known maximum match length in bytes. For built-ins it is computed
+//! from the regex, which is written to be bounded; for user patterns it is computed too,
+//! and a regex without an upper bound is rejected unless it declares `max_len`
+//! (ADR 0005 item 6). The longest of them sizes the stream window ([`PatternSet::window`]).
+
+use regex::Regex;
+
+/// A built-in pattern: name (used in placeholders and in `retake.toml`), regex, what it
+/// catches.
+pub struct Builtin {
+    pub name: &'static str,
+    pub regex: &'static str,
+    pub description: &'static str,
+}
+
+/// The built-in patterns, on by default. They are deliberately narrow: each starts with a
+/// fixed, distinctive prefix, so ordinary prompt text does not trigger them.
+pub const BUILTINS: &[Builtin] = &[
+    Builtin {
+        name: "anthropic-api-key",
+        regex: r"sk-ant-[a-z]{3,5}[0-9]{2}-[A-Za-z0-9_-]{32,128}",
+        description: "Anthropic API and admin keys (`sk-ant-api03-…`, `sk-ant-admin01-…`)",
+    },
+    Builtin {
+        name: "openai-api-key",
+        regex: r"sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{40,200}|[A-Za-z0-9]{48}\b)",
+        description: "OpenAI project, service-account and admin keys (`sk-proj-…`), and \
+                      legacy 48-character `sk-` keys",
+    },
+    Builtin {
+        name: "aws-access-key-id",
+        regex: r"\b(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}\b",
+        description: "AWS access key IDs (`AKIA…`, `ASIA…`)",
+    },
+    Builtin {
+        name: "github-token",
+        regex: r"\b(?:gh[pousr]_[A-Za-z0-9]{36,251}|github_pat_[A-Za-z0-9_]{22,244})\b",
+        description: "GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`)",
+    },
+    Builtin {
+        name: "slack-token",
+        regex: r"\bxox[abposr]-[A-Za-z0-9-]{10,250}",
+        description: "Slack tokens (`xoxb-`, `xoxp-`, `xoxa-`, `xoxo-`, `xoxs-`, `xoxr-`)",
+    },
+    Builtin {
+        name: "google-api-key",
+        regex: r"\bAIza[0-9A-Za-z_-]{35}",
+        description: "Google API keys (`AIza…`, 39 characters)",
+    },
+    Builtin {
+        name: "pem-private-key",
+        // The body allows real newlines and `\n` escapes (a key inside a JSON fragment,
+        // ADR 0005 item 5), and the `Proc-Type`/`DEK-Info` lines of encrypted keys.
+        regex: r"-----BEGIN (?:[A-Z0-9]{1,10} ){0,3}PRIVATE KEY-----[A-Za-z0-9+/= \t\r\n\\:,-]{16,6144}?-----END (?:[A-Z0-9]{1,10} ){0,3}PRIVATE KEY-----",
+        description: "PEM private key blocks, `BEGIN` to `END` (RSA, EC, OpenSSH, PKCS#8, \
+                      encrypted), up to 6 KiB",
+    },
+];
+
+/// Name of the pattern that redacts the run's own `RETAKE_TOKEN` (ADR 0006 item 3).
+pub const TOKEN_PATTERN: &str = "retake-token";
+
+/// One active pattern.
+#[derive(Debug, Clone)]
+pub struct Pattern {
+    pub name: String,
+    pub regex: Regex,
+    /// Longest possible match, in bytes.
+    pub max_len: usize,
+    pub builtin: bool,
+}
+
+impl Pattern {
+    /// A built-in pattern. Panics if the regex is invalid or unbounded (a bug, covered by
+    /// tests).
+    pub fn builtin(b: &Builtin) -> Pattern {
+        let max_len = max_len(b.regex)
+            .expect("built-in regex parses")
+            .expect("built-in regex is bounded");
+        Pattern {
+            name: b.name.to_owned(),
+            regex: Regex::new(b.regex).expect("built-in regex compiles"),
+            max_len,
+            builtin: true,
+        }
+    }
+
+    /// A user pattern (ADR 0005 item 6): rejected if the regex is invalid, can match the
+    /// empty string, or has no upper bound and no `max_len`. A declared `max_len` may not
+    /// be smaller than a computable bound.
+    pub fn user(name: &str, regex: &str, declared: Option<usize>) -> anyhow::Result<Pattern> {
+        validate_name(name)?;
+        let compiled = Regex::new(regex)
+            .map_err(|e| anyhow::anyhow!("pattern {name:?}: invalid regex: {e}"))?;
+        if compiled.is_match("") {
+            anyhow::bail!("pattern {name:?}: the regex matches the empty string");
+        }
+        let computed = max_len(regex).map_err(|e| anyhow::anyhow!("pattern {name:?}: {e}"))?;
+        let max_len = match (computed, declared) {
+            (_, Some(0)) => anyhow::bail!("pattern {name:?}: max_len must be at least 1"),
+            (Some(c), Some(d)) if d < c => anyhow::bail!(
+                "pattern {name:?}: max_len = {d} is smaller than the longest match the \
+                 regex allows ({c} bytes); remove max_len or raise it"
+            ),
+            (Some(c), _) => c,
+            (None, Some(d)) => d,
+            (None, None) => anyhow::bail!(
+                "pattern {name:?}: the regex has no upper bound on its match length (e.g. \
+                 `+`, `*` or `{{n,}}`), so a secret split across stream events could slip \
+                 past the window; bound it (e.g. `{{8,64}}`) or declare max_len"
+            ),
+        };
+        Ok(Pattern {
+            name: name.to_owned(),
+            regex: compiled,
+            max_len,
+            builtin: false,
+        })
+    }
+
+    /// The run's `RETAKE_TOKEN`, matched literally.
+    pub fn token(token: &str) -> Pattern {
+        Pattern {
+            name: TOKEN_PATTERN.to_owned(),
+            regex: Regex::new(&regex::escape(token)).expect("escaped literal compiles"),
+            max_len: token.len(),
+            builtin: true,
+        }
+    }
+}
+
+/// Pattern names appear in placeholders, which must stay JSON-safe and recognisable.
+fn validate_name(name: &str) -> anyhow::Result<()> {
+    let ok = !name.is_empty()
+        && name.len() <= 40
+        && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    anyhow::ensure!(
+        ok,
+        "pattern name {name:?} must be 1-40 characters of a-z, 0-9 and `-`"
+    );
+    Ok(())
+}
+
+/// The longest match `regex` allows, in bytes, or `None` if it is unbounded.
+pub fn max_len(regex: &str) -> anyhow::Result<Option<usize>> {
+    let hir = regex_syntax::Parser::new()
+        .parse(regex)
+        .map_err(|e| anyhow::anyhow!("invalid regex: {e}"))?;
+    Ok(hir.properties().maximum_len())
+}
+
+/// A match of one pattern: byte range in the scanned text, and the pattern's index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Found {
+    pub start: usize,
+    pub end: usize,
+    pub pattern: usize,
+}
+
+/// All active patterns of a run.
+#[derive(Debug, Clone, Default)]
+pub struct PatternSet {
+    patterns: Vec<Pattern>,
+}
+
+impl PatternSet {
+    /// User patterns come first so they win ties (as in ADR 0008 item 14).
+    pub fn new(mut user: Vec<Pattern>, builtins: Vec<Pattern>) -> PatternSet {
+        user.extend(builtins);
+        PatternSet { patterns: user }
+    }
+
+    pub fn patterns(&self) -> &[Pattern] {
+        &self.patterns
+    }
+
+    pub fn name(&self, index: usize) -> &str {
+        &self.patterns[index].name
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.patterns.is_empty()
+    }
+
+    /// The longest possible match across all patterns (ADR 0005 item 6), in bytes.
+    pub fn window(&self) -> usize {
+        self.patterns.iter().map(|p| p.max_len).max().unwrap_or(0)
+    }
+
+    /// Non-overlapping matches in `hay` that start at or after `from`, in order. Text
+    /// before `from` is context only (for `\b`). Overlaps are resolved in one pass: the
+    /// earliest start wins, then the longest match, then the earlier pattern.
+    pub fn find(&self, hay: &str, from: usize) -> Vec<Found> {
+        let mut all = Vec::new();
+        for (index, p) in self.patterns.iter().enumerate() {
+            let mut at = from;
+            while at <= hay.len() {
+                let Some(m) = p.regex.find_at(hay, at) else {
+                    break;
+                };
+                if m.is_empty() {
+                    // Patterns cannot match empty (checked at load); be safe anyway.
+                    at = next_char(hay, m.end());
+                    continue;
+                }
+                all.push(Found {
+                    start: m.start(),
+                    end: m.end(),
+                    pattern: index,
+                });
+                at = m.end();
+            }
+        }
+        all.sort_by_key(|f| (f.start, std::cmp::Reverse(f.end), f.pattern));
+        let mut chosen: Vec<Found> = Vec::new();
+        for f in all {
+            if chosen.last().is_none_or(|last| f.start >= last.end) {
+                chosen.push(f);
+            }
+        }
+        chosen
+    }
+}
+
+fn next_char(s: &str, at: usize) -> usize {
+    s[at..]
+        .chars()
+        .next()
+        .map_or(s.len() + 1, |c| at + c.len_utf8())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn builtins() -> PatternSet {
+        PatternSet::new(Vec::new(), BUILTINS.iter().map(Pattern::builtin).collect())
+    }
+
+    fn names(set: &PatternSet, text: &str) -> Vec<String> {
+        set.find(text, 0)
+            .iter()
+            .map(|f| format!("{}={}", set.name(f.pattern), &text[f.start..f.end]))
+            .collect()
+    }
+
+    #[test]
+    fn builtins_are_bounded_and_named_safely() {
+        for b in BUILTINS {
+            let p = Pattern::builtin(b);
+            assert!(
+                p.max_len > 0 && p.max_len < 8192,
+                "{} {}",
+                b.name,
+                p.max_len
+            );
+            validate_name(b.name).unwrap();
+            assert!(!p.regex.is_match(""), "{}", b.name);
+        }
+        assert!(builtins().window() > 6144);
+    }
+
+    #[test]
+    fn builtins_catch_known_formats() {
+        let set = builtins();
+        let ant = format!("sk-ant-api03-{}AA", "x1Y2".repeat(23));
+        let oai = format!("sk-proj-{}", "Ab9_".repeat(30));
+        let legacy = format!("sk-{}", "a1B2".repeat(12));
+        let gh = format!("ghp_{}", "a1B2".repeat(9));
+        let pat = format!("github_pat_11{}", "AB_cd".repeat(16));
+        let cases = [
+            ("anthropic-api-key", ant.as_str()),
+            ("openai-api-key", oai.as_str()),
+            ("openai-api-key", legacy.as_str()),
+            ("aws-access-key-id", "AKIAIOSFODNN7EXAMPLE"),
+            ("github-token", gh.as_str()),
+            ("github-token", pat.as_str()),
+            (
+                "slack-token",
+                "xoxb-123456789012-1234567890123-AbCdEfGhIjKl",
+            ),
+            ("google-api-key", "AIzaSyA1234567890abcdefghijklmnopqrstuv"),
+        ];
+        for (name, secret) in cases {
+            let text = format!("key: {secret} end");
+            assert_eq!(names(&set, &text), [format!("{name}={secret}")], "{text}");
+        }
+        let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0Z3VS5JJcds3xfn\n/ygWyF8PbnGy0AHB7MaGBir/JXHFOq==\n-----END RSA PRIVATE KEY-----";
+        assert_eq!(names(&set, pem), [format!("pem-private-key={pem}")]);
+        // As a raw JSON fragment, with `\n` escapes.
+        let escaped = pem.replace('\n', "\\n");
+        assert_eq!(names(&set, &escaped).len(), 1);
+    }
+
+    #[test]
+    fn builtins_leave_ordinary_text_alone() {
+        let set = builtins();
+        for text in [
+            "Use sk-learn-style pipelines; ask-ant-colony questions.",
+            "The AKIA prefix marks AWS keys; ghp_ is GitHub's.",
+            "xoxb- tokens are Slack's. AIza is Google's prefix.",
+            "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A\n-----END PUBLIC KEY-----",
+            "refund half of order 100",
+        ] {
+            assert!(
+                names(&set, text).is_empty(),
+                "{text}: {:?}",
+                names(&set, text)
+            );
+        }
+    }
+
+    #[test]
+    fn user_patterns_must_be_bounded() {
+        assert_eq!(
+            Pattern::user("emp", r"EMP-[0-9]{6}", None).unwrap().max_len,
+            10
+        );
+        let err = Pattern::user("tok", r"tok_\w+", None).unwrap_err();
+        assert!(err.to_string().contains("max_len"), "{err}");
+        assert_eq!(
+            Pattern::user("tok", r"tok_\w+", Some(64)).unwrap().max_len,
+            64
+        );
+        assert!(Pattern::user("emp", r"EMP-[0-9]{6}", Some(4)).is_err());
+        assert!(Pattern::user("e", r"x*", Some(4)).is_err(), "matches empty");
+        assert!(Pattern::user("e", r"(", None).is_err());
+        for bad in ["", "Upper", "has space", "quote\"", "-lead"] {
+            assert!(Pattern::user(bad, "abc", None).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn overlaps_resolve_earliest_then_longest_then_user_first() {
+        let user = vec![Pattern::user("short", "sk-ant-api03", None).unwrap()];
+        let set = PatternSet::new(user, BUILTINS.iter().map(Pattern::builtin).collect());
+        let key = format!("sk-ant-api03-{}", "a".repeat(40));
+        assert_eq!(names(&set, &key), [format!("anthropic-api-key={key}")]);
+        let user = vec![Pattern::user("mine", "AKIA[A-Z0-9]{16}", None).unwrap()];
+        let set = PatternSet::new(user, BUILTINS.iter().map(Pattern::builtin).collect());
+        assert_eq!(
+            names(&set, "AKIAIOSFODNN7EXAMPLE"),
+            ["mine=AKIAIOSFODNN7EXAMPLE"]
+        );
+    }
+
+    #[test]
+    fn token_is_literal() {
+        let p = Pattern::token("a.b+c");
+        assert!(p.regex.is_match("x a.b+c y"));
+        assert!(!p.regex.is_match("aXb+c"));
+        assert_eq!(p.max_len, 5);
+    }
+}

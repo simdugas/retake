@@ -1,0 +1,290 @@
+//! Redaction (ADR 0005): secrets matching a pattern are replaced by placeholders before
+//! any record is written.
+//!
+//! - [`patterns`]: built-in and user patterns, and finding matches.
+//! - [`Placeholders`]: one per take, so the same value always gets the same placeholder
+//!   within a take (ADR 0005 item 7).
+//! - [`rewrite`]: the one routine every caller uses to scan a string. It skips text that
+//!   is already a placeholder, so redacting twice changes nothing and a placeholder is
+//!   never matched again.
+//! - [`normalize_json`]: the matching side. On replay the client sends the real secret
+//!   again; both the recorded and the incoming request are rewritten so that each
+//!   distinct secret (or placeholder) becomes `<redacted:NAME:N>`, numbered by first
+//!   appearance in canonical order within that request (ADR 0008 items 2–3 and 15).
+
+pub mod patterns;
+
+use patterns::PatternSet;
+use regex::Regex;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::LazyLock;
+
+/// `<redacted:NAME:N>`: no quotes, no backslashes, nothing taken from the secret
+/// (ADR 0005 item 7).
+pub fn placeholder(name: &str, number: usize) -> String {
+    format!("<redacted:{name}:{number}>")
+}
+
+static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"<redacted:([a-z0-9][a-z0-9-]{0,39}):([0-9]{1,9})>").expect("valid regex")
+});
+
+/// What [`rewrite`] found in a string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Token<'a> {
+    /// A placeholder already in the text: pattern name and number.
+    Placeholder { name: &'a str, number: &'a str },
+    /// A value matching a pattern.
+    Secret { name: &'a str, value: &'a str },
+}
+
+/// The placeholders in `text` and the pattern matches between them, in order.
+pub fn tokens<'a>(set: &'a PatternSet, text: &'a str) -> Vec<(Range<usize>, Token<'a>)> {
+    let mut out = Vec::new();
+    let mut seg_start = 0;
+    let scan = |seg: Range<usize>, out: &mut Vec<(Range<usize>, Token<'a>)>| {
+        if seg.is_empty() || set.is_empty() {
+            return;
+        }
+        let base = seg.start;
+        for f in set.find(&text[seg], 0) {
+            let range = base + f.start..base + f.end;
+            let value = &text[range.clone()];
+            out.push((
+                range,
+                Token::Secret {
+                    name: set.name(f.pattern),
+                    value,
+                },
+            ));
+        }
+    };
+    for caps in PLACEHOLDER.captures_iter(text) {
+        let whole = caps.get(0).expect("group 0");
+        scan(seg_start..whole.start(), &mut out);
+        let name = caps.get(1).expect("group 1").as_str();
+        let number = caps.get(2).expect("group 2").as_str();
+        out.push((whole.range(), Token::Placeholder { name, number }));
+        seg_start = whole.end();
+    }
+    scan(seg_start..text.len(), &mut out);
+    out
+}
+
+/// Rewrites every placeholder and pattern match in `text` with `f`'s result. Returns
+/// `None` when there is neither.
+pub fn rewrite(
+    set: &PatternSet,
+    text: &str,
+    mut f: impl FnMut(Token<'_>) -> String,
+) -> Option<String> {
+    let found = tokens(set, text);
+    if found.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (range, token) in found {
+        out.push_str(&text[copied..range.start]);
+        out.push_str(&f(token));
+        copied = range.end;
+    }
+    out.push_str(&text[copied..]);
+    Some(out)
+}
+
+/// The placeholders handed out in one take (ADR 0005 item 7): per pattern, the first
+/// distinct value is 1, the next 2, and a repeat gets its first number again. The values
+/// live only in memory, for the length of the recording.
+#[derive(Debug, Default)]
+pub struct Placeholders {
+    numbers: HashMap<String, HashMap<String, usize>>,
+}
+
+impl Placeholders {
+    pub fn get(&mut self, name: &str, value: &str) -> String {
+        let numbers = self.numbers.entry(name.to_owned()).or_default();
+        let next = numbers.len() + 1;
+        let n = *numbers.entry(value.to_owned()).or_insert(next);
+        placeholder(name, n)
+    }
+
+    /// Redacts `text`; `None` when nothing matched. Placeholders already in the text are
+    /// kept as they are.
+    pub fn redact(&mut self, set: &PatternSet, text: &str) -> Option<String> {
+        let mut changed = false;
+        let out = rewrite(set, text, |token| match token {
+            Token::Placeholder { name, number } => format!("<redacted:{name}:{number}>"),
+            Token::Secret { name, value } => {
+                changed = true;
+                self.get(name, value)
+            }
+        })?;
+        changed.then_some(out)
+    }
+
+    /// Redacts every string (and object key) in `value`. Returns whether anything
+    /// changed.
+    pub fn redact_json(&mut self, set: &PatternSet, value: &mut Value) -> bool {
+        match value {
+            Value::String(s) => match self.redact(set, s) {
+                Some(r) => {
+                    *s = r;
+                    true
+                }
+                None => false,
+            },
+            Value::Array(items) => items
+                .iter_mut()
+                .fold(false, |acc, v| self.redact_json(set, v) | acc),
+            Value::Object(map) => {
+                let mut changed = false;
+                let old = std::mem::take(map);
+                for (key, mut v) in old {
+                    changed |= self.redact_json(set, &mut v);
+                    let key = match self.redact(set, &key) {
+                        Some(k) => {
+                            changed = true;
+                            k
+                        }
+                        None => key,
+                    };
+                    map.insert(key, v);
+                }
+                changed
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Per-request numbering for matching: every distinct secret value or recorded
+/// placeholder of a pattern gets the next number, in the order met.
+#[derive(Debug, Default)]
+pub struct Numbering {
+    numbers: HashMap<String, HashMap<String, usize>>,
+}
+
+impl Numbering {
+    fn label(&mut self, token: Token<'_>) -> String {
+        let (name, identity) = match token {
+            Token::Placeholder { name, number } => (name, format!("p{number}")),
+            Token::Secret { name, value } => (name, format!("v{value}")),
+        };
+        let numbers = self.numbers.entry(name.to_owned()).or_default();
+        let next = numbers.len() + 1;
+        let n = *numbers.entry(identity).or_insert(next);
+        placeholder(name, n)
+    }
+
+    /// `text` with every secret and placeholder renumbered.
+    pub fn text(&mut self, set: &PatternSet, text: &str) -> Option<String> {
+        rewrite(set, text, |t| self.label(t))
+    }
+}
+
+/// Rewrites `value` for comparison: secrets and placeholders become placeholders
+/// numbered by first appearance, walking in canonical order (object keys sorted).
+/// The same function runs on the recorded and the incoming request, so a recorded
+/// `<redacted:x:3>` and the real value it stood for compare equal, as long as the same
+/// values are equal on both sides.
+pub fn normalize_json(set: &PatternSet, value: Value) -> Value {
+    fn walk(set: &PatternSet, numbering: &mut Numbering, value: Value) -> Value {
+        match value {
+            Value::String(s) => Value::String(numbering.text(set, &s).unwrap_or(s)),
+            Value::Array(items) => {
+                Value::Array(items.into_iter().map(|v| walk(set, numbering, v)).collect())
+            }
+            Value::Object(map) => {
+                // serde_json's map is ordered by key (no `preserve_order`): canonical.
+                let mut out = serde_json::Map::new();
+                for (key, v) in map {
+                    let key = numbering.text(set, &key).unwrap_or(key);
+                    let v = walk(set, numbering, v);
+                    out.insert(key, v);
+                }
+                Value::Object(out)
+            }
+            other => other,
+        }
+    }
+    walk(set, &mut Numbering::default(), value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::patterns::{BUILTINS, Pattern};
+    use super::*;
+    use serde_json::json;
+
+    fn set() -> PatternSet {
+        PatternSet::new(
+            vec![Pattern::user("emp", "EMP-[0-9]{6}", None).unwrap()],
+            BUILTINS.iter().map(Pattern::builtin).collect(),
+        )
+    }
+
+    const GH: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    const GH2: &str = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+    #[test]
+    fn same_value_same_placeholder_and_idempotent() {
+        let set = set();
+        let mut ph = Placeholders::default();
+        let text = format!("{GH} and EMP-123456 then {GH2} and {GH}");
+        let out = ph.redact(&set, &text).unwrap();
+        assert_eq!(
+            out,
+            "<redacted:github-token:1> and <redacted:emp:1> then \
+             <redacted:github-token:2> and <redacted:github-token:1>"
+        );
+        assert_eq!(
+            ph.redact(&set, &out),
+            None,
+            "placeholders are not re-matched"
+        );
+        assert_eq!(
+            ph.redact(&set, &format!("again {GH2}")).unwrap(),
+            "again <redacted:github-token:2>"
+        );
+        for c in ['"', '\\'] {
+            assert!(!out.contains(c));
+        }
+    }
+
+    #[test]
+    fn redacts_json_strings_and_keys() {
+        let set = set();
+        let mut ph = Placeholders::default();
+        let mut v = json!({"a": [GH, 1, {"b": format!("x {GH}.")}], GH: true});
+        assert!(ph.redact_json(&set, &mut v));
+        assert_eq!(
+            v,
+            json!({"a": ["<redacted:github-token:1>", 1, {"b": "x <redacted:github-token:1>."}],
+                   "<redacted:github-token:1>": true})
+        );
+        assert!(!ph.redact_json(&set, &mut v));
+    }
+
+    #[test]
+    fn recorded_placeholders_and_real_values_normalize_alike() {
+        let set = set();
+        let incoming = json!({"m": [GH, "EMP-000001", GH2, GH], "z": GH2});
+        // What the take holds, numbered in the order the recording met the values
+        // (here the opposite of canonical order).
+        let recorded = json!({"m": ["<redacted:github-token:7>", "<redacted:emp:2>",
+                                    "<redacted:github-token:4>", "<redacted:github-token:7>"],
+                              "z": "<redacted:github-token:4>"});
+        assert_eq!(
+            normalize_json(&set, incoming.clone()),
+            normalize_json(&set, recorded)
+        );
+        // Which values are equal still counts.
+        let wrong = json!({"m": ["<redacted:github-token:7>", "<redacted:emp:2>",
+                                 "<redacted:github-token:7>", "<redacted:github-token:7>"],
+                           "z": "<redacted:github-token:4>"});
+        assert_ne!(normalize_json(&set, incoming), normalize_json(&set, wrong));
+    }
+}
