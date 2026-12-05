@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/banner.svg" alt="retake: a vintage film reel unwinding film that a pair of scissors is cutting" width="100%">
+</p>
+
 # Retake
 
 Retake records real LLM API exchanges into "take" files and replays them
