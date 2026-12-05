@@ -53,7 +53,7 @@ pub struct RecordArgs {
     pub record_anthropic_url: Option<String>,
 
     /// Keep every error response as recorded. By default account errors (401, 402, 403)
-    /// refuse the recording, and transient errors (429, 500, 529, streams the provider
+    /// refuse the recording, and transient errors (429, any 5xx, streams the provider
     /// cut off) are dropped when retried successfully and otherwise refuse it.
     #[arg(
         long,

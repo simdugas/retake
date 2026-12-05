@@ -3,12 +3,13 @@
 //! Every recorded exchange is classified when it completes:
 //!
 //! - *Account errors* (`401`, `402`, `403`) refuse the recording.
-//! - *Transient errors* (`429`, `500`, `529`, streams the provider cut off,
-//!   `upstream_error`, and requests that failed to reach the provider) are dropped from the take when the same request (method, path,
-//!   query and canonical body) is later retried successfully, and listed in the summary.
-//!   If no successful retry follows, the recording is refused.
-//! - Everything else is kept as recorded: other `4xx` (request errors a test may cover),
-//!   other `5xx` (not named by the ADR), and streams the client closed.
+//! - *Transient errors* (`429`, every `5xx`, streams the provider cut off
+//!   (`upstream_error`), and requests that failed to reach the provider) are dropped from
+//!   the take when the same request (method, path, query and canonical body) is later
+//!   retried successfully, and listed in the summary. If no successful retry follows, the
+//!   recording is refused.
+//! - Everything else is kept as recorded: other `4xx` (request errors a test may cover)
+//!   and streams the client closed.
 //!
 //! Superseded exchanges are not held in memory until their retry resolves: they are
 //! appended as usual, and a `dropped` record is appended once the retry succeeds
@@ -45,7 +46,7 @@ pub fn classify(status: u16, stream: Option<StreamOutcome>) -> ErrorClass {
     match (status, stream) {
         (_, Some(StreamOutcome::UpstreamError)) => ErrorClass::Transient,
         (401..=403, _) => ErrorClass::Account,
-        (429 | 500 | 529, _) => ErrorClass::Transient,
+        (429 | 500..=599, _) => ErrorClass::Transient,
         // A stream the client gave up on is kept, but is no proof of a good retry.
         (_, Some(StreamOutcome::ClientClosed)) => ErrorClass::Kept,
         (0..=399, _) => ErrorClass::Success,
@@ -254,8 +255,12 @@ mod tests {
             (400, None, Kept),
             (404, None, Kept),
             (413, None, Kept),
-            (502, None, Kept),
-            (503, None, Kept),
+            (501, None, Transient),
+            (502, None, Transient),
+            (503, None, Transient),
+            (504, None, Transient),
+            (599, None, Transient),
+            (600, None, Kept),
         ] {
             assert_eq!(classify(status, stream), want, "{status} {stream:?}");
         }
