@@ -335,10 +335,7 @@ impl Takes {
                 if let Some(parent) = path.parent() {
                     std::fs::create_dir_all(parent).map_err(|e| unusable(e.into()))?;
                 }
-                let header = TakeHeader {
-                    recorded_at: SystemTime::now(),
-                    test_id: Some(test_id.to_owned()),
-                };
+                let header = TakeHeader::new(SystemTime::now(), Some(test_id.to_owned()));
                 let writer = store.create(&path, &header).map_err(unusable)?;
                 let errors = (!allow_errors)
                     .then(|| Arc::new(Mutex::new(ErrorTracker::expecting(expect_errors))));

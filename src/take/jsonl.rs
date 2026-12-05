@@ -3,7 +3,7 @@
 //! One record per line:
 //!
 //! ```text
-//! {"type":"header","format":1,"test_id":"_main","recorded_at":"2026-12-04T10:00:00.000Z"}
+//! {"type":"header","format":1,"test_id":"_main","recorded_at":"2026-12-04T10:00:00.000Z","retake_version":"0.1.0"}
 //! {"type":"request","exchange":0,"provider":"anthropic","method":"POST","path":"/v1/messages","headers":[["content-type","application/json"]],"body":{...}}
 //! {"type":"response","exchange":0,"status":200,"headers":[["content-type","application/json"]],"body":{...}}
 //! {"type":"footer","run_exit":0}
@@ -53,6 +53,12 @@
 //! `body_withheld` (`{"withheld":"sha256:…","bytes":N,"media_type":…}`), or, opted in
 //! with `--allow-unscanned`, as `body_text` / `body_base64`; the header then carries
 //! `allow_unscanned` and the footer lists each such part in `unscanned`.
+//!
+//! Versioning (ADR 0011): the reader ignores fields it does not know and refuses record
+//! types it does not know; the header's `format` is checked first, by
+//! [`super::format::readable`], before any other record is read. The header's
+//! `retake_version` (ADR 0010 item 1) is optional on read: takes recorded before it
+//! existed lack it. The schema of every record is `schema/take-v1.schema.json`.
 
 use super::{
     ExchangeId, Leftover, RunExit, Sealed, StreamId, Take, TakeFooter, TakeHeader, TakeStore,
@@ -80,7 +86,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Version of the record schema written in the header.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = super::format::CURRENT;
 
 /// `test_id` value of a take recorded without a test-runner plugin (ADR 0002 item 6).
 pub const MAIN_TEST_ID: &str = "_main";
@@ -88,12 +94,16 @@ pub const MAIN_TEST_ID: &str = "_main";
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 enum Record {
     Header {
         format: u32,
         test_id: String,
         recorded_at: String,
+        /// The Retake version that recorded the take (ADR 0010 item 1); absent in takes
+        /// recorded before it existed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retake_version: Option<String>,
         /// `--allow-unscanned` media ranges in force while recording (ADR 0005 item 9).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         allow_unscanned: Vec<String>,
@@ -173,7 +183,6 @@ fn stored_run_exit(r: RunExit) -> Option<i32> {
 
 /// A part stored unscanned, as listed in the footer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct StoredUnscanned {
     exchange: usize,
     record: String,
@@ -770,6 +779,8 @@ fn header_record(header: &TakeHeader, allow_unscanned: Vec<String>) -> anyhow::R
             .clone()
             .unwrap_or_else(|| MAIN_TEST_ID.to_owned()),
         recorded_at: format_time(header.recorded_at)?,
+        // ADR 0011 item 5: always the Retake writing it, whatever `header` says.
+        retake_version: Some(super::format::RETAKE_VERSION.to_owned()),
         allow_unscanned,
     })
 }
@@ -796,6 +807,7 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
     let mut dropped: BTreeMap<usize, usize> = BTreeMap::new();
     let mut footer = None;
     let mut allow_unscanned = Vec::new();
+    let mut format = FORMAT_VERSION;
 
     let mut line = Vec::new();
     let mut number = 0;
@@ -813,16 +825,25 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
         if footer.is_some() {
             bail!("line {number}: records after the footer");
         }
+        if header.is_none() {
+            // ADR 0011: the format decides how the rest is read, so it is checked before
+            // the header is read as a format-1 record.
+            format = header_format(text).with_context(|| format!("line {number}"))?;
+        }
         let record: Record = match serde_json::from_slice(text) {
             Ok(r) => r,
-            Err(_) if !complete => break,
-            Err(e) => bail!("line {number}: {e}"),
+            Err(e) => match super::format::unknown_record_type(text) {
+                Some(refusal) => bail!("line {number}: {refusal}"),
+                None if !complete => break,
+                None => bail!("line {number}: {e}"),
+            },
         };
         match record {
             Record::Header {
-                format,
+                format: _,
                 test_id,
                 recorded_at,
+                retake_version,
                 allow_unscanned: allowed,
             } => {
                 allow_unscanned = allowed
@@ -833,13 +854,11 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
                 if number != 1 {
                     bail!("line {number}: header record must be the first line");
                 }
-                if format != FORMAT_VERSION {
-                    bail!("unsupported take format {format} (this retake reads {FORMAT_VERSION})");
-                }
                 header = Some(TakeHeader {
                     recorded_at: parse_time(&recorded_at)
                         .with_context(|| format!("line {number}: recorded_at"))?,
                     test_id: (test_id != MAIN_TEST_ID).then_some(test_id),
+                    retake_version,
                 });
             }
             Record::Request {
@@ -995,12 +1014,34 @@ fn parse(mut reader: impl BufRead) -> anyhow::Result<Take> {
     }
     Ok(Take {
         header,
+        format,
         allow_unscanned,
         exchanges,
         footer,
         unfinished_streams,
         dropped_exchanges,
     })
+}
+
+/// The format of the take whose first line is `line`, if this Retake reads it (ADR 0011
+/// items 3–4). A first line that is not a header is left to the record parser.
+fn header_format(line: &[u8]) -> anyhow::Result<u32> {
+    let Ok(Value::Object(header)) = serde_json::from_slice::<Value>(line) else {
+        return Ok(FORMAT_VERSION);
+    };
+    if header.get("type").and_then(Value::as_str) != Some("header") {
+        return Ok(FORMAT_VERSION);
+    }
+    let Some(format) = header.get("format").and_then(Value::as_u64) else {
+        return Ok(FORMAT_VERSION);
+    };
+    let format = u32::try_from(format).unwrap_or(u32::MAX);
+    let by = header.get("retake_version").and_then(Value::as_str);
+    match super::format::readable(format, by)? {
+        super::format::Readable::Current => Ok(format),
+        // A format-2 Retake converts the previous format's records here.
+        super::format::Readable::Previous(previous) => Ok(previous),
+    }
 }
 
 /// A response being rebuilt from its records.
@@ -1128,6 +1169,7 @@ mod tests {
         TakeHeader {
             recorded_at: at,
             test_id: None,
+            retake_version: None,
         }
     }
 
@@ -1208,6 +1250,7 @@ mod tests {
         let header = TakeHeader {
             recorded_at: UNIX_EPOCH + Duration::from_secs(1),
             test_id: Some(id.to_owned()),
+            retake_version: None,
         };
         let mut w = JsonlTakeStore::default().create(&path, &header).unwrap();
         assert_eq!(w.exchanges(), 0);
@@ -1228,6 +1271,7 @@ mod tests {
         let session = TakeHeader {
             recorded_at: UNIX_EPOCH,
             test_id: Some(crate::take::SESSION_TEST_ID.to_owned()),
+            retake_version: None,
         };
         assert!(session.is_shared());
         assert!(header_record(&header, Vec::new()).is_ok());
@@ -1530,6 +1574,70 @@ mod tests {
         std::fs::write(&path, [0x28, 0xB5, 0x2F, 0xFD, 0]).unwrap();
         let err = JsonlTakeStore::default().load(&path).unwrap_err();
         assert!(err.to_string().contains("compressed"));
+    }
+
+    const OLD_HEADER: &str = r#"{"type":"header","format":1,"test_id":"_main","recorded_at":"2026-12-04T10:00:00.000Z"}"#;
+
+    #[test]
+    fn writes_the_retake_version_and_reads_takes_without_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("_main.take");
+        let w = JsonlTakeStore::default()
+            .create(&path, &header(UNIX_EPOCH))
+            .unwrap();
+        w.finish(&TakeFooter::run_exit(0)).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let first: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        assert_eq!(first["retake_version"], env!("CARGO_PKG_VERSION"));
+        let take = JsonlTakeStore::default().load(&path).unwrap();
+        assert_eq!(
+            take.header.retake_version.as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(take.format, 1);
+
+        let old = format!("{OLD_HEADER}\n{{\"type\":\"footer\",\"run_exit\":0}}\n");
+        let take = parse(old.as_bytes()).unwrap();
+        assert_eq!(take.header.retake_version, None);
+    }
+
+    #[test]
+    fn ignores_unknown_fields_and_refuses_unknown_record_types() {
+        let extra = r#"{"type":"header","format":1,"test_id":"_main","recorded_at":"2026-12-04T10:00:00.000Z","future":{"x":1}}
+{"type":"request","exchange":0,"provider":"anthropic","method":"POST","path":"/v1/messages","headers":[],"body":{"a":1},"note":"new"}
+{"type":"response","exchange":0,"status":200,"headers":[],"body":{"b":2},"latency_ms":3}
+{"type":"footer","run_exit":0,"host_hint":null}
+"#;
+        let take = parse(extra.as_bytes()).unwrap();
+        assert_eq!(take.exchanges.len(), 1);
+
+        let unknown = format!(
+            "{OLD_HEADER}\n{{\"type\":\"resource\",\"exchange\":0}}\n{{\"type\":\"footer\",\"run_exit\":0}}\n"
+        );
+        let err = format!("{:#}", parse(unknown.as_bytes()).unwrap_err());
+        assert!(
+            err.contains("line 2: unknown record type \"resource\""),
+            "{err}"
+        );
+        // Even as an unterminated last line, an unknown type is refused, not dropped.
+        let cut = format!("{OLD_HEADER}\n{{\"type\":\"resource\"}}");
+        assert!(parse(cut.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn refuses_newer_formats_naming_both_versions() {
+        let newer = r#"{"type":"header","format":3,"retake_version":"0.6.0","renamed":true}
+{"type":"footer","run_exit":0}
+"#;
+        let err = format!("{:#}", parse(newer.as_bytes()).unwrap_err());
+        assert!(
+            err.contains("recorded with format 3 by Retake 0.6.0; this is Retake"),
+            "{err}"
+        );
+        assert!(
+            err.contains("which reads format 1; upgrade Retake"),
+            "{err}"
+        );
     }
 
     fn stream_event(ms: u64, event: Option<&str>, data: Option<&str>) -> StreamEvent {

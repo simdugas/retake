@@ -739,7 +739,9 @@ mod tests {
             header: TakeHeader {
                 recorded_at: SystemTime::now(),
                 test_id: test_id.map(str::to_owned),
+                retake_version: None,
             },
+            format: crate::take::format::CURRENT,
             allow_unscanned: Vec::new(),
             footer: Some(crate::take::TakeFooter::run_exit(0)),
             unfinished_streams: 0,
@@ -988,7 +990,9 @@ mod rule_tests {
             header: TakeHeader {
                 recorded_at: SystemTime::now(),
                 test_id: test_id.map(str::to_owned),
+                retake_version: None,
             },
+            format: crate::take::format::CURRENT,
             allow_unscanned: Vec::new(),
             footer: Some(crate::take::TakeFooter::run_exit(0)),
             unfinished_streams: 0,

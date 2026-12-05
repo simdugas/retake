@@ -285,6 +285,7 @@ mod tests {
         let header = TakeHeader {
             recorded_at: SystemTime::now(),
             test_id: Some(test_id.to_owned()),
+            retake_version: None,
         };
         let mut w = JsonlTakeStore::default().create(&path, &header).unwrap();
         for (request, response) in exchanges {

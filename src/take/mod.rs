@@ -14,6 +14,7 @@
 //!   after the wrapped command has exited.
 //! - replay: [`TakeStore::load`] once at run start; the result goes to the matcher.
 
+pub mod format;
 pub mod jsonl;
 
 use crate::exchange::{Exchange, Headers, Request, StreamEnd, StreamEvent};
@@ -30,9 +31,21 @@ pub struct TakeHeader {
     pub recorded_at: SystemTime,
     /// The runner's full test ID (ADR 0002 item 3). `None` for `_main.take`.
     pub test_id: Option<String>,
+    /// The Retake version that recorded the take (ADR 0010 item 1). `None` when unknown:
+    /// takes recorded before the field existed lack it, and are never stale by version.
+    pub retake_version: Option<String>,
 }
 
 impl TakeHeader {
+    /// The header of a take this Retake records now.
+    pub fn new(recorded_at: SystemTime, test_id: Option<String>) -> TakeHeader {
+        TakeHeader {
+            recorded_at,
+            test_id,
+            retake_version: Some(format::RETAKE_VERSION.to_owned()),
+        }
+    }
+
     /// Whether this is a shared take (`_main.take`, `_session.take`) rather than one
     /// test's take: unused exchanges in it warn instead of failing (ADR 0007 item 9).
     pub fn is_shared(&self) -> bool {
@@ -136,6 +149,9 @@ pub enum RunExit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Take {
     pub header: TakeHeader,
+    /// The take's format version (ADR 0011). A take in the previous format is read like
+    /// the current one; callers warn about it.
+    pub format: u32,
     /// `--allow-unscanned` media ranges the take was recorded with (ADR 0005 item 9):
     /// replay withholds incoming requests the same way before matching.
     pub allow_unscanned: Vec<crate::redact::body::MediaRange>,
