@@ -94,6 +94,9 @@ fn served(dir: &Path, i: usize) -> Value {
     serde_json::from_slice(&std::fs::read(dir.join(format!("rep{i}.out"))).unwrap()).unwrap()
 }
 
+const KEY1: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+const KEY2: &str = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
 const TOOLS_AB: &str = r#"[{"name": "a", "input_schema": {}}, {"name": "b", "input_schema": {}}]"#;
 
 fn agent_turn(system: &str, tool_result: &str, tools: &str, text: &str) -> Value {
@@ -137,6 +140,11 @@ async fn built_ins_hide_run_to_run_noise_and_the_summary_counts_them() {
         base("s", "ok", TOOLS_AB, "four"),
         // Exactly the same.
         base("s", "ok", TOOLS_AB, "five"),
+        // Secrets: the second request is recorded as "<redacted:github-token:2> and
+        // <redacted:github-token:1>" (numbered per take) and compared as ":1 and :2"
+        // (numbered per request). Only redaction differs, so both count as exact.
+        base("s", "ok", TOOLS_AB, KEY1),
+        base("s", "ok", TOOLS_AB, &format!("{KEY2} and {KEY1}")),
     ];
     record(d, &recorded).await;
 
@@ -152,15 +160,17 @@ async fn built_ins_hide_run_to_run_noise_and_the_summary_counts_them() {
         base("line 1\nline 2", "ok", TOOLS_AB, "three"),
         base("s", "ok", tools_ba, "four"),
         base("s", "ok", TOOLS_AB, "five"),
+        base("s", "ok", TOOLS_AB, KEY1),
+        base("s", "ok", TOOLS_AB, &format!("{KEY2} and {KEY1}")),
     ];
     let (out, err) = replay(d, &sent, &["--verbose"]);
     assert!(out.status.success(), "{err}");
-    for i in 0..5 {
+    for i in 0..7 {
         assert_eq!(served(d, i)["id"], format!("msg_{i}"));
     }
     assert!(
         err.contains(
-            "retake: matches: 1 exact, 4 with rules (crlf 1, embedded-json 1, \
+            "retake: matches: 3 exact, 4 with rules (crlf 1, embedded-json 1, \
              iso-timestamp 1, unordered-tool-definitions 1, uuid 1)"
         ),
         "{err}"
@@ -176,8 +186,9 @@ async fn built_ins_hide_run_to_run_noise_and_the_summary_counts_them() {
         ),
         "{err}"
     );
-    // Rules that never fired are not mentioned.
+    // Rules that never fired are not mentioned, nor is redaction.
     assert!(!err.contains("temp-path"), "{err}");
+    assert!(!err.contains("redaction"), "{err}");
 
     // Without --verbose the hidden differences are not printed.
     let (out, err) = replay(d, &sent, &[]);
