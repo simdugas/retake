@@ -7,10 +7,12 @@
 //! - [`rewrite`]: the one routine every caller uses to scan a string. It skips text that
 //!   is already a placeholder, so redacting twice changes nothing and a placeholder is
 //!   never matched again.
-//! - [`normalize_json`]: the matching side. On replay the client sends the real secret
+//! - The matching side lives in [`crate::matcher::pipeline`], where redaction is one
+//!   built-in rule (ADR 0007 item 16a): on replay the client sends the real secret
 //!   again; both the recorded and the incoming request are rewritten so that each
 //!   distinct secret (or placeholder) becomes `<redacted:NAME:N>`, numbered by first
 //!   appearance in canonical order within that request (ADR 0008 items 2–3 and 15).
+//!   [`normalize_json`] runs it with redaction alone.
 
 pub mod body;
 pub mod patterns;
@@ -216,27 +218,12 @@ impl Numbering {
 /// The same function runs on the recorded and the incoming request, so a recorded
 /// `<redacted:x:3>` and the real value it stood for compare equal, as long as the same
 /// values are equal on both sides.
+///
+/// This is the matcher's pipeline (ADR 0008 item 15) with redaction as its only rule.
 pub fn normalize_json(set: &PatternSet, value: Value) -> Value {
-    fn walk(set: &PatternSet, numbering: &mut Numbering, value: Value) -> Value {
-        match value {
-            Value::String(s) => Value::String(numbering.text(set, &s).unwrap_or(s)),
-            Value::Array(items) => {
-                Value::Array(items.into_iter().map(|v| walk(set, numbering, v)).collect())
-            }
-            Value::Object(map) => {
-                // serde_json's map is ordered by key (no `preserve_order`): canonical.
-                let mut out = serde_json::Map::new();
-                for (key, v) in map {
-                    let key = numbering.text(set, &key).unwrap_or(key);
-                    let v = walk(set, numbering, v);
-                    out.insert(key, v);
-                }
-                Value::Object(out)
-            }
-            other => other,
-        }
-    }
-    walk(set, &mut Numbering::default(), value)
+    crate::matcher::pipeline::Pipeline::redaction_only(set.clone())
+        .run(value, None)
+        .body
 }
 
 #[cfg(test)]

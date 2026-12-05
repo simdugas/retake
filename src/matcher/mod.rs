@@ -8,6 +8,7 @@
 //! calls [`Matcher::finish`] once after the wrapped command has exited.
 
 pub mod content;
+pub mod pipeline;
 pub mod rules;
 pub mod select;
 
