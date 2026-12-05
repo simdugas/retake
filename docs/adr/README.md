@@ -15,5 +15,6 @@ Status values: Proposed → Accepted → (Superseded by NNNN | Deprecated).
 | [0006](0006-plugin-proxy-control-protocol.md) | Plugin–proxy control protocol | Accepted |
 | [0007](0007-identity-and-replay-matching.md) | Identity and replay matching | Accepted |
 | [0008](0008-matcher-normalization-rules.md) | Matcher normalization rules | Accepted |
+| [0009](0009-binary-content.md) | Binary content | Accepted |
 
 Working notes and open questions: [decision-log.md](decision-log.md).
