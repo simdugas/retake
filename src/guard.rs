@@ -1,4 +1,5 @@
-//! Confirmation before a recording run replaces `_main.take` (ADR 0002 item 6).
+//! Confirmation before a recording run replaces `_main.take` (ADR 0002 item 6) or
+//! re-records `_session.take` while it has dependents (ADR 0007 item 12).
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -38,12 +39,22 @@ pub fn ask(
     input: &mut impl BufRead,
     out: &mut impl Write,
 ) -> std::io::Result<bool> {
-    write!(
-        out,
+    let prompt = format!(
         "retake: this recording run will replace {} (recordings of tests not run now are lost).\n\
          Replace it? [y/N] ",
         existing.display()
-    )?;
+    );
+    confirm(&prompt, input, out)
+}
+
+/// Writes `prompt` on `out` and reads a yes/no answer from `input`. Anything but
+/// `y`/`yes` is no.
+pub fn confirm(
+    prompt: &str,
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+) -> std::io::Result<bool> {
+    write!(out, "{prompt}")?;
     out.flush()?;
     let mut answer = String::new();
     input.read_line(&mut answer)?;

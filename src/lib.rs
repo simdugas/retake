@@ -4,6 +4,7 @@
 //! Module map:
 //! - [`cli`], [`app`]: the `retake` commands.
 //! - [`dependents`] (ADR 0007 item 12): test takes using IDs from `_session.take`.
+//! - [`finalize`]: end-of-run finalization and `retake finalize` (ADR 0007 item 12).
 //! - [`leftovers`]: `retake clean` and `retake init` (ADR 0003 item 5).
 //! - [`proxy`], [`headers`], [`child`]: the local proxy and the wrapped command.
 //! - [`sse`], [`stream`] (ADR 0004): server-sent events, and recording and replaying
@@ -21,6 +22,7 @@ pub mod control;
 pub mod dependents;
 pub mod errors;
 pub mod exchange;
+pub mod finalize;
 pub mod guard;
 pub mod headers;
 pub mod leftovers;

@@ -27,6 +27,11 @@ pub enum Command {
     /// recording or an unfinished end-of-run finalization) under the takes directory,
     /// listing each one.
     Clean(CleanArgs),
+    /// Finish a recording run that crashed while `_session.take` had dependents: rename
+    /// the `.partial` files it left (completing `_session.take.partial`) if every
+    /// dependent test was re-recorded, as the run would have at its end; otherwise rename
+    /// nothing and list the tests that must be included.
+    Finalize(FinalizeArgs),
     /// Set up a project for Retake: add `*.take.partial` to `.gitignore` in the current
     /// directory (creating it if needed). Running it again changes nothing.
     Init,
@@ -40,6 +45,17 @@ pub struct CleanArgs {
     /// List the files that would be removed without removing them.
     #[arg(long, short = 'n')]
     pub dry_run: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct FinalizeArgs {
+    #[command(flatten)]
+    pub takes: TakesDirArg,
+
+    /// Configuration file, for the redaction patterns of the final secret scan. Default:
+    /// `retake.toml` in the current directory, if there is one.
+    #[arg(long, env = "RETAKE_CONFIG", value_name = "FILE")]
+    pub config: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
