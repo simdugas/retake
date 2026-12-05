@@ -433,3 +433,45 @@ wait
     let (status, _) = read(&work, "a");
     assert_eq!(status, "200", "the client still gets its response");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_without_any_take_fails_before_running_the_command() {
+    let (_dir, takes, work) = work_dirs();
+    // Neither a missing directory nor one holding only a leftover `.partial` has a take.
+    for partial in [false, true] {
+        if partial {
+            std::fs::create_dir_all(takes.join("t.py")).unwrap();
+            std::fs::write(takes.join("t.py/test_x.take.partial"), b"{}\n").unwrap();
+        }
+        let out = run(sh(&mut retake("replay", &takes, &work, "touch ran\n")));
+        assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+        assert!(stderr(&out).contains("cannot load"), "{}", stderr(&out));
+        assert!(!work.join("ran").exists(), "the command must not run");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_with_only_per_test_takes_runs_without_main_take() {
+    let upstream = echo_upstream(Duration::ZERO).await;
+    let (_dir, takes, work) = work_dirs();
+    let script = r#"
+touch ran
+ctl hello /_retake/hello
+begin b t.py::test_x
+ask a t.py::test_x one
+end e t.py::test_x passed
+"#;
+    let mut cmd = retake("record", &takes, &work, script);
+    cmd.arg("--record-anthropic-url").arg(upstream.uri());
+    assert!(run(sh(&mut cmd)).status.success());
+    assert!(!takes.join("_main.take").exists());
+    std::fs::remove_file(work.join("ran")).unwrap();
+
+    drop(upstream);
+    let out = run(sh(&mut retake("replay", &takes, &work, script)));
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(work.join("ran").exists());
+    let (status, body) = read(&work, "a");
+    assert_eq!(status, "200");
+    assert_eq!(body["content"][0]["text"], "re: one");
+}

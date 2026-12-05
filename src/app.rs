@@ -221,9 +221,10 @@ async fn record(args: RecordArgs, backends: &Backends) -> anyhow::Result<i32> {
 
 async fn replay(args: ReplayArgs, backends: &Backends) -> anyhow::Result<i32> {
     let path = take_path(&args.common);
-    // A run with a test-runner plugin may have no `_main.take`; without a plugin its
-    // absence is reported after the command.
-    let main = if path.exists() {
+    // A run with a test-runner plugin may have no `_main.take`; its absence is then
+    // reported after the command. With no take at all in the directory, nothing can be
+    // replayed: fail before running the command, as without a plugin.
+    let main = if path.exists() || !has_any_take(&args.common.takes_dir) {
         Some(load_main(&path, backends)?)
     } else {
         None
@@ -308,6 +309,22 @@ async fn replay(args: ReplayArgs, backends: &Backends) -> anyhow::Result<i32> {
         code,
         report.failed || run.failed || failed_requests > 0,
     ))
+}
+
+/// Whether `dir` holds any take file (`*.take`, at any depth). `.partial` files do not
+/// count.
+fn has_any_take(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(t) if t.is_dir() => has_any_take(&path),
+            Ok(_) => path.extension().is_some_and(|e| e == "take"),
+            Err(_) => false,
+        }
+    })
 }
 
 /// Loads `_main.take` for replay, with its warnings.
@@ -404,6 +421,19 @@ fn confirm_replace(path: &Path, assume_yes: bool, interactive: bool) -> anyhow::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_takes_at_any_depth_but_not_partials() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!has_any_take(&dir.path().join("missing")));
+        assert!(!has_any_take(dir.path()));
+        let nested = dir.path().join("t.py/test_x");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("case-a.take.partial"), b"").unwrap();
+        assert!(!has_any_take(dir.path()));
+        std::fs::write(nested.join("case-a.take"), b"").unwrap();
+        assert!(has_any_take(dir.path()));
+    }
 
     #[test]
     fn retake_failure_only_overrides_success() {
