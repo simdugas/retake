@@ -7,7 +7,8 @@
 //! ([`crate::stream`]). In replay mode it goes to the [`Matcher`] and nothing touches the
 //! network.
 
-use crate::errors::{Observed, SharedErrors, classify};
+use crate::control::{self, InFlight, Route, Sink, Takes};
+use crate::errors::{Observed, classify};
 use crate::exchange::{Exchange, Provider, Request, Response, ResponseBody, StreamOutcome};
 use crate::headers;
 use crate::matcher::{Matched, Matcher, NoMatch, NoMatchKind};
@@ -48,13 +49,9 @@ pub enum Mode {
     Record {
         client: reqwest::Client,
         upstreams: Upstreams,
-        writer: SharedWriter,
-        /// Error tracking (ADR 0003 item 4); `None` with `--allow-errors`.
-        errors: Option<SharedErrors>,
     },
     /// Replay holds no HTTP client at all, so it cannot contact the network.
     Replay {
-        matcher: SharedMatcher,
         /// How recorded streams are paced (ADR 0004 item 4).
         pacing: Pacing,
     },
@@ -91,14 +88,17 @@ pub struct ProxyState {
     /// Set when [`Proxy::stop`] gives up on in-flight requests. Streams cut off by that
     /// are left unfinished in the take, so readers drop them (ADR 0003 item 6).
     pub abandoned: AtomicBool,
+    /// Where each request's exchange goes or comes from, and the plugin protocol.
+    pub takes: Arc<Takes>,
 }
 
 impl ProxyState {
-    pub fn new(mode: Mode) -> ProxyState {
+    pub fn new(mode: Mode, takes: Arc<Takes>) -> ProxyState {
         ProxyState {
             mode,
             counters: Counters::default(),
             abandoned: AtomicBool::new(false),
+            takes,
         }
     }
 }
@@ -171,6 +171,20 @@ async fn handle(
 ) -> axum::response::Response {
     let (parts, body) = req.into_parts();
 
+    let body = match axum::body::to_bytes(body, usize::MAX).await {
+        Ok(b) => b,
+        Err(e) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "retake_bad_request",
+                &format!("could not read request body: {e}"),
+            );
+        }
+    };
+    if parts.uri.path().starts_with("/_retake/") {
+        return control::handle(&state.takes, &parts, &body).await;
+    }
+
     let Some((provider, path)) = route(parts.uri.path()) else {
         return error_response(
             StatusCode::NOT_FOUND,
@@ -183,14 +197,26 @@ async fn handle(
     };
     let query = parts.uri.query().map(str::to_owned);
 
-    let body = match axum::body::to_bytes(body, usize::MAX).await {
-        Ok(b) => b,
-        Err(e) => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "retake_bad_request",
-                &format!("could not read request body: {e}"),
-            );
+    let test = match parts.headers.get(control::TEST_HEADER) {
+        None => None,
+        Some(v) => match control::decode_test_header(v.as_bytes()) {
+            Some(id) => Some(id),
+            None => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "retake_bad_request",
+                    &format!("invalid {} header", control::TEST_HEADER),
+                );
+            }
+        },
+    };
+    let what = format!("{} {path}", parts.method);
+    let (sink, inflight) = match state.takes.route(test.as_deref(), &what) {
+        Route::Take { sink, inflight } => (sink, inflight),
+        Route::Refuse(status, error_type, message) => {
+            eprintln!("retake: refused {what}: {message}");
+            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
+            return error_response(status, error_type, &message);
         }
     };
 
@@ -203,22 +229,54 @@ async fn handle(
         body,
     };
 
-    match &state.mode {
-        Mode::Record {
-            client,
-            upstreams,
-            writer,
-            errors,
-        } => {
+    let response = match (&state.mode, sink) {
+        (Mode::Record { client, upstreams }, Sink::Record { writer, errors }) => {
             let ctx = RecordContext {
-                writer: Arc::clone(writer),
+                writer,
                 state: Arc::clone(&state),
-                errors: errors.clone(),
+                errors,
             };
             record(ctx, client, upstreams, &parts, request).await
         }
-        Mode::Replay { matcher, pacing } => replay(&state.counters, matcher, *pacing, request),
-    }
+        (Mode::Replay { pacing }, Sink::Replay { matcher, missing }) => {
+            let (response, matched) = match &matcher {
+                Some(m) => replay(&state.counters, m, *pacing, request),
+                None => {
+                    bump(&state.counters.unmatched);
+                    eprintln!("retake: no recorded response for {what}: {missing}");
+                    let response =
+                        error_response(StatusCode::BAD_REQUEST, "retake_no_match", &missing);
+                    (response, false)
+                }
+            };
+            if !matched {
+                Takes::no_match(&inflight);
+            }
+            response
+        }
+        _ => internal_error("take does not fit the run's mode"),
+    };
+    hold(response, inflight)
+}
+
+/// Keeps `inflight` (the test's in-flight count) until the response body is done or
+/// dropped, so `test/end` waits for streams too (ADR 0006 item 11).
+fn hold(
+    response: axum::response::Response,
+    inflight: Option<InFlight>,
+) -> axum::response::Response {
+    use futures_util::StreamExt;
+    let Some(guard) = inflight else {
+        return response;
+    };
+    let (parts, body) = response.into_parts();
+    // The stream is dropped before the closure holding the guard, so a recorder that
+    // writes on drop (client closed) finishes before the test counts as idle.
+    let body = body.into_data_stream().map(move |chunk| {
+        let _held = &guard;
+        chunk
+    });
+    axum::response::Response::from_parts(parts, Body::from_stream(body))
 }
 
 /// Splits `/anthropic/v1/messages` into the provider and `/v1/messages`.
@@ -450,15 +508,21 @@ async fn append(ctx: &RecordContext, exchange: Exchange) {
     }
 }
 
+/// The recorded response for `request`, and whether there was one.
 fn replay(
     counters: &Counters,
     matcher: &SharedMatcher,
     pacing: Pacing,
     request: Request,
-) -> axum::response::Response {
+) -> (axum::response::Response, bool) {
     let result = match matcher.lock() {
         Ok(mut m) => m.find(&request),
-        Err(_) => return internal_error("matcher is unusable after an earlier panic"),
+        Err(_) => {
+            return (
+                internal_error("matcher is unusable after an earlier panic"),
+                false,
+            );
+        }
     };
     match result {
         Ok(Matched { response, warnings }) => {
@@ -466,7 +530,7 @@ fn replay(
             for w in warnings {
                 eprintln!("retake: warning: {w}");
             }
-            recorded_response(response, pacing)
+            (recorded_response(response, pacing), true)
         }
         Err(NoMatch { kind, message }) => {
             let error_type = match kind {
@@ -483,7 +547,10 @@ fn replay(
                 "retake: no recorded response for {} {} ({error_type}):\n{message}",
                 request.method, request.path
             );
-            error_response(StatusCode::BAD_REQUEST, error_type, &message)
+            (
+                error_response(StatusCode::BAD_REQUEST, error_type, &message),
+                false,
+            )
         }
     }
 }

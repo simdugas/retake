@@ -715,7 +715,7 @@ fn open_stream(
 }
 
 /// `2026-12-04T10:00:00.123Z` (UTC, millisecond precision).
-fn format_time(t: SystemTime) -> anyhow::Result<String> {
+pub fn format_time(t: SystemTime) -> anyhow::Result<String> {
     let since = t.duration_since(UNIX_EPOCH).context("time before 1970")?;
     let secs = since.as_secs() as i64;
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));

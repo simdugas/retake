@@ -42,9 +42,13 @@ const HOP_BY_HOP: &[&str] = &[
 /// Whether a header must not be forwarded as-is from client to upstream.
 ///
 /// Besides hop-by-hop headers, `host` is dropped (the client resolves the upstream's) and
-/// `accept-encoding` is dropped so the proxy can set `identity` instead.
+/// `accept-encoding` is dropped so the proxy can set `identity` instead. The test-ID
+/// header (ADR 0006 item 10) is Retake's and never reaches the provider.
 pub fn is_dropped_from_request(name: &str) -> bool {
-    HOP_BY_HOP.contains(&name) || name == "host" || name == "accept-encoding"
+    HOP_BY_HOP.contains(&name)
+        || name == "host"
+        || name == "accept-encoding"
+        || name == crate::control::TEST_HEADER
 }
 
 /// Whether a header must not be copied from the upstream response to the client.
