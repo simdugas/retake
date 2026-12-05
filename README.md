@@ -543,12 +543,15 @@ withheld:
   type `retake_withheld`, and the run fails (exit 1) as for an unmatched request; the
   replay summary counts it as withheld (with a test-runner plugin, the test that made the
   request fails). Replay never serves stand-in content for a withheld body. A JSON
-  response with an unscannable base64 block is withheld whole.
+  response with an unscannable base64 block is withheld whole. In a streamed response,
+  such a block is withheld in its `event` record (hash and size only) and the whole
+  stream is withheld on replay; the client still gets every event as it arrives while
+  recording.
 - **`--allow-unscanned <media types>`** (`RETAKE_ALLOW_UNSCANNED`), e.g.
   `--allow-unscanned 'image/*,application/pdf'`, stores matching content without
-  scanning it, in blob files (see [Blobs](#blobs)). The take's header lists the media
+  scanning it, in blob files (see [Blobs](#blobs)), in streamed events too. The take's header lists the media
   ranges, and its footer lists every part stored unscanned (`unscanned`: exchange,
-  `request` or `response`, JSON Pointer, media type, size, blob hash), so reviewers can
+  `request`, `response` or `event`, JSON Pointer, media type, size, blob hash), so reviewers can
   see it.
 
 ### Text inside base64

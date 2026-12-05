@@ -17,6 +17,7 @@
 //! item 4). Errors make it exit 1; warnings do not, unless `--fail-on-stale` applies to
 //! a stale take.
 
+use crate::exchange::ResponseBody;
 use crate::leftovers::{PARTIAL_SUFFIX, files_ending};
 use crate::matcher::content::ContentMatcher;
 use crate::redact::policy::Policy;
@@ -362,6 +363,13 @@ fn check_blobs(blobs: &BlobDir, take: &Take) -> Vec<String> {
         for body in bodies.into_iter().flatten() {
             if let Ok(value) = serde_json::from_slice::<Value>(body) {
                 crate::take::blobs::references(&value, &mut refs);
+            }
+        }
+        if let ResponseBody::Stream(stream) = &exchange.response.body {
+            for data in stream.events.iter().filter_map(|e| e.data.as_deref()) {
+                if let Ok(value) = serde_json::from_str::<Value>(data) {
+                    crate::take::blobs::references(&value, &mut refs);
+                }
             }
         }
     }
