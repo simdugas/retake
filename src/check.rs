@@ -4,8 +4,9 @@
 //! any API, that:
 //! - every line parses and matches the JSON Schema of the take's format (ADR 0012 item 1),
 //!   and the format is one this Retake reads (ADR 0011);
-//! - the rules across lines hold (`schema/README.md`, ADR 0012 item 5) and the take has
-//!   a footer (ADR 0001 item 4);
+//! - the rules across lines hold (`schema/README.md`, ADR 0012 item 5: header first,
+//!   footer last, a response after its request, `dropped` naming existing exchanges)
+//!   and the take has a footer (ADR 0001 item 4);
 //! - every blob it refers to exists and matches its hash (ADR 0009 item 5; no take format
 //!   refers to blobs yet, see [`check_blobs`]);
 //! - the guard passes with the current `retake.toml` (ADR 0008 item 16);
@@ -183,6 +184,13 @@ fn check_take(path: &Path, policy: &Arc<Policy>, findings: &mut Vec<Finding>) {
     if !lines_ok(&bytes, &mut add) {
         return;
     }
+    let order = exchange_references(&bytes);
+    if !order.is_empty() {
+        for (line, message) in order {
+            add(Some(line), Severity::Error, "structure", message);
+        }
+        return;
+    }
     let take = match jsonl::parse_bytes(&bytes) {
         Ok(t) => t,
         Err(e) => return add(None, Severity::Error, "structure", format!("{e:#}")),
@@ -282,6 +290,63 @@ fn lines_ok(
         );
     }
     ok
+}
+
+/// ADR 0012 item 5: a `response` follows its exchange's `request`, and a `dropped`
+/// record's `exchange` and `retried_by` name exchanges that exist (have a request
+/// somewhere in the take). The reader tolerates other orders; `retake check` does not.
+/// Returns (line, problem) pairs. Lines are already known to be valid records.
+fn exchange_references(bytes: &[u8]) -> Vec<(usize, String)> {
+    let records: Vec<(usize, Value)> = bytes
+        .split(|b| *b == b'\n')
+        .enumerate()
+        .filter_map(|(n, line)| Some((n + 1, serde_json::from_slice(line.trim_ascii()).ok()?)))
+        .collect();
+    let kind = |v: &Value| {
+        v.get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    let number = |v: &Value, key: &str| v.get(key).and_then(Value::as_u64);
+    let all_requests: std::collections::BTreeSet<u64> = records
+        .iter()
+        .filter(|(_, v)| kind(v) == "request")
+        .filter_map(|(_, v)| number(v, "exchange"))
+        .collect();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut problems = Vec::new();
+    for (line, v) in &records {
+        match kind(v).as_str() {
+            "request" => {
+                seen.extend(number(v, "exchange"));
+            }
+            "response" => {
+                if let Some(n) = number(v, "exchange").filter(|n| !seen.contains(n)) {
+                    let why = if all_requests.contains(&n) {
+                        "comes before its request"
+                    } else {
+                        "has no request"
+                    };
+                    problems.push((*line, format!("the response of exchange {n} {why}")));
+                }
+            }
+            "dropped" => {
+                for key in ["exchange", "retried_by"] {
+                    if let Some(n) = number(v, key).filter(|n| !all_requests.contains(n)) {
+                        problems.push((
+                            *line,
+                            format!(
+                                "dropped record: {key} {n} names an exchange that does not exist"
+                            ),
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    problems
 }
 
 /// ADR 0009 item 5: every blob a take refers to exists under `_blobs/` and matches its

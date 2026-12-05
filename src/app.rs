@@ -148,7 +148,12 @@ fn ls(args: &crate::cli::LsArgs) -> anyhow::Result<i32> {
     } else {
         print!("{}", crate::ls::render(&listing));
     }
-    Ok(0)
+    // ADR 0010 item 7: everything readable is listed, then unreadable takes fail the run.
+    let unreadable = listing.takes.iter().filter(|t| t.error.is_some()).count();
+    if unreadable > 0 {
+        eprintln!("retake: {unreadable} take(s) could not be read; `retake check` says more");
+    }
+    Ok(i32::from(unreadable > 0))
 }
 
 /// `retake init` (ADR 0003 item 5).
