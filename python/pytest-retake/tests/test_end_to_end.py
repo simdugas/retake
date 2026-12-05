@@ -228,3 +228,73 @@ def test_without_retake(project: Path, upstream: MockUpstream):
     assert out.returncode == 4, out.stdout + out.stderr
     assert "RETAKE_REQUIRED is set but RETAKE_URL is not" in out.stderr
     assert upstream.requests and len(upstream.requests) == 2, "the strict run made no calls"
+
+
+SKIPS = """
+import os
+
+import anthropic
+import pytest
+
+CLIENT = anthropic.Anthropic()
+
+
+def ask(text):
+    reply = CLIENT.messages.create(
+        model="claude-test", max_tokens=16, messages=[{"role": "user", "content": text}]
+    )
+    return reply.content[0].text
+
+
+@pytest.mark.skipif(os.environ.get("SKIP") == "1", reason="skipped on request")
+def test_skipif():
+    assert ask("skipif") == "re: skipif"
+
+
+def test_midskip():
+    assert ask("before") == "re: before"
+    if os.environ.get("MIDSKIP") == "1":
+        pytest.skip("skipped after a request")
+    assert ask("after") == "re: after"
+
+
+@pytest.mark.xfail(strict=False)
+def test_xfail():
+    assert ask("xfail") == "re: xfail"
+    assert os.environ.get("XPASS") == "1"
+"""
+
+
+def test_skipped_tests_keep_their_takes(project: Path, upstream: MockUpstream):
+    (project / "tests" / "test_suite.py").write_text(SKIPS)
+    root = project / "tests/takes/tests/test_suite.py"
+    record = ("--record-anthropic-url", upstream.url)
+    env = clean_env(ANTHROPIC_API_KEY="sk-test")
+
+    # Everything runs; the xfail test passes unexpectedly (xpass), which is `passed`.
+    out = retake(project, "record", *record, env=dict(env, XPASS="1"))
+    assert out.returncode == 0, out.stdout + out.stderr
+    before = {
+        n: (root / f"{n}.take").read_bytes() for n in ("test_skipif", "test_midskip", "test_xfail")
+    }
+
+    # skipif before any request, a skip after one, and an expected failure: all keep
+    # their previous takes byte for byte.
+    out = retake(project, "record", *record, env=dict(env, SKIP="1", MIDSKIP="1"))
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "2 skipped, 1 xfailed" in out.stdout
+    for name, data in before.items():
+        assert (root / f"{name}.take").read_bytes() == data, name
+    assert "test_skipif.take: test skipped; recording discarded, previous take kept" in out.stderr
+    assert "test_midskip.take: test skipped; recording discarded, previous take kept" in out.stderr
+    assert "test_xfail.take: test failed; recording discarded, previous take kept" in out.stderr
+
+    # Replay: skipped tests leave exchanges unused without failing; xfail replays and fails
+    # as expected.
+    upstream.stop()
+    out = retake(project, "replay", env=clean_env(SKIP="1", MIDSKIP="1"))
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "2 skipped, 1 xfailed" in out.stdout
+    out = retake(project, "replay", env=clean_env(XPASS="1"))
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "2 passed, 1 xpassed" in out.stdout

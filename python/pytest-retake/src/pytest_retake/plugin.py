@@ -78,12 +78,19 @@ def _marker_settings(item: pytest.Item) -> tuple[str | None, dict[str, Any]]:
 
 
 def _outcome(reports: list) -> str:
-    """`failed` if any phase failed or the test failed as expected (xfail): a recording
-    of a failing run is not kept (ADR 0003 item 3). Skips count as passed: replay skips at
-    the same point."""
-    for r in reports:
-        if r.failed or (r.skipped and hasattr(r, "wasxfail")):
-            return "failed"
+    """The outcome for `test/end` (ADR 0006 item 9).
+
+    - `failed` if any phase failed, or the test failed as expected (xfail): a recording of
+      a failing run is not kept (ADR 0003 item 3).
+    - `skipped` for skip, skipif, importorskip and skips raised in setup or in the test
+      body: Retake keeps the previous take and does not check it for unused exchanges.
+    - `passed` otherwise, including an unexpected pass (xpass) that pytest reports as
+      passed.
+    """
+    if any(r.failed or (r.skipped and hasattr(r, "wasxfail")) for r in reports):
+        return "failed"
+    if any(r.skipped for r in reports):
+        return "skipped"
     return "passed"
 
 

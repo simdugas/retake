@@ -45,7 +45,9 @@ def report(when, outcome, xfail=False):
         ([("setup", "passed"), ("call", "failed"), ("teardown", "passed")], "failed"),
         ([("setup", "failed"), ("teardown", "passed")], "failed"),
         ([("setup", "passed"), ("call", "passed"), ("teardown", "failed")], "failed"),
-        ([("setup", "skipped"), ("teardown", "passed")], "passed"),
+        ([("setup", "skipped"), ("teardown", "passed")], "skipped"),
+        ([("setup", "passed"), ("call", "skipped"), ("teardown", "passed")], "skipped"),
+        ([("setup", "passed"), ("call", "passed", True), ("teardown", "passed")], "passed"),
         ([("setup", "passed"), ("call", "skipped", True), ("teardown", "passed")], "failed"),
     ],
 )

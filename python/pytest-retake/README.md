@@ -19,8 +19,13 @@ live, paid tests.
   both sides speak (no common version is an error).
 - Before each test's setup it sends `test/begin` with the pytest node ID
   (`tests/test_refund.py::test_partial[half]`). After teardown it sends `test/end` with
-  `passed` or `failed` (any failing phase, or an expected failure under `xfail`) and
-  waits for the acknowledgement: up to Retake's in-flight timeout plus 10 s.
+  the outcome and waits for the acknowledgement: up to Retake's in-flight timeout plus
+  10 s. The outcome is `failed` for any failing phase or an expected failure (`xfail`),
+  `skipped` for a skip (`skip`, `skipif`, `importorskip`, or `pytest.skip()` in setup or
+  in the test), and `passed` otherwise, including an unexpected pass (`xpass`).
+- A skipped test never loses its take: while recording, whatever it recorded is
+  discarded and its previous take kept; on replay, its take is not checked for unused
+  exchanges.
 - If Retake reports a problem at the end (unused recorded exchanges, requests without a
   recorded response, a refused recording), the test is marked failed with the reason.
 - Requests to Retake's proxy made during a test carry the `x-retake-test` header (see
@@ -74,9 +79,6 @@ Limits:
 - Time freezing (ADR 0006 item 8): a helper would freeze the clock at the
   `recorded_at` from `test/begin` during replay, e.g. with `time-machine`, and do nothing
   while recording. The value is already available from the `retake_take` fixture.
-- Outcomes other than passed and failed. A skipped test counts as passed, so a test
-  skipped while recording (e.g. by a `skipif` on a missing dependency) makes no requests
-  and has its previous take removed.
 
 ## Development
 

@@ -158,8 +158,10 @@ With the plugin:
   recording is discarded. `--keep-failed` keeps it, marked `"outcome":"failed"` in the
   footer, and replay refuses such a take unless `--allow-failed` is given.
 - A test that passes without making any request while recording has its previous take
-  removed (it would fail replay as unused); the summary lists it as removed. Skipped
-  tests count as passed, so this also applies to a test skipped while recording.
+  removed (it would fail replay as unused); the summary lists it as removed.
+- A skipped test (`skip`, `skipif`, `importorskip`, or a skip in the middle of the test)
+  never loses its take: while recording, whatever it recorded is discarded and its
+  previous take kept; on replay, its take is not checked for unused exchanges.
 - On replay, a test that leaves recorded exchanges unused fails (it made fewer calls
   than were recorded), as does a test with no take.
 - Requests made outside a test (session- or module-scoped fixtures, imports) go to
@@ -204,7 +206,7 @@ runner, a script, or a binary.
 - **Test-runner plugins**: `retake` also passes `RETAKE_URL` and a per-run
   `RETAKE_TOKEN` to the command. A plugin (pytest's is the only one so far) uses them to
   call control endpoints on the proxy's port, under `/_retake/`: `hello` to agree on a
-  protocol version, then `test/begin` and `test/end` (with `passed` or `failed`) around
+  protocol version, then `test/begin` and `test/end` (with `passed`, `failed` or `skipped`) around
   each test. Its requests carry the test ID in an `x-retake-test` header, so concurrent
   workers are told apart. Each test's take is written as `<name>.take.partial` and
   renamed when the test passes. `test/end` waits for the test's requests still in flight,
@@ -235,7 +237,7 @@ Compressed streams are passed through but not recorded. Not done yet for test-ru
 plugins: freezing the clock at the recording time during replay, detecting test takes
 that depend on IDs from `_session.take` (they must be re-recorded together; this is not
 checked yet), `retake prune` / `retake mv` for renamed tests, plugins for other test
-runners, and outcomes other than passed and failed.
+runners, and outcomes other than passed, failed and skipped.
 
 Roadmap, in order:
 
