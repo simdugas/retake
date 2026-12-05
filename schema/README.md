@@ -9,6 +9,7 @@ schema of its format, and the test suite checks everything Retake writes against
 | `take-v1.schema.json` | One line (record) of a format-1 take |
 | `retake-toml.schema.json` | `retake.toml` |
 | `check-v1.schema.json` | `retake check --json` output, `"version": 1` |
+| `ls-v1.schema.json` | `retake ls --json` output, `"version": 1` |
 
 ## `$id`s
 

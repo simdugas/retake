@@ -15,6 +15,8 @@ pub const TAKE_V1: &str = include_str!("../schema/take-v1.schema.json");
 pub const RETAKE_TOML: &str = include_str!("../schema/retake-toml.schema.json");
 /// `schema/check-v1.schema.json`: `retake check --json`.
 pub const CHECK_V1: &str = include_str!("../schema/check-v1.schema.json");
+/// `schema/ls-v1.schema.json`: `retake ls --json`.
+pub const LS_V1: &str = include_str!("../schema/ls-v1.schema.json");
 
 fn compile(text: &str) -> Validator {
     let schema: Value = serde_json::from_str(text).expect("embedded schema is JSON");
@@ -61,6 +63,12 @@ pub fn debug_check(
 pub fn check_v1() -> &'static Validator {
     static V: OnceLock<Validator> = OnceLock::new();
     V.get_or_init(|| compile(CHECK_V1))
+}
+
+/// The validator for `retake ls --json` output, version 1.
+pub fn ls_v1() -> &'static Validator {
+    static V: OnceLock<Validator> = OnceLock::new();
+    V.get_or_init(|| compile(LS_V1))
 }
 
 /// Every schema violation of `value`, as `<instance path>: <message>` (the path is empty

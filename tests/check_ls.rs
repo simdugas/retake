@@ -249,3 +249,124 @@ fn check_needs_a_takes_directory() {
     let out = run(retake(dir.path()).args(["check", "--takes-dir", "missing"]));
     assert_eq!(out.status.code(), Some(2));
 }
+
+#[test]
+fn ls_lists_the_committed_examples() {
+    let out = run(retake(&root()).args(["ls", "--takes-dir", "examples"]));
+    assert_eq!(out.status.code(), Some(0));
+    let text = stdout(&out);
+    let mut lines = text.lines();
+    let head: Vec<&str> = lines.next().unwrap().split_whitespace().collect();
+    assert_eq!(head, ["TEST", "AGE", "RETAKE", "MODELS", "RESULT", "STALE"]);
+    assert!(
+        text.lines()
+            .any(|l| l.starts_with("refund/_main.take ") && l.contains(" exit 0")),
+        "{text}"
+    );
+    assert!(
+        text.lines()
+            .any(|l| l.starts_with("test_refund.py::test_refund_half ")
+                && l.contains(" unknown ")
+                && l.contains(" passed")),
+        "{text}"
+    );
+
+    let out = run(retake(&root()).args(["ls", "--json", "--takes-dir", "examples"]));
+    let listing = json_output(&out, retake::schema::ls_v1());
+    let takes = listing["takes"].as_array().unwrap();
+    assert_eq!(takes.len(), 7);
+    let streamed = takes
+        .iter()
+        .find(|t| t["path"] == "refund_stream/_main.take")
+        .unwrap();
+    assert_eq!(streamed["run_exit"], 0);
+    assert_eq!(streamed["retake_version"], Value::Null);
+    assert_eq!(streamed["stale"], Value::Null);
+    assert!(!streamed["models"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn ls_shows_outcomes_staleness_and_unreadable_takes() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    let body = exchange(0, "hi", "yo");
+    write(
+        &takes,
+        "_session.take",
+        &format!(
+            "{}\n{body}{{\"type\":\"footer\",\"run_exit\":null}}\n",
+            header("_session", current())
+        ),
+    );
+    write(
+        &takes,
+        "t/old.take",
+        &format!(
+            "{}\n{body}{{\"type\":\"footer\",\"outcome\":\"failed\"}}\n",
+            header("t::old", "0.0.1")
+        ),
+    );
+    write(
+        &takes,
+        "t/cut.take",
+        &format!("{}\n{body}", header("t::cut", current())),
+    );
+    write(
+        &takes,
+        "t/newer.take",
+        "{\"type\":\"header\",\"format\":7}\n",
+    );
+
+    let out = run(retake(dir.path()).args(["ls", "--takes-dir", "takes"]));
+    assert_eq!(out.status.code(), Some(0));
+    let text = stdout(&out);
+    let row = |start: &str| {
+        text.lines()
+            .find(|l| l.starts_with(start))
+            .unwrap_or_else(|| panic!("no {start} row in\n{text}"))
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let v = current();
+    let session = row("_session.take");
+    assert!(
+        session.ends_with(&format!(
+            "{v} claude-test,claude-test-20261201 run unfinished -"
+        )),
+        "{session}"
+    );
+    assert!(row("t::old").contains(&format!(
+        "failed recorded by Retake 0.0.1; this is Retake {v}"
+    )));
+    assert!(row("t::cut").contains(" incomplete "), "{text}");
+    assert!(row("t/newer.take").contains(" unreadable: line 1: recorded with format 7"));
+
+    let out = run(retake(dir.path()).args(["ls", "--json", "--takes-dir", "takes"]));
+    let listing = json_output(&out, retake::schema::ls_v1());
+    let take = |path: &str| {
+        listing["takes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["path"] == path)
+            .unwrap()
+            .clone()
+    };
+    let session = take("_session.take");
+    assert_eq!(session["run_exit"], Value::Null);
+    assert!(session.as_object().unwrap().contains_key("run_exit"));
+    assert_eq!(session["retake_version"], current());
+    assert_eq!(
+        session["models"],
+        json!(["claude-test", "claude-test-20261201"])
+    );
+    assert_eq!(take("t/old.take")["outcome"], "failed");
+    assert_eq!(take("t/cut.take")["complete"], false);
+    assert!(
+        take("t/newer.take")["error"]
+            .as_str()
+            .unwrap()
+            .contains("format 7")
+    );
+}
