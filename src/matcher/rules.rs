@@ -71,6 +71,9 @@ pub enum Action {
     Replace { regex: Regex, kind: String },
     /// JSON numbers within this absolute difference compare equal (ADR 0008 item 13).
     Tolerance(f64),
+    /// Binary parts of this media range match any content of the range (ADR 0009
+    /// item 2).
+    AnyMedia(crate::redact::body::MediaRange),
 }
 
 /// One rule, user or built-in.

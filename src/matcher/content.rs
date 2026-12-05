@@ -1157,6 +1157,38 @@ mod rule_tests {
     }
 
     #[test]
+    fn media_rules_are_guarded_and_counted() {
+        // ADR 0009 item 2: a relaxed binary rule is an ordinary rule for the guard (ADR
+        // 0008 item 16) and the summary (item 17).
+        let rule = "[[match.rules]]\nname = 'shots'\nselect = 'user_messages'\nmedia = 'image/*'\nmatch = 'any'\n";
+        let shot = |content: &[u8]| {
+            serde_json::json!({"messages": [{"role": "user", "content": [{"type": "image",
+                "source": {"type": "base64", "media_type": "image/png",
+                           "withheld": crate::redact::body::sha256(content), "bytes": content.len()}}]}]})
+            .to_string()
+        };
+        let err = format!(
+            "{:#}",
+            matcher(rule, take(None, &[(&shot(b"a"), "x"), (&shot(b"b"), "y")]))
+                .err()
+                .unwrap()
+        );
+        assert!(
+            err.contains("rule(s) shots make recorded exchanges #0 and #1"),
+            "{err}"
+        );
+
+        let mut m = matcher(rule, take(None, &[(&shot(b"a"), "x")])).unwrap();
+        // Hash-only parts arrive as real base64 and are withheld before matching.
+        let incoming = serde_json::json!({"messages": [{"role": "user", "content": [{"type": "image",
+            "source": {"type": "base64", "media_type": "image/jpeg", "data": "AAAA"}}]}]});
+        assert!(m.find(&request(&incoming.to_string())).is_ok());
+        let report = m.finish();
+        assert_eq!(report.stats.with_rules, 1);
+        assert_eq!(report.stats.by_rule["shots"], 1);
+    }
+
+    #[test]
     fn redaction_never_triggers_the_guard() {
         // Recorded with two different secrets: stored as placeholders 1 and 2, the same
         // request once renumbered per request, with different responses.
