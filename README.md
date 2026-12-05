@@ -107,6 +107,67 @@ env -u ANTHROPIC_API_KEY ANTHROPIC_MODEL=claude-haiku-5-5 \
   -- ./target/debug/examples/refund_stream
 ```
 
+### pytest: one take per test
+
+[`python/pytest-retake`](python/pytest-retake) is a pytest plugin. Under Retake it tells
+the proxy when each test begins and ends and whether it passed, and attributes each
+request to its test, so every test case gets its own take.
+[`examples/pytest_refund`](examples/pytest_refund) is a pytest suite for a Python
+version of the refund agent, using the official `anthropic` SDK: a plain test, a
+parametrized test, a refused refund and a streamed run.
+
+Record it (real, billed API calls), from the repository root. `uv run --with` installs
+`anthropic`, `pytest` and the plugin into a temporary environment; any environment with
+those three works the same way:
+
+```sh
+ANTHROPIC_API_KEY=... ANTHROPIC_MODEL=claude-haiku-5-5 \
+  ./target/debug/retake record --takes-dir examples/pytest_refund/takes \
+  -- uv run --with anthropic --with pytest --with ./python/pytest-retake \
+  pytest examples/pytest_refund
+```
+
+```text
+retake: recorded 15 exchange(s) to per-test takes in examples/pytest_refund/takes (...)
+retake: 5 test take(s) recorded:
+retake:   test_refund.py/test_order_not_arrived.take: recorded 3 exchange(s)
+retake:   test_refund.py/test_refund_amount/case-all.take: recorded 3 exchange(s)
+retake:   test_refund.py/test_refund_amount/case-quarter.take: recorded 3 exchange(s)
+retake:   test_refund.py/test_refund_half.take: recorded 3 exchange(s)
+retake:   test_refund.py/test_refund_half_streamed.take: recorded 3 exchange(s)
+```
+
+(The exchange counts depend on what the model does.) Replay it with no key and no
+network, with the same model:
+
+```sh
+env -u ANTHROPIC_API_KEY ANTHROPIC_MODEL=claude-haiku-5-5 \
+  ./target/debug/retake replay --takes-dir examples/pytest_refund/takes \
+  -- uv run --with anthropic --with pytest --with ./python/pytest-retake \
+  pytest examples/pytest_refund
+```
+
+With the plugin:
+
+- Take names follow the pytest node ID, relative to the takes directory:
+  `test_refund.py::test_refund_amount[quarter]` is
+  `test_refund.py/test_refund_amount/case-quarter.take`. IDs with unsafe characters, or
+  too long, get a short hash. `@pytest.mark.retake("some/name")` sets a name explicitly.
+  The full test ID is in the take's header.
+- A test that fails while recording leaves its previous take in place; the new
+  recording is discarded. `--keep-failed` keeps it, marked `"outcome":"failed"` in the
+  footer, and replay refuses such a take unless `--allow-failed` is given.
+- On replay, a test that leaves recorded exchanges unused fails (it made fewer calls
+  than were recorded), as does a test with no take.
+- Requests made outside a test (session- or module-scoped fixtures, imports) go to
+  `_session.take`, which every recording run replaces.
+- Without Retake (`RETAKE_URL` unset) the plugin does nothing and warns once;
+  `RETAKE_REQUIRED=1` makes that an error, e.g. in CI.
+
+The plugin attaches the test ID by wrapping `httpx2` and `httpx` (which the `anthropic`
+SDK uses); see its [README](python/pytest-retake/README.md) for how this works and its
+limits.
+
 ## How it works
 
 `retake record -- <cmd>` and `retake replay -- <cmd>` start a local HTTP proxy, then run
@@ -137,8 +198,21 @@ runner, a script, or a binary.
 - **Headers**: only allow-listed headers are stored. API keys, other authentication
   headers and cookies are never written to a take.
 
+- **Test-runner plugins**: `retake` also passes `RETAKE_URL` and a per-run
+  `RETAKE_TOKEN` to the command. A plugin (pytest's is the only one so far) uses them to
+  call control endpoints on the proxy's port, under `/_retake/`: `hello` to agree on a
+  protocol version, then `test/begin` and `test/end` (with `passed` or `failed`) around
+  each test. Its requests carry the test ID in an `x-retake-test` header, so concurrent
+  workers are told apart. Each test's take is written as `<name>.take.partial` and
+  renamed when the test passes. `test/end` waits for the test's requests still in flight,
+  up to `--inflight-timeout` seconds (default 120); requests for a test that has ended
+  are rejected with a `400` of type `retake_test_finished` and listed in the summary
+  (`--fail-on-late-requests` fails the run). Until a plugin calls `hello`, everything
+  goes to `_main.take` as before.
+
 The exit code is the wrapped command's, or non-zero when the command succeeded but
-Retake's part of the run failed.
+Retake's part of the run failed (including a test whose take Retake refused or could not
+replay).
 
 ## Status
 
@@ -146,20 +220,26 @@ Supported today:
 
 - `retake record` and `retake replay` wrapping any command, with one take per run
   (`_main.take`) in `--takes-dir` (default `tests/takes`).
+- With the pytest plugin, one take per test case, `_session.take` for requests outside
+  tests, failed tests keeping their previous take, and replay failing tests that leave
+  exchanges unused.
 - The Anthropic Messages API, including streamed (server-sent event) responses, with
   replay pacing selected by `--pacing`.
 - Content matching with mismatch descriptions, and the header allow-list.
 - Refusing or dropping account and transient errors while recording.
 
-Compressed streams are passed through but not recorded.
+Compressed streams are passed through but not recorded. Not done yet for test-runner
+plugins: freezing the clock at the recording time during replay, detecting test takes
+that depend on IDs from `_session.take` (they must be re-recorded together; this is not
+checked yet), `retake prune` / `retake mv` for renamed tests, plugins for other test
+runners, and outcomes other than passed and failed.
 
 Roadmap, in order:
 
-1. A pytest plugin, with one take per test.
-2. Redaction of secrets and personal data in recorded bodies.
-3. Normalization rules, so that values that change on every run (IDs, timestamps) can
+1. Redaction of secrets and personal data in recorded bodies.
+2. Normalization rules, so that values that change on every run (IDs, timestamps) can
    still match.
-4. A first release.
+3. A first release.
 
 ## Design
 
@@ -183,6 +263,14 @@ Retake builds with stable Rust:
 ```sh
 cargo build
 cargo test
+```
+
+The pytest plugin's tests run pytest under the `retake` binary built above:
+
+```sh
+cd python/pytest-retake
+uv sync
+uv run pytest
 ```
 
 The HTTP client uses reqwest's rustls backend, which depends on `aws-lc-rs`, so a C
