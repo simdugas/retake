@@ -94,7 +94,7 @@ impl RecordContext {
         let result = match self.writer.lock() {
             Ok(mut guard) => match guard.as_mut() {
                 Some(w) => drops.iter().try_for_each(|d| w.drop_exchange(*d, retry)),
-                None => Err(anyhow::anyhow!("take already finished")),
+                None => Err(TakeClosed.into()),
             },
             Err(_) => Err(anyhow::anyhow!(
                 "take writer is unusable after an earlier panic"
@@ -187,8 +187,7 @@ impl StreamRecorder {
                 done: false,
             }),
             Err(e) => {
-                bump(&ctx.state.counters.write_errors);
-                eprintln!("retake: failed to record {what}: {e:#}");
+                report_write_error(&ctx.state, &what, &e);
                 None
             }
         }
@@ -293,8 +292,7 @@ impl StreamRecorder {
             Ok(_) => true,
             Err(e) => {
                 self.done = true;
-                bump(&self.ctx.state.counters.write_errors);
-                eprintln!("retake: failed to record {}: {e:#}", self.what);
+                report_write_error(&self.ctx.state, &self.what, &e);
                 false
             }
         }
@@ -314,7 +312,7 @@ impl Drop for StreamRecorder {
             let result = match self.ctx.writer.lock() {
                 Ok(mut guard) => match guard.as_mut() {
                     Some(w) => write(w.as_mut()),
-                    None => Err(anyhow::anyhow!("take already finished")),
+                    None => Err(TakeClosed.into()),
                 },
                 Err(_) => Err(anyhow::anyhow!(
                     "take writer is unusable after an earlier panic"
@@ -324,6 +322,30 @@ impl Drop for StreamRecorder {
                 self.ctx.track_sync(observed);
             }
         }
+    }
+}
+
+/// The take was closed while this exchange was still in flight: its test ended and the
+/// in-flight timeout expired (ADR 0006 item 12). The exchange is dropped.
+#[derive(Debug, Clone, Copy)]
+pub struct TakeClosed;
+
+impl std::fmt::Display for TakeClosed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("take already finished")
+    }
+}
+
+impl std::error::Error for TakeClosed {}
+
+/// Reports a failed write of `what`. A write to a take closed by the end of its test is
+/// an exchange dropped on purpose, not a write error.
+pub fn report_write_error(state: &ProxyState, what: &str, e: &anyhow::Error) {
+    if e.is::<TakeClosed>() {
+        eprintln!("retake: dropped {what}: its test ended before it finished");
+    } else {
+        bump(&state.counters.write_errors);
+        eprintln!("retake: failed to record {what}: {e:#}");
     }
 }
 
@@ -339,7 +361,7 @@ pub async fn with_writer<T: Send + 'static>(
             .map_err(|_| anyhow::anyhow!("take writer is unusable after an earlier panic"))?;
         match guard.as_mut() {
             Some(w) => f(w.as_mut()),
-            None => Err(anyhow::anyhow!("take already finished")),
+            None => Err(TakeClosed.into()),
         }
     })
     .await

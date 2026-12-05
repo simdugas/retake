@@ -1,0 +1,432 @@
+//! End-to-end tests of the plugin control protocol (ADR 0006) and per-test takes, with
+//! the real `retake` binary.
+//!
+//! The wrapped command is a shell script that plays the test-runner plugin with `curl`:
+//! `hello`, then `test/begin`, provider requests carrying the test-ID header, and
+//! `test/end`. The upstream is a local `wiremock` server.
+#![cfg(unix)]
+
+use serde_json::{Value, json};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+fn retake(mode: &str, takes: &Path, work: &Path, script: &str) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_retake"));
+    for var in [
+        "RETAKE_ASSUME_YES",
+        "RETAKE_TAKES_DIR",
+        "RETAKE_RECORD_ANTHROPIC_URL",
+        "ANTHROPIC_BASE_URL",
+        "RETAKE_URL",
+        "RETAKE_TOKEN",
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd.stdin(Stdio::null())
+        .current_dir(work)
+        .arg(mode)
+        .arg("--takes-dir")
+        .arg(takes);
+    std::fs::write(work.join("run.sh"), format!("{PRELUDE}{script}")).unwrap();
+    cmd
+}
+
+fn run(cmd: &mut Command) -> Output {
+    let out = cmd.output().expect("run retake");
+    eprintln!(
+        "--- retake stderr ---\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// Shell helpers for the scripts:
+/// - `ctl NAME PATH [BODY]`: a control call; saves the body to `NAME.json` and the status
+///   to `NAME.status`.
+/// - `ask NAME TEST TURN`: a provider request for `TEST` (empty: no test ID) asking
+///   `TURN`; saves like `ctl`.
+const PRELUDE: &str = r#"set -u
+ctl() {
+  if [ $# -ge 3 ]; then
+    curl -sS --noproxy '*' -o "$1.json" -w '%{http_code}' -X POST "$RETAKE_URL$2" \
+      -H "authorization: Bearer $RETAKE_TOKEN" -H 'content-type: application/json' \
+      --data-binary "$3" > "$1.status"
+  else
+    curl -sS --noproxy '*' -o "$1.json" -w '%{http_code}' "$RETAKE_URL$2" \
+      -H "authorization: Bearer $RETAKE_TOKEN" > "$1.status"
+  fi
+}
+ask() {
+  if [ -n "$2" ]; then set -- "$1" "$3" -H "x-retake-test: $2"; else set -- "$1" "$3"; fi
+  name=$1; turn=$2; shift 2
+  curl -sS --noproxy '*' -o "$name.json" -w '%{http_code}' -X POST \
+    "$ANTHROPIC_BASE_URL/v1/messages" -H 'x-api-key: sk-test' \
+    -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' "$@" \
+    --data-binary "{\"model\":\"m\",\"max_tokens\":8,\"messages\":[{\"role\":\"user\",\"content\":\"$turn\"}]}" \
+    > "$name.status"
+}
+begin() { ctl "$1" /_retake/v1/test/begin "{\"id\":\"$2\"}"; }
+end() { ctl "$1" /_retake/v1/test/end "{\"id\":\"$2\",\"outcome\":\"$3\"}"; }
+"#;
+
+fn read(work: &Path, name: &str) -> (String, Value) {
+    let status = std::fs::read_to_string(work.join(format!("{name}.status"))).unwrap();
+    let body = std::fs::read(work.join(format!("{name}.json"))).unwrap();
+    let value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    (status, value)
+}
+
+/// Every line of the take at `path` as JSON.
+fn lines(path: &Path) -> Vec<Value> {
+    std::fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// Answers every request with the text of its first user message, after `delay`.
+async fn echo_upstream(delay: Duration) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(move |req: &Request| {
+            let body: Value = serde_json::from_slice(&req.body).unwrap();
+            let turn = body["messages"][0]["content"].as_str().unwrap().to_owned();
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "application/json")
+                .set_body_json(json!({
+                    "id": format!("msg_{turn}"),
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": format!("re: {turn}")}],
+                }))
+                .set_delay(delay)
+        })
+        .mount(&server)
+        .await;
+    server
+}
+
+fn sh(cmd: &mut Command) -> &mut Command {
+    cmd.args(["--", "sh", "run.sh"])
+}
+
+const SUITE: &str = r#"
+ctl hello /_retake/hello
+ask session "" setup
+begin b1 tests/test_a.py::test_one
+ask a1 tests/test_a.py::test_one one
+end e1 tests/test_a.py::test_one passed
+begin b2 'tests/test_a.py::test_two[x]'
+ask a2 'tests/test_a.py::test_two[x]' two
+ask a3 'tests/test_a.py::test_two[x]' three
+end e2 'tests/test_a.py::test_two[x]' passed
+begin b3 tests/test_a.py::test_flaky
+ask a4 tests/test_a.py::test_flaky "$FLAKY"
+end e3 tests/test_a.py::test_flaky "$FLAKY_OUTCOME"
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn records_one_take_per_test_and_replays_them() {
+    let upstream = echo_upstream(Duration::ZERO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (takes, work) = (dir.path().join("takes"), dir.path().join("work"));
+    std::fs::create_dir_all(&work).unwrap();
+
+    // First recording: everything passes.
+    let mut cmd = retake("record", &takes, &work, SUITE);
+    cmd.arg("--record-anthropic-url")
+        .arg(upstream.uri())
+        .env("FLAKY", "good")
+        .env("FLAKY_OUTCOME", "passed");
+    let out = run(sh(&mut cmd));
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    let (status, hello) = read(&work, "hello");
+    assert_eq!(status, "200");
+    assert_eq!(hello["protocol"], json!({"min": 1, "max": 1}));
+    assert_eq!(hello["mode"], "record");
+    assert_eq!(hello["inflight_timeout_ms"], 120_000);
+    let (status, b2) = read(&work, "b2");
+    assert_eq!(status, "200");
+    assert_eq!(b2["take"], "tests/test_a.py/test_two/case-x.take");
+    let (_, e2) = read(&work, "e2");
+    assert_eq!(e2["result"], "recorded 2 exchange(s)");
+    assert_eq!(e2["failures"], json!([]));
+
+    let one = lines(&takes.join("tests/test_a.py/test_one.take"));
+    assert_eq!(one[0]["test_id"], "tests/test_a.py::test_one");
+    assert_eq!(
+        one.last().unwrap(),
+        &json!({"type": "footer", "outcome": "passed"})
+    );
+    assert_eq!(one.len(), 4, "header, request, response, footer");
+    let two = lines(&takes.join("tests/test_a.py/test_two/case-x.take"));
+    assert_eq!(two.len(), 6);
+    let session = lines(&takes.join("_session.take"));
+    assert_eq!(session[0]["test_id"], "_session");
+    assert_eq!(session.last().unwrap()["run_exit"], 0);
+    assert!(!takes.join("_main.take").exists(), "_main.take is unused");
+    let flaky_path = takes.join("tests/test_a.py/test_flaky.take");
+    let good_flaky = std::fs::read(&flaky_path).unwrap();
+    assert!(String::from_utf8_lossy(&good_flaky).contains("re: good"));
+
+    // Second recording: the flaky test fails, so its previous take is kept.
+    let mut cmd = retake("record", &takes, &work, SUITE);
+    cmd.arg("--record-anthropic-url")
+        .arg(upstream.uri())
+        .env("FLAKY", "bad")
+        .env("FLAKY_OUTCOME", "failed");
+    let out = run(sh(&mut cmd));
+    assert!(out.status.success(), "{}", stderr(&out));
+    let (_, e3) = read(&work, "e3");
+    assert_eq!(
+        e3["result"],
+        "test failed; recording discarded, previous take kept"
+    );
+    assert_eq!(std::fs::read(&flaky_path).unwrap(), good_flaky);
+    assert!(
+        !takes
+            .join("tests/test_a.py/test_flaky.take.partial")
+            .exists()
+    );
+    assert!(stderr(&out).contains("3 test take(s) recorded"));
+
+    let received = upstream.received_requests().await.unwrap();
+    assert_eq!(received.len(), 10, "two recordings of five requests");
+    assert!(
+        received
+            .iter()
+            .all(|r| !r.headers.contains_key("x-retake-test")),
+        "the test-ID header is Retake's and never reaches the provider"
+    );
+
+    // Replay with the upstream gone: every test is served from its own take.
+    drop(upstream);
+    let mut cmd = retake("replay", &takes, &work, SUITE);
+    cmd.env("FLAKY", "good").env("FLAKY_OUTCOME", "passed");
+    let out = run(sh(&mut cmd));
+    assert!(out.status.success(), "{}", stderr(&out));
+    for (name, text) in [
+        ("session", "re: setup"),
+        ("a1", "re: one"),
+        ("a3", "re: three"),
+        ("a4", "re: good"),
+    ] {
+        let (status, body) = read(&work, name);
+        assert_eq!(status, "200", "{name}");
+        assert_eq!(body["content"][0]["text"], text, "{name}");
+    }
+    let (_, b1) = read(&work, "b1");
+    assert!(b1["recorded_at"].as_str().unwrap().ends_with('Z'));
+    let (_, e1) = read(&work, "e1");
+    assert_eq!(e1["result"], "replayed");
+    assert!(
+        stderr(&out).contains("replayed 5 exchange(s)"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+fn work_dirs() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let (takes, work) = (dir.path().join("takes"), dir.path().join("work"));
+    std::fs::create_dir_all(&work).unwrap();
+    (dir, takes, work)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn control_calls_need_the_token_and_late_requests_are_rejected() {
+    let upstream = echo_upstream(Duration::ZERO).await;
+    let (_dir, takes, work) = work_dirs();
+    let script = r#"
+curl -sS --noproxy '*' -o nohdr.json -w '%{http_code}' "$RETAKE_URL/_retake/hello" > nohdr.status
+RETAKE_TOKEN=wrong ctl wrong /_retake/hello
+ctl hello /_retake/hello
+[ -n "$GHOST" ] && ctl ghost /_retake/v1/test/begin '{"id":"t.py::ghost","cassette_name":"../x"}'
+begin b t.py::test_late
+end e t.py::test_late passed
+ask late t.py::test_late hi
+ask unknown t.py::never_begun hi
+"#;
+    // A refused begin fails the run, like a late request with --fail-on-late-requests.
+    for (ghost, fail_on_late) in [(false, false), (false, true), (true, false)] {
+        let mut cmd = retake("record", &takes, &work, script);
+        cmd.arg("--record-anthropic-url")
+            .arg(upstream.uri())
+            .env("GHOST", if ghost { "1" } else { "" });
+        if fail_on_late {
+            cmd.arg("--fail-on-late-requests");
+        }
+        let out = run(sh(&mut cmd));
+        let ok = !ghost && !fail_on_late;
+        assert_eq!(out.status.success(), ok, "{}", stderr(&out));
+        for name in ["nohdr", "wrong"] {
+            let (status, body) = read(&work, name);
+            assert_eq!(status, "401", "{name}");
+            assert_eq!(body["error"]["type"], "retake_unauthorized");
+        }
+        if ghost {
+            let (status, body) = read(&work, "ghost");
+            assert_eq!(status, "400");
+            assert_eq!(body["error"]["type"], "retake_bad_name");
+            assert!(
+                stderr(&out).contains("FAILED ../x: not started"),
+                "{}",
+                stderr(&out)
+            );
+        }
+        let (status, body) = read(&work, "late");
+        assert_eq!(status, "400");
+        assert_eq!(body["type"], "error");
+        assert_eq!(body["error"]["type"], "retake_test_finished");
+        let (status, body) = read(&work, "unknown");
+        assert_eq!(status, "400");
+        assert_eq!(body["error"]["type"], "retake_unknown_test");
+        let err = stderr(&out);
+        assert!(err.contains("1 late request(s) rejected"), "{err}");
+        assert!(err.contains("t.py::test_late: POST /v1/messages"), "{err}");
+        let (_, e) = read(&work, "e");
+        assert_eq!(e["result"], "no requests; nothing written");
+        assert!(!takes.join("t.py/test_late.take").exists());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_fails_a_test_that_leaves_exchanges_unused() {
+    let upstream = echo_upstream(Duration::ZERO).await;
+    let (_dir, takes, work) = work_dirs();
+    let script = r#"
+ctl hello /_retake/hello
+begin b t.py::test_x
+ask a1 t.py::test_x one
+[ "$MODE" = record ] && ask a2 t.py::test_x two
+end e t.py::test_x passed
+begin bm t.py::test_missing
+ask m t.py::test_missing one
+end em t.py::test_missing passed
+"#;
+    let mut cmd = retake("record", &takes, &work, script);
+    cmd.arg("--record-anthropic-url")
+        .arg(upstream.uri())
+        .env("MODE", "record");
+    assert!(run(sh(&mut cmd)).status.success());
+    std::fs::remove_file(takes.join("t.py/test_missing.take")).unwrap();
+
+    let mut cmd = retake("replay", &takes, &work, script);
+    cmd.env("MODE", "replay");
+    let out = run(sh(&mut cmd));
+    assert_eq!(out.status.code(), Some(1), "Retake's part failed");
+    let (_, e) = read(&work, "e");
+    assert_eq!(e["result"], "replay failed");
+    let failures = e["failures"].to_string();
+    assert!(failures.contains("never requested"), "{failures}");
+    let (status, body) = read(&work, "m");
+    assert_eq!(status, "400");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no take recorded for \"t.py::test_missing\""),
+        "{body}"
+    );
+    let (_, em) = read(&work, "em");
+    assert_eq!(
+        em["failures"],
+        json!(["1 request(s) had no recorded response"])
+    );
+    assert!(
+        stderr(&out).contains("FAILED t.py/test_x.take"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn keep_failed_marks_the_take_and_replay_needs_allow_failed() {
+    let upstream = echo_upstream(Duration::ZERO).await;
+    let (_dir, takes, work) = work_dirs();
+    let script = r#"
+ctl hello /_retake/hello
+begin b t.py::test_bad
+ask a t.py::test_bad one
+end e t.py::test_bad failed
+"#;
+    let mut cmd = retake("record", &takes, &work, script);
+    cmd.arg("--record-anthropic-url")
+        .arg(upstream.uri())
+        .arg("--keep-failed");
+    assert!(run(sh(&mut cmd)).status.success());
+    let take = lines(&takes.join("t.py/test_bad.take"));
+    assert_eq!(
+        take.last().unwrap(),
+        &json!({"type": "footer", "outcome": "failed"})
+    );
+
+    let out = run(sh(&mut retake("replay", &takes, &work, script)));
+    assert!(!out.status.success());
+    let (status, body) = read(&work, "b");
+    assert_eq!(status, "409");
+    assert_eq!(body["error"]["type"], "retake_failed_take");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--allow-failed")
+    );
+
+    let mut cmd = retake("replay", &takes, &work, script);
+    cmd.arg("--allow-failed");
+    let out = run(sh(&mut cmd));
+    assert!(out.status.success(), "{}", stderr(&out));
+    let (status, body) = read(&work, "a");
+    assert_eq!(status, "200");
+    assert_eq!(body["content"][0]["text"], "re: one");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn end_waits_for_requests_in_flight_up_to_the_timeout() {
+    let upstream = echo_upstream(Duration::from_millis(1500)).await;
+    let (_dir, takes, work) = work_dirs();
+    // The request runs in the background; `end` comes while it is in flight.
+    let script = r#"
+ctl hello /_retake/hello
+begin b t.py::test_slow
+ask a t.py::test_slow one &
+sleep 0.5
+end e t.py::test_slow passed
+wait
+"#;
+    let mut cmd = retake("record", &takes, &work, script);
+    cmd.arg("--record-anthropic-url").arg(upstream.uri());
+    let out = run(sh(&mut cmd));
+    assert!(out.status.success(), "{}", stderr(&out));
+    let (_, e) = read(&work, "e");
+    assert_eq!(e["result"], "recorded 1 exchange(s)", "end waited");
+
+    let mut cmd = retake("record", &takes, &work, script);
+    cmd.arg("--record-anthropic-url")
+        .arg(upstream.uri())
+        .args(["--inflight-timeout", "0"]);
+    let out = run(sh(&mut cmd));
+    assert!(!out.status.success());
+    let (_, e) = read(&work, "e");
+    assert_eq!(e["result"], "no requests; nothing written");
+    assert!(
+        e["failures"][0]
+            .as_str()
+            .unwrap()
+            .contains("still in flight"),
+        "{e}"
+    );
+    let (status, _) = read(&work, "a");
+    assert_eq!(status, "200", "the client still gets its response");
+}

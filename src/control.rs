@@ -423,8 +423,26 @@ pub struct EndReply {
 }
 
 impl Takes {
-    /// `test/begin`: opens the test's take. Blocking I/O.
+    /// `test/begin`: opens the test's take. A refusal fails the run too, since the
+    /// plugin fails the test. Blocking I/O.
     pub fn begin(&self, begin: Begin) -> Result<BeginReply, Refusal> {
+        let id = begin.id.clone();
+        let name = begin
+            .cassette_name
+            .clone()
+            .unwrap_or_else(|| display(&naming::derived(&id)));
+        self.begin_test(begin)
+            .inspect_err(|Refusal(_, _, message)| {
+                lock(&self.registry).results.push(TestResult {
+                    id,
+                    name: PathBuf::from(name),
+                    summary: format!("not started: {message}"),
+                    failed: true,
+                });
+            })
+    }
+
+    fn begin_test(&self, begin: Begin) -> Result<BeginReply, Refusal> {
         if !self.plugin_active() {
             return Err(Refusal(
                 409,
@@ -540,10 +558,14 @@ impl Takes {
             .await
             .map_err(|e| Refusal(500, "retake_internal_error", e.to_string()))?;
         let mut registry = lock(&self.registry);
+        let mut summary = reply.result.clone();
+        for failure in &reply.failures {
+            summary.push_str(&format!("; {failure}"));
+        }
         registry.results.push(TestResult {
             id: test.id.clone(),
             name: test.name.clone(),
-            summary: reply.result.clone(),
+            summary,
             failed: !reply.failures.is_empty(),
         });
         Ok(reply)
@@ -882,4 +904,29 @@ pub async fn handle(
         )),
     };
     result.unwrap_or_else(refusal_response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_percent_escaped_test_ids() {
+        assert_eq!(
+            decode_test_header(b"t.py::test[caf%C3%A9 100%25]").as_deref(),
+            Some("t.py::test[café 100%]")
+        );
+        assert_eq!(decode_test_header(b"plain").as_deref(), Some("plain"));
+        assert_eq!(decode_test_header(b"bad%2"), None);
+        assert_eq!(decode_test_header(b"bad%zz"), None);
+        assert_eq!(decode_test_header(b"%ff"), None, "not UTF-8");
+    }
+
+    #[test]
+    fn tokens_are_long_and_fresh() {
+        let (a, b) = (new_token(), new_token());
+        assert_eq!(a.len(), 32);
+        assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
+    }
 }
