@@ -461,7 +461,7 @@ async fn user_patterns_from_retake_toml() {
 }
 
 /// A request carrying a base64 image, answered by a PNG: withheld by default (replay
-/// matches the request by hash and answers 502 `retake_withheld`), stored with
+/// matches the request by hash, answers 502 `retake_withheld` and fails the run), stored with
 /// `--allow-unscanned image/*` (replay serves the bytes; the footer lists both parts).
 #[tokio::test(flavor = "multi_thread")]
 async fn unscannable_content_is_withheld_unless_allowed() {
@@ -525,7 +525,17 @@ async fn unscannable_content_is_withheld_unless_allowed() {
                 assert_eq!(status(&rep), "502");
                 let err: Value = serde_json::from_slice(&replayed).unwrap();
                 assert_eq!(err["error"]["type"], "retake_withheld");
-                assert!(String::from_utf8_lossy(&out.stderr).contains("replayed 1 exchange"));
+                // The command succeeded, but replaying a withheld response fails the run.
+                assert_eq!(out.status.code(), Some(1));
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    stderr.contains("replayed 0 exchange(s) from") && stderr.contains("1 withheld"),
+                    "{stderr}"
+                );
+                assert!(
+                    stderr.contains("(0 unmatched, 0 exhausted, 1 withheld)"),
+                    "{stderr}"
+                );
             }
             Some(_) => {
                 assert_eq!(source["data"], "iVBORw0KGgoAAAANSUhEUg==");
@@ -542,6 +552,7 @@ async fn unscannable_content_is_withheld_unless_allowed() {
                 );
                 assert_eq!(status(&rep), "200");
                 assert_eq!(replayed, png);
+                assert_eq!(out.status.code(), Some(0));
             }
         }
     }

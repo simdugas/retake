@@ -73,6 +73,8 @@ pub struct Counters {
     pub replayed: AtomicUsize,
     pub unmatched: AtomicUsize,
     pub exhausted: AtomicUsize,
+    /// Replayed exchanges whose response body was withheld (ADR 0005 item 9).
+    pub withheld: AtomicUsize,
 }
 
 impl Counters {
@@ -510,10 +512,21 @@ fn replay(
     };
     match result {
         Ok(Matched { response, warnings }) => {
-            bump(&counters.replayed);
             for w in warnings {
                 eprintln!("retake: warning: {w}");
             }
+            if let ResponseBody::Withheld(w) = &response.body {
+                // ADR 0005 item 9: answered with 502, and the run fails like an
+                // unmatched request (`false` also fails the request's test).
+                bump(&counters.withheld);
+                eprintln!(
+                    "retake: no recorded response body for {} {} (retake_withheld): the \
+                     recording withheld it ({}, {} bytes)",
+                    request.method, request.path, w.media_type, w.bytes
+                );
+                return (recorded_response(response, pacing), false);
+            }
+            bump(&counters.replayed);
             (recorded_response(response, pacing), true)
         }
         Err(NoMatch { kind, message }) => {
