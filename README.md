@@ -175,13 +175,67 @@ With the plugin:
 - On replay, a test that leaves recorded exchanges unused fails (it made fewer calls
   than were recorded), as does a test with no take.
 - Requests made outside a test (session- or module-scoped fixtures, imports) go to
-  `_session.take`, which every recording run replaces.
+  `_session.take`, which every recording run replaces. Tests that use IDs from it are
+  re-recorded together; see [below](#session-ids-and-dependent-takes).
 - Without Retake (`RETAKE_URL` unset) the plugin does nothing and warns once;
   `RETAKE_REQUIRED=1` makes that an error, e.g. in CI.
 
 The plugin attaches the test ID by wrapping `httpx2` and `httpx` (which the `anthropic`
 SDK uses); see its [README](python/pytest-retake/README.md) for how this works and its
 limits.
+
+### Session IDs and dependent takes
+
+A session fixture that creates something on the provider (a file, a stored response, a
+message whose ID later requests refer to) gets a new ID on every recording run. A test
+take whose requests contain an ID from the current `_session.take` is a *dependent*: if
+`_session.take` is re-recorded without it, the old take refers to an ID the new
+`_session.take` no longer serves.
+
+What counts as an ID: a whole JSON string value in a `_session.take` response (full
+bodies and stream events; not object keys) shaped like a provider ID, i.e. 2 to 20
+lowercase letters, `_` or `-`, then at least 16 letters and digits with at least one of
+each (`msg_01XFDUDYJgAACzvnptvVoYEL`, `file_011CNha8iCJcU1wXNR6q4V8w`,
+`chatcmpl-AbC123...`), or a UUID. Model names, stop reasons and other words never match.
+A test take is a dependent when any of its requests contains such an ID anywhere in the
+path, query or body.
+
+When `_session.take` has dependents, a recording run:
+
+- lists them at the start and asks for confirmation; headless runs (no TTY) refuse unless
+  `--yes` or `RETAKE_ASSUME_YES=1` is given;
+- writes every take to `<name>.take.partial` as usual, but renames them all at the end
+  of the run instead of when each test passes;
+- renames them only if `_session.take` and every dependent were re-recorded (ran and
+  passed). Otherwise it renames none, keeps every previous take unchanged, fails, and
+  lists the tests that must be included:
+
+```text
+retake: end-of-run finalization refused: 2 take(s) use IDs from the previous _session.take; no take was finalized and the previous takes are unchanged
+retake: re-record them in one run; these tests must be included (1 missing):
+retake:   tests/test_suite.py::test_b (tests/test_suite.py/test_b.take): not run
+retake: the new recordings stay as .partial files; `retake clean` removes them
+```
+
+When all of them were re-recorded, the summary ends with
+`finalized 4 take(s) at the end of the run (2 dependent(s) of _session.take re-recorded)`.
+
+If Retake itself dies during such a run (killed, machine lost), nothing is renamed.
+`retake finalize --takes-dir <dir>` performs the end-of-run step on what the run left:
+it completes `_session.take.partial` (dropping a cut-off last line and adding a footer
+without `run_exit`, since the run's exit code is unknown), then renames every finished
+`.partial` that run wrote, if every dependent is among them. Unfinished `.partial` files
+(tests that never ended, refused recordings) and ones from earlier runs are left in place
+and listed. A passing test that made no requests in the crashed run keeps its previous
+take, since its removal was only pending in memory.
+
+### Leftover `.partial` files
+
+A crash, a refused recording, or a refused end-of-run finalization leaves `.partial`
+files next to the takes. They are never replayed. `retake clean --takes-dir <dir>` lists
+and removes every `*.take.partial` under the takes directory; `--dry-run` only lists them.
+`retake init` adds `*.take.partial` to `.gitignore` in the current directory, creating it
+if needed; running it again changes nothing.
 
 ## How it works
 
@@ -198,8 +252,11 @@ runner, a script, or a binary.
   recording. A transient error (`429`, any `5xx`, a stream the provider cut off, or a
   request that failed to reach the provider, which the client sees as a `502`) is dropped from the take if the same request is then retried successfully, and
   refuses the recording otherwise. A refused recording leaves the previous take in place
-  and exits non-zero. `--allow-errors` keeps every response as recorded. Other errors,
-  such as `400`, are always kept.
+  and exits non-zero; its new recording stays as `<name>.take.partial`, without a footer,
+  for debugging (the summary names it), unless the [final scan](#final-scan) finds a
+  secret in it, in which case it is deleted. Refusal is decided when the test or run
+  ends; the run is never stopped early. `--allow-errors` keeps every response as
+  recorded. Other errors, such as `400`, are always kept.
 - **Replay**: the proxy never contacts the network. It matches each incoming request
   against the recorded ones by content (method, path, query, the relevant headers and
   the JSON body, ignoring key order and whitespace, after
@@ -221,7 +278,8 @@ runner, a script, or a binary.
   protocol version, then `test/begin` and `test/end` (with `passed`, `failed` or
   `skipped`) around each test. Its requests carry the test ID in an `x-retake-test` header, so concurrent
   workers are told apart. Each test's take is written as `<name>.take.partial` and
-  renamed when the test passes. `test/end` waits for the test's requests still in flight,
+  renamed when the test passes (at the end of the run when `_session.take` has
+  [dependents](#session-ids-and-dependent-takes)). `test/end` waits for the test's requests still in flight,
   up to `--inflight-timeout` seconds (default 120); requests for a test that has ended
   are rejected with a `400` of type `retake_test_finished` and listed in the summary
   (`--fail-on-late-requests` fails the run). Until a plugin calls `hello`, everything
@@ -339,7 +397,9 @@ provider sends it; nothing is buffered beyond the window.
 Before a take is finalized, Retake reads the `.partial` back and scans every string, and
 each content block's text joined across events. If it finds a match outside a
 placeholder, the recording fails, the `.partial` is deleted and the previous take is
-kept. The message names the pattern and the line, never the value.
+kept. The message names the pattern and the line, never the value. A refused recording's
+`.partial` is scanned the same way before it is kept for debugging, and deleted if the
+scan finds anything.
 
 ### Content Retake cannot scan
 
@@ -545,12 +605,14 @@ Supported today:
 - Redaction: built-in and user patterns, consistent placeholders, the stream window, the
   final scan, and withholding unscannable content.
 - Refusing or dropping account and transient errors while recording.
+- Detecting test takes that depend on IDs from `_session.take`, finalizing such runs at
+  the end, `retake finalize` after a crash, `retake clean` and `retake init`.
 
 Compressed streams are passed through but not recorded. Not done yet for test-runner
-plugins: freezing the clock at the recording time during replay, detecting test takes
-that depend on IDs from `_session.take` (they must be re-recorded together; this is not
-checked yet), `retake prune` / `retake mv` for renamed tests, plugins for other test
-runners, and outcomes other than passed, failed and skipped.
+plugins: freezing the clock at the recording time during replay, `resource` records
+(server-side resources a recording created, `_resource.take` and `retake cleanup`),
+`retake prune` / `retake mv` for renamed tests, plugins for other test runners, and
+outcomes other than passed, failed and skipped.
 
 Roadmap, in order:
 
