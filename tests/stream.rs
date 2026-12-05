@@ -776,5 +776,6 @@ async fn cut_off_stream_without_retry_refuses_the_recording() {
         std::fs::read_to_string(takes.join("_main.take")).unwrap(),
         "previous take\n"
     );
-    assert!(!takes.join("_main.take.partial").exists());
+    // Decision D4: kept for debugging.
+    assert!(takes.join("_main.take.partial").exists());
 }

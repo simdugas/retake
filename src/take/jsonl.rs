@@ -55,7 +55,8 @@
 //! `allow_unscanned` and the footer lists each such part in `unscanned`.
 
 use super::{
-    ExchangeId, StreamId, Take, TakeFooter, TakeHeader, TakeStore, TakeWriter, TestOutcome,
+    ExchangeId, Leftover, Sealed, StreamId, Take, TakeFooter, TakeHeader, TakeStore, TakeWriter,
+    TestOutcome,
 };
 use crate::exchange::{
     Exchange, Headers, Provider, RecordedStream, Request, Response, ResponseBody, StreamEnd,
@@ -606,13 +607,32 @@ impl TakeWriter for JsonlTakeWriter {
             .with_context(|| format!("cannot remove {}", partial.display()))
     }
 
-    /// Appends the footer, syncs the `.partial` to disk and renames it over `<path>`
-    /// (ADR 0003 item 2).
+    fn keep(mut self: Box<Self>) -> anyhow::Result<Leftover> {
+        self.out.flush()?;
+        self.out.get_ref().sync_all()?;
+        let findings = self.final_scan()?;
+        let JsonlTakeWriter { partial, out, .. } = *self;
+        drop(out);
+        if findings.is_empty() {
+            return Ok(Leftover::Kept(partial));
+        }
+        std::fs::remove_file(&partial)
+            .with_context(|| format!("cannot remove {}", partial.display()))?;
+        Ok(Leftover::Deleted(format!(
+            "the final secret scan found {} match(es) the redaction missed ({}), so it was \
+             deleted",
+            findings.len(),
+            findings.join(", ")
+        )))
+    }
+
     fn exchanges(&self) -> usize {
         self.next_exchange
     }
 
-    fn finish(mut self: Box<Self>, footer: &TakeFooter) -> anyhow::Result<()> {
+    /// Appends the footer, syncs the `.partial` to disk and runs the final secret scan
+    /// (ADR 0005 item 8); [`Sealed::commit`] renames it over `<path>` (ADR 0003 item 2).
+    fn seal(mut self: Box<Self>, footer: &TakeFooter) -> anyhow::Result<Sealed> {
         let unscanned = std::mem::take(&mut self.unscanned);
         self.write_line(&Record::Footer {
             run_exit: footer.run_exit,
@@ -623,9 +643,7 @@ impl TakeWriter for JsonlTakeWriter {
         self.out.get_ref().sync_all()?;
         // ADR 0005 item 8: the backstop. A secret found here fails the recording; the
         // `.partial` holding it is removed and the previous take stays.
-        let file = File::open(&self.partial)
-            .with_context(|| format!("cannot reread {}", self.partial.display()))?;
-        let findings = crate::redact::scan::scan(&self.policy.patterns, BufReader::new(file))?;
+        let findings = self.final_scan()?;
         if !findings.is_empty() {
             let _ = std::fs::remove_file(&self.partial);
             bail!(
@@ -635,14 +653,19 @@ impl TakeWriter for JsonlTakeWriter {
                 findings.join(", ")
             );
         }
-        std::fs::rename(&self.partial, &self.path).with_context(|| {
-            format!(
-                "cannot rename {} to {}",
-                self.partial.display(),
-                self.path.display()
-            )
-        })?;
-        Ok(())
+        Ok(Sealed {
+            partial: self.partial.clone(),
+            path: self.path.clone(),
+        })
+    }
+}
+
+impl JsonlTakeWriter {
+    /// The final secret scan (ADR 0005 item 8) over the `.partial` as written so far.
+    fn final_scan(&self) -> anyhow::Result<Vec<String>> {
+        let file = File::open(&self.partial)
+            .with_context(|| format!("cannot reread {}", self.partial.display()))?;
+        crate::redact::scan::scan(&self.policy.patterns, BufReader::new(file))
     }
 }
 
@@ -1298,6 +1321,51 @@ mod tests {
         assert!(!msg.contains(SECRET));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
         assert!(!with_suffix(&path, ".partial").exists());
+    }
+
+    #[test]
+    fn keep_leaves_a_refused_partial_without_footer_unless_it_holds_a_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.take");
+        std::fs::write(&path, "old").unwrap();
+        let store = JsonlTakeStore::default();
+        let mut w = store.create(&path, &header(SystemTime::now())).unwrap();
+        w.append(&exchange(1)).unwrap();
+        let partial = with_suffix(&path, ".partial");
+        assert_eq!(w.keep().unwrap(), Leftover::Kept(partial.clone()));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+        let take = store.load(&partial).unwrap();
+        assert_eq!(take.footer, None, "never finalizable");
+        assert_eq!(take.exchanges.len(), 1);
+
+        let mut w = store.open(&path, &header(SystemTime::now())).unwrap();
+        w.out
+            .write_all(format!("{{\"leak\":\"{SECRET}\"}}\n").as_bytes())
+            .unwrap();
+        let Leftover::Deleted(why) = Box::new(w).keep().unwrap() else {
+            panic!("a .partial holding a secret is deleted")
+        };
+        assert!(why.contains("anthropic-api-key"), "{why}");
+        assert!(!why.contains(SECRET));
+        assert!(!partial.exists());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+    }
+
+    #[test]
+    fn seal_waits_for_commit_to_replace_the_take() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.take");
+        std::fs::write(&path, "old").unwrap();
+        let store = JsonlTakeStore::default();
+        let mut w = store.create(&path, &header(SystemTime::now())).unwrap();
+        w.append(&exchange(1)).unwrap();
+        let sealed = w.seal(&TakeFooter::outcome(TestOutcome::Passed)).unwrap();
+        assert_eq!(sealed.partial, with_suffix(&path, ".partial"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+        assert!(store.load(&sealed.partial).unwrap().footer.is_some());
+        sealed.commit().unwrap();
+        assert!(!sealed.partial.exists());
+        assert_eq!(store.load(&path).unwrap().exchanges.len(), 1);
     }
 
     fn policy_ranges(r: &[&str]) -> Vec<MediaRange> {

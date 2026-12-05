@@ -612,7 +612,16 @@ impl Takes {
                         "recording refused: {}",
                         verdict.refusals.join("; ")
                     ));
-                    ("recording refused; previous take kept".to_owned(), false)
+                    // Decision D4: the `.partial` is kept for debugging.
+                    let kept = match writer.keep() {
+                        Ok(l) => l.describe(),
+                        Err(e) => format!("its .partial could not be kept: {e:#}"),
+                    };
+                    let mut result = format!("recording refused; previous take kept; {kept}");
+                    for line in &verdict.dropped {
+                        result.push_str(&format!("; dropped {line}"));
+                    }
+                    return self.reply(test, self.abandoned(result, abandoned), failures);
                 } else if outcome == Outcome::Failed && !test.keep_failed {
                     (
                         "test failed; recording discarded, previous take kept".into(),
@@ -691,9 +700,13 @@ impl Takes {
                 result
             }
         };
-        // ADR 0006 item 12: completed exchanges are finalized; the unfinished ones are
-        // dropped and show up on replay as late requests.
-        let result = if abandoned > 0 {
+        self.reply(test, self.abandoned(result, abandoned), failures)
+    }
+
+    /// ADR 0006 item 12: completed exchanges are finalized; the unfinished ones are
+    /// dropped and show up on replay as late requests.
+    fn abandoned(&self, result: String, abandoned: usize) -> String {
+        if abandoned > 0 {
             format!(
                 "{result}; {abandoned} request(s) still in flight {}s after the test ended \
                  were dropped",
@@ -701,8 +714,7 @@ impl Takes {
             )
         } else {
             result
-        };
-        self.reply(test, result, failures)
+        }
     }
 
     fn reply(&self, test: &Test, result: String, failures: Vec<String>) -> EndReply {
@@ -812,7 +824,10 @@ impl Takes {
                         path.display(),
                         verdict.refusals.join("; ")
                     ));
-                    writer.discard()
+                    // Decision D4: the `.partial` is kept for debugging.
+                    writer
+                        .keep()
+                        .map(|l| report.lines.push(format!("  {}", l.describe())))
                 } else if exchanges == 0 {
                     // ADR 0006 item 15: replaced on every recording run, here by nothing.
                     writer

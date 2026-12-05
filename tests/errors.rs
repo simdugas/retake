@@ -115,9 +115,14 @@ fn assert_refused(takes: &Path, out: &Output, err: &str, reason: &str) {
         "previous take\n",
         "the previous take is kept"
     );
+    // Decision D4: a refused recording's `.partial` is kept for debugging, without a
+    // footer.
+    let partial =
+        std::fs::read_to_string(takes.join("_main.take.partial")).expect("the .partial is kept");
+    assert!(!partial.contains(r#""type":"footer""#), "{partial}");
     assert!(
-        !takes.join("_main.take.partial").exists(),
-        "the .partial is discarded"
+        err.contains("_main.take.partial kept for debugging"),
+        "{err}"
     );
 }
 
