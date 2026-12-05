@@ -1,9 +1,9 @@
-//! Content matcher (ADR 0007).
+//! Content matcher (ADR 0007, 0008).
 //!
 //! Every request, recorded or incoming, goes through `prepare` into a `Prepared`
-//! form; two requests match when their prepared `Key`s are equal. The body passes
-//! through a [`Normalizer`] on both sides first: today that is [`NoRules`] (canonical JSON
-//! equality only), and ADR 0008's five-step pipeline (item 15) plugs in there later.
+//! form; two requests match when their prepared `Key`s are the same. The JSON body goes
+//! through the normalization [`Pipeline`] (ADR 0008 item 15) on both sides first, with
+//! the rules that apply to the take's test (item 8).
 //!
 //! Redaction (ADR 0005) comes before that. The take holds placeholders where the
 //! recording saw secrets, and withheld hashes where it saw content it could not scan, but
@@ -12,18 +12,23 @@
 //! 1. The incoming request is put in stored form by the same [`Policy`] the recording
 //!    used: unscannable bodies and base64 blocks become hashes (using the take's
 //!    `--allow-unscanned` ranges), secrets become placeholders.
-//! 2. Both sides are renumbered ([`normalize_json`]): every distinct secret or
-//!    placeholder of a pattern becomes `<redacted:NAME:N>`, numbered by first appearance
-//!    in canonical order within the request. This is ADR 0008's placeholder numbering
-//!    (items 3 and 15), with redaction as a built-in rule: which values are equal still
-//!    counts, what they are does not. The recording's numbers (per take) and the
-//!    incoming request's (per request) therefore never need to agree.
+//! 2. Both sides run through the pipeline, where redaction is one built-in rule (ADR
+//!    0007 item 16a): every distinct secret or placeholder of a pattern becomes
+//!    `<redacted:NAME:N>`, numbered with the other placeholders in canonical order within
+//!    the request. Which values are equal still counts, what they are does not, so the
+//!    recording's numbers (per take) and the incoming request's never need to agree.
+//!    Paths, queries and matched headers are renumbered the same way, with redaction only.
+//!
+//! When a take is loaded, the guard (ADR 0008 item 16) refuses it if the rules make two
+//! different recordings indistinguishable. Each match is counted as exact or as
+//! depending on the rules without which it would fail (item 17).
 
-use super::{Matched, Matcher, MatcherReport, NoMatch, NoMatchKind};
-use crate::exchange::{Exchange, Headers, Request, Response};
+use super::pipeline::{self, Pipeline, RuleId};
+use super::{MatchStats, Matched, Matcher, MatcherReport, NoMatch, NoMatchKind};
+use crate::exchange::{Exchange, Headers, Request, Response, ResponseBody};
 use crate::redact::body::MediaRange;
 use crate::redact::policy::Policy;
-use crate::redact::{Numbering, Placeholders, normalize_json};
+use crate::redact::{Numbering, Placeholders};
 use crate::take::Take;
 use crate::take::jsonl::request_bytes;
 use bytes::Bytes;
@@ -46,32 +51,26 @@ const MAX_DIFF_LINES: usize = 20;
 /// Longest value excerpt shown in a mismatch message.
 const MAX_VALUE_CHARS: usize = 120;
 
-/// Normalizes a JSON body before comparison. Applied identically to recorded and
-/// incoming requests (ADR 0008 item 2). This is where ADR 0008's pipeline (structural
-/// fixes, single-pass replacement, sorting unordered arrays, placeholder numbering) goes.
-pub trait Normalizer: Send {
-    fn normalize(&self, body: Value) -> Value;
-}
-
-/// No normalization rules: bodies must be equal as canonical JSON.
-#[derive(Debug, Default)]
-pub struct NoRules;
-
-impl Normalizer for NoRules {
-    fn normalize(&self, body: Value) -> Value {
-        body
-    }
-}
-
 /// A body in comparable form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CanonicalBody {
-    /// Parsed JSON. `serde_json::Value` objects are key-sorted maps, so equality ignores
-    /// key order and whitespace (ADR 0001 item 2). Numbers compare by their original
-    /// text (`arbitrary_precision`), so `1.0` and `1` differ.
+    /// Parsed JSON, normalized by the rules ([`Pipeline`]). `serde_json::Value` objects
+    /// are key-sorted maps, so equality ignores key order and whitespace (ADR 0001 item
+    /// 2). Numbers compare by their original text (`arbitrary_precision`), so `1.0` and
+    /// `1` differ unless a tolerance rule covers them.
     Json(Value),
     /// Anything that is not JSON, compared byte for byte.
     Raw(Bytes),
+}
+
+impl CanonicalBody {
+    /// Step 5 of the pipeline: equality with numeric tolerance.
+    fn same(&self, other: &CanonicalBody) -> bool {
+        match (self, other) {
+            (CanonicalBody::Json(a), CanonicalBody::Json(b)) => pipeline::equal(a, b),
+            (a, b) => a == b,
+        }
+    }
 }
 
 /// Everything that must be equal for a match (ADR 0007 item 4, 15).
@@ -87,25 +86,56 @@ struct Key {
     body: CanonicalBody,
 }
 
+impl Key {
+    fn same(&self, other: &Key) -> bool {
+        self.method == other.method
+            && self.path == other.path
+            && self.query == other.query
+            && self.beta == other.beta
+            && self.matched == other.matched
+            && self.body.same(&other.body)
+    }
+}
+
 /// A request ready for comparison.
 #[derive(Debug, Clone)]
 struct Prepared {
     key: Key,
+    /// The JSON body in stored form, before any rule: what "exact" compares, what the
+    /// guard calls the raw body, and what `--verbose` shows differences of.
+    raw: Option<Value>,
+    /// Rules that changed the body.
+    fired: BTreeSet<RuleId>,
     /// Values of version headers, compared for staleness only.
     versions: Vec<(String, String)>,
 }
 
-fn prepare(request: &Request, normalizer: &dyn Normalizer, policy: &Policy) -> Prepared {
+impl Prepared {
+    /// This request's key with `rule` left out of the pipeline.
+    fn key_without(&self, pipeline: &Pipeline, rule: RuleId) -> Key {
+        let mut key = self.key.clone();
+        if let Some(raw) = &self.raw {
+            key.body = CanonicalBody::Json(pipeline.run(raw.clone(), Some(rule)).body);
+        }
+        key
+    }
+}
+
+fn prepare(request: &Request, pipeline: &Pipeline, policy: &Policy) -> Prepared {
     let patterns = &policy.patterns;
     let renumber = |text: &str| Numbering::default().text(patterns, text);
-    let body = match serde_json::from_slice::<Value>(&request.body) {
+    let (body, raw, fired) = match serde_json::from_slice::<Value>(&request.body) {
         Ok(v) if !request.body.is_empty() => {
-            CanonicalBody::Json(normalizer.normalize(normalize_json(patterns, v)))
+            let n = pipeline.run(v.clone(), None);
+            (CanonicalBody::Json(n.body), Some(v), n.fired)
         }
-        _ => match std::str::from_utf8(&request.body).ok().and_then(renumber) {
-            Some(text) => CanonicalBody::Raw(Bytes::from(text)),
-            None => CanonicalBody::Raw(request.body.clone()),
-        },
+        _ => {
+            let body = match std::str::from_utf8(&request.body).ok().and_then(renumber) {
+                Some(text) => CanonicalBody::Raw(Bytes::from(text)),
+                None => CanonicalBody::Raw(request.body.clone()),
+            };
+            (body, None, BTreeSet::new())
+        }
     };
     let headers: Headers = request
         .headers
@@ -132,6 +162,8 @@ fn prepare(request: &Request, normalizer: &dyn Normalizer, policy: &Policy) -> P
             matched,
             body,
         },
+        raw,
+        fired,
         versions: request
             .headers
             .iter()
@@ -139,6 +171,26 @@ fn prepare(request: &Request, normalizer: &dyn Normalizer, policy: &Policy) -> P
             .cloned()
             .collect(),
     }
+}
+
+/// The rules a match between `a` and `b` depends on: each rule that changed either
+/// body and without which they no longer match. When no single rule is needed (two
+/// rules hide the same difference), every rule that fired is reported. Empty for an
+/// exact match.
+fn rules_needed(pipeline: &Pipeline, a: &Prepared, b: &Prepared) -> Vec<RuleId> {
+    if a.raw == b.raw {
+        return Vec::new();
+    }
+    let fired: Vec<RuleId> = a.fired.union(&b.fired).copied().collect();
+    let needed: Vec<RuleId> = fired
+        .iter()
+        .copied()
+        .filter(|r| {
+            !a.key_without(pipeline, *r)
+                .same(&b.key_without(pipeline, *r))
+        })
+        .collect();
+    if needed.is_empty() { fired } else { needed }
 }
 
 fn header_set(headers: &Headers, names: &[&str]) -> BTreeSet<String> {
@@ -163,7 +215,7 @@ struct Candidate {
 /// The matcher the `retake` binary uses.
 pub struct ContentMatcher {
     candidates: Vec<Candidate>,
-    normalizer: Box<dyn Normalizer>,
+    pipeline: Pipeline,
     policy: Arc<Policy>,
     /// The take's `--allow-unscanned` ranges: incoming requests are withheld as the
     /// recording withheld them.
@@ -173,49 +225,49 @@ pub struct ContentMatcher {
     shared: bool,
     /// Distinct (header, recorded, sent) version differences seen (ADR 0007 item 14).
     stale: BTreeSet<(String, String, String)>,
+    stats: MatchStats,
 }
 
 impl ContentMatcher {
-    /// A [`crate::matcher::MatcherCtor`] with no normalization rules beyond redaction,
-    /// redacting with `policy`.
+    /// A [`crate::matcher::MatcherCtor`] matching with `policy`'s redaction patterns and
+    /// normalization rules. Refuses a take the rules make ambiguous (ADR 0008 item 16).
     pub fn ctor(policy: Arc<Policy>) -> crate::matcher::MatcherCtor {
         Arc::new(move |take| {
-            Ok(Box::new(ContentMatcher::with_policy(
-                take,
-                Box::new(NoRules),
-                Arc::clone(&policy),
-            )) as Box<dyn Matcher>)
+            Ok(
+                Box::new(ContentMatcher::with_policy(take, Arc::clone(&policy))?)
+                    as Box<dyn Matcher>,
+            )
         })
     }
 
-    /// With the built-in redaction patterns.
-    pub fn new(take: Take, normalizer: Box<dyn Normalizer>) -> ContentMatcher {
-        ContentMatcher::with_policy(take, normalizer, Arc::new(Policy::builtin()))
+    /// With the built-in redaction patterns and normalization rules.
+    pub fn new(take: Take) -> anyhow::Result<ContentMatcher> {
+        ContentMatcher::with_policy(take, Arc::new(Policy::builtin()))
     }
 
-    pub fn with_policy(
-        take: Take,
-        normalizer: Box<dyn Normalizer>,
-        policy: Arc<Policy>,
-    ) -> ContentMatcher {
+    pub fn with_policy(take: Take, policy: Arc<Policy>) -> anyhow::Result<ContentMatcher> {
         let shared = take.header.is_shared();
-        let candidates = take
+        let rules = policy.match_rules.for_test(take.header.test_id.as_deref());
+        let pipeline = Pipeline::new(rules, policy.patterns.clone());
+        let candidates: Vec<Candidate> = take
             .exchanges
             .into_iter()
             .map(|Exchange { request, response }| Candidate {
-                prepared: prepare(&request, normalizer.as_ref(), &policy),
+                prepared: prepare(&request, &pipeline, &policy),
                 response,
                 used: false,
             })
             .collect();
-        ContentMatcher {
+        guard(&pipeline, &candidates)?;
+        Ok(ContentMatcher {
             candidates,
-            normalizer,
+            pipeline,
             policy,
             allow_unscanned: take.allow_unscanned,
             shared,
             stale: BTreeSet::new(),
-        }
+            stats: MatchStats::default(),
+        })
     }
 
     fn version_warnings(&mut self, recorded: &Prepared, sent: &Prepared) -> Vec<String> {
@@ -267,11 +319,11 @@ impl Matcher for ContentMatcher {
             body: request_bytes(&stored.body),
             ..request.clone()
         };
-        let prepared = prepare(&incoming, self.normalizer.as_ref(), &self.policy);
+        let prepared = prepare(&incoming, &self.pipeline, &self.policy);
         let mut matching = 0;
         let mut chosen = None;
         for (i, c) in self.candidates.iter().enumerate() {
-            if c.prepared.key == prepared.key {
+            if c.prepared.key.same(&prepared.key) {
                 matching += 1;
                 if chosen.is_none() && !c.used {
                     chosen = Some(i); // earliest recorded first (ADR 0007 item 6)
@@ -283,9 +335,22 @@ impl Matcher for ContentMatcher {
             self.candidates[i].used = true;
             let recorded = self.candidates[i].prepared.clone();
             let warnings = self.version_warnings(&recorded, &prepared);
+            let needed = rules_needed(&self.pipeline, &recorded, &prepared);
+            let mut hidden = Vec::new();
+            if needed.is_empty() {
+                self.stats.exact += 1;
+            } else {
+                self.stats.with_rules += 1;
+                let names: Vec<String> = needed.iter().map(|r| self.pipeline.name(*r)).collect();
+                for name in &names {
+                    *self.stats.by_rule.entry(name.clone()).or_default() += 1;
+                }
+                hidden = hidden_differences(i, &names, &recorded, &prepared);
+            }
             return Ok(Matched {
                 response: self.candidates[i].response.clone(),
                 warnings,
+                hidden,
             });
         }
 
@@ -323,7 +388,10 @@ impl Matcher for ContentMatcher {
             .filter(|(_, c)| !c.used)
             .map(|(i, _)| format!("#{i}"))
             .collect();
-        let mut report = MatcherReport::default();
+        let mut report = MatcherReport {
+            stats: self.stats.clone(),
+            ..MatcherReport::default()
+        };
         if !unused.is_empty() {
             let severity = if self.shared { "warning" } else { "error" };
             report.lines.push(format!(
@@ -340,6 +408,92 @@ impl Matcher for ContentMatcher {
         }
         report
     }
+}
+
+/// ADR 0008 item 16: refuses the take when the rules make two recorded requests with
+/// different raw bodies and different responses compare equal, since replay could serve
+/// either one.
+fn guard(pipeline: &Pipeline, candidates: &[Candidate]) -> anyhow::Result<()> {
+    for (i, a) in candidates.iter().enumerate() {
+        for (j, b) in candidates.iter().enumerate().skip(i + 1) {
+            let (pa, pb) = (&a.prepared, &b.prepared);
+            if pa.raw.is_none()
+                || pa.raw == pb.raw
+                || !pa.key.same(&pb.key)
+                || same_response(&a.response, &b.response)
+            {
+                continue;
+            }
+            let names: Vec<String> = rules_needed(pipeline, pa, pb)
+                .into_iter()
+                .map(|r| pipeline.name(r))
+                .collect();
+            let mut message = format!(
+                "normalization rule(s) {} make recorded exchanges #{i} and #{j} \
+                 indistinguishable: their requests differ but normalize to the same value, \
+                 and their responses differ, so replay could serve the wrong one. Narrow the \
+                 rule in retake.toml (e.g. with `select` or `tests`). The requests differ in:",
+                names.join(", ")
+            );
+            let mut lines = Vec::new();
+            diff_json(
+                String::new(),
+                pa.raw.as_ref().expect("checked"),
+                pb.raw.as_ref().expect("checked"),
+                &mut lines,
+            );
+            for line in lines.iter().take(MAX_DIFF_LINES) {
+                let _ = write!(message, "\n  body {line}");
+            }
+            anyhow::bail!(message);
+        }
+    }
+    Ok(())
+}
+
+/// Status and body; headers such as `request-id` differ between any two responses.
+fn same_response(a: &Response, b: &Response) -> bool {
+    a.status == b.status
+        && match (&a.body, &b.body) {
+            (ResponseBody::Full(x), ResponseBody::Full(y)) => {
+                match (
+                    serde_json::from_slice::<Value>(x),
+                    serde_json::from_slice::<Value>(y),
+                ) {
+                    (Ok(x), Ok(y)) => x == y,
+                    _ => x == y,
+                }
+            }
+            (ResponseBody::Stream(x), ResponseBody::Stream(y)) => {
+                x.events.len() == y.events.len()
+                    && x.events
+                        .iter()
+                        .zip(&y.events)
+                        .all(|(e, f)| e.event == f.event && e.data == f.data)
+            }
+            (ResponseBody::Withheld(x), ResponseBody::Withheld(y)) => x == y,
+            _ => false,
+        }
+}
+
+/// `--verbose`: the raw differences the rules hid in a match (ADR 0008 item 17). Raw
+/// means the stored form, so secrets show as placeholders, never as values.
+fn hidden_differences(
+    index: usize,
+    rules: &[String],
+    recorded: &Prepared,
+    sent: &Prepared,
+) -> Vec<String> {
+    let mut out = vec![format!(
+        "matched recorded exchange #{index} with rule(s) {}; differences hidden:",
+        rules.join(", ")
+    )];
+    if let (Some(a), Some(b)) = (&recorded.raw, &sent.raw) {
+        let mut lines = Vec::new();
+        diff_json(String::new(), a, b, &mut lines);
+        out.extend(lines.into_iter().map(|l| format!("  body {l}")));
+    }
+    out
 }
 
 fn messages(body: &CanonicalBody) -> &[Value] {
@@ -389,7 +543,12 @@ fn describe_mismatch(index: usize, shared: usize, recorded: &Prepared, sent: &Pr
     match (&r.body, &s.body) {
         (CanonicalBody::Json(a), CanonicalBody::Json(b)) => {
             let mut lines = Vec::new();
-            diff_json(String::new(), a, b, &mut lines);
+            diff_json(
+                String::new(),
+                &pipeline::display(a),
+                &pipeline::display(b),
+                &mut lines,
+            );
             let total = lines.len();
             for line in lines.into_iter().take(MAX_DIFF_LINES) {
                 let _ = write!(out, "\n  body {line}");
@@ -539,10 +698,11 @@ mod tests {
 
     #[test]
     fn matches_canonical_json_in_any_order() {
-        let mut m = ContentMatcher::new(
-            take(None, vec![(request(A, &[]), "1"), (request(B, &[]), "2")]),
-            Box::new(NoRules),
-        );
+        let mut m = ContentMatcher::new(take(
+            None,
+            vec![(request(A, &[]), "1"), (request(B, &[]), "2")],
+        ))
+        .unwrap();
         let b_reordered = r#"{ "messages": [ {"content":"b","role":"user"} ], "model": "m" }"#;
         assert_eq!(served(&mut m, &request(b_reordered, &[])), "2");
         assert_eq!(served(&mut m, &request(A, &[])), "1");
@@ -551,13 +711,11 @@ mod tests {
 
     #[test]
     fn identical_requests_served_in_recorded_order_then_exhausted() {
-        let mut m = ContentMatcher::new(
-            take(
-                None,
-                vec![(request(A, &[]), "first"), (request(A, &[]), "second")],
-            ),
-            Box::new(NoRules),
-        );
+        let mut m = ContentMatcher::new(take(
+            None,
+            vec![(request(A, &[]), "first"), (request(A, &[]), "second")],
+        ))
+        .unwrap();
         assert_eq!(served(&mut m, &request(A, &[])), "first");
         assert_eq!(served(&mut m, &request(A, &[])), "second");
         let err = m.find(&request(A, &[])).unwrap_err();
@@ -567,8 +725,7 @@ mod tests {
 
     #[test]
     fn method_path_and_query_must_match() {
-        let mut m =
-            ContentMatcher::new(take(None, vec![(request(A, &[]), "1")]), Box::new(NoRules));
+        let mut m = ContentMatcher::new(take(None, vec![(request(A, &[]), "1")])).unwrap();
         let mut other = request(A, &[]);
         other.query = Some("beta=true".into());
         assert_eq!(m.find(&other).unwrap_err().kind, NoMatchKind::Unmatched);
@@ -587,10 +744,8 @@ mod tests {
                 ("anthropic-beta", "a, b"),
             ],
         );
-        let mut m = ContentMatcher::new(
-            take(None, vec![(recorded.clone(), "1"), (recorded, "2")]),
-            Box::new(NoRules),
-        );
+        let mut m = ContentMatcher::new(take(None, vec![(recorded.clone(), "1"), (recorded, "2")]))
+            .unwrap();
 
         // Transport header ignored, beta set unordered, version change only warns.
         let sent = request(
@@ -622,16 +777,14 @@ mod tests {
                 r#"{{"model":"m","messages":[{{"role":"user","content":"hi"}},{{"role":"assistant","content":"yo"}},{{"role":"user","content":"{last}"}}]}}"#
             )
         };
-        let mut m = ContentMatcher::new(
-            take(
-                None,
-                vec![
-                    (request(A, &[]), "unrelated"),
-                    (request(&two_turns("refund order 7"), &[]), "close"),
-                ],
-            ),
-            Box::new(NoRules),
-        );
+        let mut m = ContentMatcher::new(take(
+            None,
+            vec![
+                (request(A, &[]), "unrelated"),
+                (request(&two_turns("refund order 7"), &[]), "close"),
+            ],
+        ))
+        .unwrap();
         let err = m
             .find(&request(&two_turns("refund order 8"), &[]))
             .unwrap_err();
@@ -649,10 +802,11 @@ mod tests {
 
     #[test]
     fn ties_go_to_earliest_recorded() {
-        let mut m = ContentMatcher::new(
-            take(None, vec![(request(A, &[]), "1"), (request(B, &[]), "2")]),
-            Box::new(NoRules),
-        );
+        let mut m = ContentMatcher::new(take(
+            None,
+            vec![(request(A, &[]), "1"), (request(B, &[]), "2")],
+        ))
+        .unwrap();
         let c = r#"{"model":"m","messages":[{"role":"user","content":"c"}]}"#;
         let err = m.find(&request(c, &[])).unwrap_err();
         assert!(err.message.contains("#0"), "{}", err.message);
@@ -660,37 +814,17 @@ mod tests {
 
     #[test]
     fn unused_exchanges_warn_in_shared_takes_and_fail_in_test_takes() {
-        let mut shared =
-            ContentMatcher::new(take(None, vec![(request(A, &[]), "1")]), Box::new(NoRules));
+        let mut shared = ContentMatcher::new(take(None, vec![(request(A, &[]), "1")])).unwrap();
         let report = shared.finish();
         assert!(!report.failed);
         assert!(report.lines[0].starts_with("warning"), "{:?}", report.lines);
 
-        let mut per_test = ContentMatcher::new(
-            take(
-                Some("tests/test_x.py::test_y"),
-                vec![(request(A, &[]), "1")],
-            ),
-            Box::new(NoRules),
-        );
+        let mut per_test = ContentMatcher::new(take(
+            Some("tests/test_x.py::test_y"),
+            vec![(request(A, &[]), "1")],
+        ))
+        .unwrap();
         assert!(per_test.finish().failed);
-    }
-
-    #[test]
-    fn normalizer_runs_on_both_sides() {
-        struct DropModel;
-        impl Normalizer for DropModel {
-            fn normalize(&self, mut body: Value) -> Value {
-                body["model"] = Value::from("<MODEL>");
-                body
-            }
-        }
-        let mut m = ContentMatcher::new(
-            take(None, vec![(request(A, &[]), "1")]),
-            Box::new(DropModel),
-        );
-        let other_model = A.replace(r#""model":"m""#, r#""model":"n""#);
-        assert_eq!(served(&mut m, &request(&other_model, &[])), "1");
     }
 
     const KEY: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
@@ -699,10 +833,7 @@ mod tests {
     #[test]
     fn recorded_placeholders_match_the_real_secret_sent_again() {
         let recorded = r#"{"messages":[{"role":"user","content":"use <redacted:github-token:2> then <redacted:github-token:1> and <redacted:github-token:2>"}]}"#;
-        let mut m = ContentMatcher::new(
-            take(None, vec![(request(recorded, &[]), "1")]),
-            Box::new(NoRules),
-        );
+        let mut m = ContentMatcher::new(take(None, vec![(request(recorded, &[]), "1")])).unwrap();
         let sent = format!(
             r#"{{"messages":[{{"role":"user","content":"use {KEY} then {KEY2} and {KEY}"}}]}}"#
         );
@@ -735,10 +866,9 @@ mod tests {
             crate::redact::body::sha256(b"iVBORw0KGgo=").into(),
         );
         obj.insert("bytes".into(), 12.into());
-        let mut m = ContentMatcher::new(
-            take(None, vec![(request(&stored.to_string(), &[]), "img")]),
-            Box::new(NoRules),
-        );
+        let mut m =
+            ContentMatcher::new(take(None, vec![(request(&stored.to_string(), &[]), "img")]))
+                .unwrap();
         assert!(m.find(&request(&block("AAAA"), &[])).is_err());
         assert_eq!(served(&mut m, &request(&block("iVBORw0KGgo="), &[])), "img");
     }
@@ -752,11 +882,7 @@ mod tests {
         .unwrap();
         let policy = Arc::new(Policy::new(&config, None, Vec::new()));
         let recorded = request(A, &[("x-tenant", "acme"), ("x-trace", "1")]);
-        let mut m = ContentMatcher::with_policy(
-            take(None, vec![(recorded, "1")]),
-            Box::new(NoRules),
-            policy,
-        );
+        let mut m = ContentMatcher::with_policy(take(None, vec![(recorded, "1")]), policy).unwrap();
         assert!(
             m.find(&request(A, &[("x-tenant", "other"), ("x-trace", "1")]))
                 .is_err()
@@ -768,5 +894,166 @@ mod tests {
             ),
             "1"
         );
+    }
+}
+
+#[cfg(test)]
+mod rule_tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::exchange::Provider;
+    use crate::take::TakeHeader;
+    use std::time::SystemTime;
+
+    fn request(body: &str) -> Request {
+        Request {
+            provider: Provider::Anthropic,
+            method: "POST".into(),
+            path: "/v1/messages".into(),
+            query: None,
+            headers: vec![],
+            body: Bytes::from(body.to_owned()),
+        }
+    }
+
+    fn take(test_id: Option<&str>, bodies: &[(&str, &str)]) -> Take {
+        Take {
+            header: TakeHeader {
+                recorded_at: SystemTime::now(),
+                test_id: test_id.map(str::to_owned),
+            },
+            allow_unscanned: Vec::new(),
+            footer: Some(crate::take::TakeFooter::run_exit(0)),
+            unfinished_streams: 0,
+            dropped_exchanges: 0,
+            exchanges: bodies
+                .iter()
+                .map(|(body, id)| Exchange {
+                    request: request(body),
+                    response: Response {
+                        status: 200,
+                        headers: vec![],
+                        body: ResponseBody::Full(Bytes::from(format!(r#"{{"id":"{id}"}}"#))),
+                    },
+                })
+                .collect(),
+        }
+    }
+
+    fn matcher(toml: &str, t: Take) -> anyhow::Result<ContentMatcher> {
+        let config = Config::parse(toml, None).unwrap();
+        ContentMatcher::with_policy(t, Arc::new(Policy::new(&config, None, Vec::new())))
+    }
+
+    fn system(text: &str) -> String {
+        serde_json::json!({"system": text, "messages": [{"role": "user", "content": "hi"}]})
+            .to_string()
+    }
+
+    #[test]
+    fn counts_exact_and_rule_dependent_matches_and_shows_hidden_differences() {
+        let recorded = system("Today is 2026-12-01T09:00:00Z");
+        let mut m = matcher("", take(None, &[(&recorded, "1"), (&system("plain"), "2")])).unwrap();
+        let matched = m
+            .find(&request(&system("Today is 2026-12-05T10:30:00Z")))
+            .unwrap();
+        assert_eq!(matched.hidden.len(), 2, "{:?}", matched.hidden);
+        assert!(matched.hidden[0].contains("#0 with rule(s) iso-timestamp"));
+        assert!(
+            matched.hidden[1].contains(
+                r#"system: recorded "Today is 2026-12-01T09:00:00Z", request "Today is 2026-12-05T10:30:00Z""#
+            ),
+            "{:?}",
+            matched.hidden
+        );
+        assert!(
+            m.find(&request(&system("plain")))
+                .unwrap()
+                .hidden
+                .is_empty()
+        );
+        let stats = m.finish().stats;
+        assert_eq!((stats.exact, stats.with_rules), (1, 1));
+        assert_eq!(
+            stats.by_rule.into_iter().collect::<Vec<_>>(),
+            [("iso-timestamp".to_owned(), 1)]
+        );
+    }
+
+    #[test]
+    fn mismatch_shows_normalized_values_only() {
+        let mut m = matcher(
+            "",
+            take(None, &[(&system("At 2026-12-01T09:00:00Z do A"), "1")]),
+        )
+        .unwrap();
+        let err = m
+            .find(&request(&system("At 2026-12-05T10:30:00Z do B")))
+            .unwrap_err();
+        assert!(
+            err.message.contains(
+                r#"system: recorded "At <TIMESTAMP_1> do A", request "At <TIMESTAMP_1> do B""#
+            ),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn guard_refuses_a_rule_that_collapses_different_recordings() {
+        let rule = "[[match.rules]]\nname = 'order'\nselect = 'system'\npattern = 'order [0-9]+'\nreplace = 'ORDER'\n";
+        let t = || {
+            take(
+                None,
+                &[
+                    (&system("refund order 7"), "a"),
+                    (&system("refund order 8"), "b"),
+                ],
+            )
+        };
+        let err = format!("{:#}", matcher(rule, t()).err().unwrap());
+        assert!(
+            err.contains("rule(s) order make recorded exchanges #0 and #1"),
+            "{err}"
+        );
+        assert!(
+            err.contains(r#"system: recorded "refund order 7", request "refund order 8""#),
+            "{err}"
+        );
+        // Identical responses are harmless; so is a rule limited to other tests.
+        let same = take(
+            None,
+            &[
+                (&system("refund order 7"), "a"),
+                (&system("refund order 8"), "a"),
+            ],
+        );
+        assert!(matcher(rule, same).is_ok());
+        let scoped = format!("{rule}tests = ['other::*']\n");
+        assert!(
+            matcher(
+                &scoped,
+                take(
+                    Some("mine::t"),
+                    &[
+                        (&system("refund order 7"), "a"),
+                        (&system("refund order 8"), "b")
+                    ]
+                )
+            )
+            .is_ok()
+        );
+        // Identical recordings with different responses are allowed (ADR 0007 item 6).
+        assert!(matcher("", take(None, &[(&system("x"), "a"), (&system("x"), "b")])).is_ok());
+    }
+
+    #[test]
+    fn tests_globs_select_rules_per_take() {
+        let rule = "[[match.rules]]\nname = 'order'\nselect = 'system'\npattern = 'order [0-9]+'\nreplace = 'ORDER'\ntests = ['tests/a.py::*']\n";
+        let recorded = system("refund order 7");
+        let mut on = matcher(rule, take(Some("tests/a.py::t"), &[(&recorded, "1")])).unwrap();
+        assert!(on.find(&request(&system("refund order 9"))).is_ok());
+        let mut off = matcher(rule, take(Some("tests/b.py::t"), &[(&recorded, "1")])).unwrap();
+        assert!(off.find(&request(&system("refund order 9"))).is_err());
     }
 }

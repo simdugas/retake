@@ -13,7 +13,7 @@
 //! `/_retake/v1/test/end`) is in [`handle`].
 
 use crate::errors::{ErrorTracker, SharedErrors, Verdict};
-use crate::matcher::{MatcherCtor, MatcherReport};
+use crate::matcher::{MatchStats, MatcherCtor, MatcherReport};
 use crate::naming;
 use crate::proxy::{SharedMatcher, SharedWriter};
 use crate::take::{SESSION_TEST_ID, TakeFooter, TakeHeader, TakeStore, TestOutcome};
@@ -142,6 +142,8 @@ pub struct Takes {
     main: Sink,
     plugin: AtomicBool,
     registry: Mutex<Registry>,
+    /// Matches in the run's test takes and `_session.take` (ADR 0008 item 17).
+    stats: Mutex<MatchStats>,
 }
 
 /// A fresh per-run token: 128 bits from two randomly seeded std hashers (the standard
@@ -212,6 +214,7 @@ impl Takes {
             main,
             plugin: AtomicBool::new(false),
             registry: Mutex::new(Registry::default()),
+            stats: Mutex::new(MatchStats::default()),
         }
     }
 
@@ -666,6 +669,7 @@ impl Takes {
                     Some(m) => lock(m).finish(),
                     None => MatcherReport::default(),
                 };
+                lock(&self.stats).add(&report.stats);
                 let mut result = "replayed".to_owned();
                 if outcome == Outcome::Skipped {
                     // Not checked for unused exchanges (ADR 0006 item 9).
@@ -718,6 +722,8 @@ pub struct RunReport {
     /// Retake's part of the run failed (per-test failures, refused or unwritable
     /// `_session.take`, late requests with `--fail-on-late-requests`).
     pub failed: bool,
+    /// Matches in the test takes and `_session.take` (replay).
+    pub stats: MatchStats,
 }
 
 impl Takes {
@@ -777,6 +783,7 @@ impl Takes {
             }
             report.failed |= fail_on_late;
         }
+        report.stats = lock(&self.stats).clone();
         report
     }
 
@@ -832,6 +839,7 @@ impl Takes {
                 matcher: Some(m), ..
             } => {
                 let r = lock(&m).finish();
+                lock(&self.stats).add(&r.stats);
                 report.lines.extend(r.lines);
                 report.failed |= r.failed;
             }

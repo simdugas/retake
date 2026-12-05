@@ -57,6 +57,9 @@ pub enum Mode {
     Replay {
         /// How recorded streams are paced (ADR 0004 item 4).
         pacing: Pacing,
+        /// Print the differences normalization rules hid in each match (ADR 0008
+        /// item 17).
+        verbose: bool,
     },
 }
 
@@ -246,9 +249,9 @@ async fn handle(
             };
             record(ctx, client, upstreams, &parts, request).await
         }
-        (Mode::Replay { pacing }, Sink::Replay { matcher, missing }) => {
+        (Mode::Replay { pacing, verbose }, Sink::Replay { matcher, missing }) => {
             let (response, matched) = match &matcher {
-                Some(m) => replay(&state.counters, m, *pacing, request),
+                Some(m) => replay(&state.counters, m, *pacing, *verbose, request),
                 None => {
                     bump(&state.counters.unmatched);
                     eprintln!("retake: no recorded response for {what}: {missing}");
@@ -499,6 +502,7 @@ fn replay(
     counters: &Counters,
     matcher: &SharedMatcher,
     pacing: Pacing,
+    verbose: bool,
     request: Request,
 ) -> (axum::response::Response, bool) {
     let result = match matcher.lock() {
@@ -511,9 +515,21 @@ fn replay(
         }
     };
     match result {
-        Ok(Matched { response, warnings }) => {
+        Ok(Matched {
+            response,
+            warnings,
+            hidden,
+        }) => {
             for w in warnings {
                 eprintln!("retake: warning: {w}");
+            }
+            if verbose && !hidden.is_empty() {
+                eprintln!(
+                    "retake: {} {}: {}",
+                    request.method,
+                    request.path,
+                    hidden.join("\n")
+                );
             }
             if let ResponseBody::Withheld(w) = &response.body {
                 // ADR 0005 item 9: answered with 502, and the run fails like an
