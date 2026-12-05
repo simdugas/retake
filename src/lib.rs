@@ -3,7 +3,7 @@
 //!
 //! Module map:
 //! - [`cli`], [`app`]: the `retake` commands.
-//! - [`check`] (ADR 0010 item 6): `retake check`.
+//! - [`check`], [`ls`] (ADR 0010 items 6–7): `retake check` and `retake ls`.
 //! - [`dependents`] (ADR 0007 item 12): test takes using IDs from `_session.take`.
 //! - [`finalize`]: end-of-run finalization and `retake finalize` (ADR 0007 item 12).
 //! - [`leftovers`]: `retake clean` and `retake init` (ADR 0003 item 5).
@@ -30,6 +30,7 @@ pub mod finalize;
 pub mod guard;
 pub mod headers;
 pub mod leftovers;
+pub mod ls;
 pub mod matcher;
 pub mod naming;
 pub mod proxy;

@@ -95,6 +95,7 @@ pub async fn run(cli: Cli, backends: fn(Arc<Policy>) -> Backends) -> i32 {
         }
         Command::Finalize(args) => finalize(&args, backends),
         Command::Check(args) => check(&args),
+        Command::Ls(args) => ls(&args),
         Command::Init => init(),
     };
     result.unwrap_or_else(|e| {
@@ -130,6 +131,18 @@ fn check(args: &crate::cli::CheckArgs) -> anyhow::Result<i32> {
         print!("{}", crate::check::render(&report, started.elapsed()));
     }
     Ok(report.exit_code())
+}
+
+/// `retake ls` (ADR 0010 item 7).
+fn ls(args: &crate::cli::LsArgs) -> anyhow::Result<i32> {
+    let listing = crate::ls::list(&args.takes.takes_dir, SystemTime::now())?;
+    if args.json {
+        crate::schema::debug_check(crate::schema::ls_v1(), "retake ls --json", &listing)?;
+        println!("{}", serde_json::to_string_pretty(&listing)?);
+    } else {
+        print!("{}", crate::ls::render(&listing));
+    }
+    Ok(0)
 }
 
 /// `retake init` (ADR 0003 item 5).

@@ -38,6 +38,9 @@ pub enum Command {
     /// `.partial` files, takes from failed or unfinished runs and stale takes. Exits 1 on
     /// errors (and on stale takes with `--fail-on-stale`).
     Check(CheckArgs),
+    /// List every take: its test ID, age, the Retake version that recorded it, the models
+    /// in its exchanges, its outcome or exit code, and why it is stale, if it is.
+    Ls(LsArgs),
     /// Set up a project for Retake: add `*.take.partial` to `.gitignore` in the current
     /// directory (creating it if needed). Running it again changes nothing.
     Init,
@@ -76,6 +79,16 @@ pub struct CheckArgs {
         value_parser = clap::builder::FalseyValueParser::new()
     )]
     pub fail_on_stale: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct LsArgs {
+    #[command(flatten)]
+    pub takes: TakesDirArg,
+
+    /// Print the list as JSON (`"version": 1`, see schema/ls-v1.schema.json).
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Args)]
