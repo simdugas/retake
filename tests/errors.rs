@@ -145,6 +145,54 @@ async fn account_errors_refuse_the_recording() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn every_5xx_is_transient() {
+    // Decision D1: every 5xx, not only 500 and 529.
+    let (dir, takes) = setup();
+    let server = MockServer::start().await;
+    mount(&server, "a", error(502, "api_error"), ok()).await;
+    mount(&server, "b", error(503, "api_error"), ok()).await;
+    mount(&server, "c", error(504, "api_error"), ok()).await;
+    let d = dir.path();
+    let script = post(d, "a1", "a")
+        + &post(d, "a2", "a")
+        + &post(d, "b1", "b")
+        + &post(d, "b2", "b")
+        + &post(d, "c1", "c")
+        + &post(d, "c2", "c");
+    let (out, err) = run(&mut retake(&takes, &server.uri(), &script));
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert_eq!(status(d, "b1"), "503");
+    for line in [
+        "#0 POST /v1/messages (502) (superseded by retry #1)",
+        "#2 POST /v1/messages (503) (superseded by retry #3)",
+        "#4 POST /v1/messages (504) (superseded by retry #5)",
+    ] {
+        assert!(err.contains(line), "{line}: {err}");
+    }
+    let dropped = take_lines(&takes)
+        .iter()
+        .filter(|l| l["type"] == "dropped")
+        .count();
+    assert_eq!(dropped, 3);
+
+    // Not retried: refused.
+    let (dir, takes) = setup();
+    let server = MockServer::start().await;
+    mount(&server, "a", error(503, "api_error"), ok()).await;
+    let (out, err) = run(&mut retake(
+        &takes,
+        &server.uri(),
+        &post(dir.path(), "1", "a"),
+    ));
+    assert_refused(
+        &takes,
+        &out,
+        &err,
+        "transient error not retried successfully: #0 POST /v1/messages (503)",
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn transient_errors_retried_successfully_are_dropped() {
     let (dir, takes) = setup();
     let server = MockServer::start().await;

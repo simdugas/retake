@@ -195,7 +195,7 @@ runner, a script, or a binary.
   the request and response to the take. Streamed (`"stream": true`) responses reach the
   command as they arrive, and each event is appended to the take as it completes.
 - **Errors while recording**: an account error (`401`, `402`, `403`) refuses the
-  recording. A transient error (`429`, `500`, `529`, a stream the provider cut off, or a
+  recording. A transient error (`429`, any `5xx`, a stream the provider cut off, or a
   request that failed to reach the provider, which the client sees as a `502`) is dropped from the take if the same request is then retried successfully, and
   refuses the recording otherwise. A refused recording leaves the previous take in place
   and exits non-zero. `--allow-errors` keeps every response as recorded. Other errors,
