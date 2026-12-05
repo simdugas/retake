@@ -55,10 +55,14 @@ authenticated.
    `freezegun` in Python, fake timers in Jest/Vitest). In record mode the helper does
    nothing. Time-dependent content that freezing cannot reach is handled by normalization
    rules (ADR 0008).
-9. **`POST /_retake/v1/test/end`** with `{id, outcome}`, where `outcome` is `passed` or
-   `failed`. The call is **synchronous**: the plugin waits for the acknowledgement.
-   Runners' other outcomes map onto these two: a skipped test is `passed` (on replay it
-   skips at the same point), an expected failure (`xfail`) is `failed`.
+9. **`POST /_retake/v1/test/end`** with `{id, outcome}`, where `outcome` is `passed`,
+   `failed` or `skipped`. The call is **synchronous**: the plugin waits for the acknowledgement.
+   - `skipped`: while recording, anything the test recorded is discarded and its previous
+     take is kept untouched (never deleted); on replay, its take is not checked for unused
+     exchanges. A skip must not destroy a take, e.g. a `skipif` on a dependency missing on
+     one machine.
+   - Runners' other outcomes map onto these three: an expected failure (`xfail`) is
+     `failed`.
 10. **Every LLM request still carries the test ID** in the request header `X-Retake-Test`,
    percent-encoded UTF-8 (header values must be ASCII; `%` and non-printable or non-ASCII
    bytes are escaped). The proxy never forwards it upstream. With parallel workers, this is the only way to attribute concurrent

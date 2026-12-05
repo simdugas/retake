@@ -185,3 +185,4 @@ All matcher decisions captured in ADR 0008.
 | P4 | Replay with no takes at all | Fails up front (exit 2); with some takes present, a missing `_main.take` is reported after the command | Accepted |
 | P5 | Passing test with no requests while recording | Its previous take is deleted | Accepted → ADR 0003 |
 | P6 | `_session.take` dependents (ADR 0007 #12) and reruns | Deferred: dependents before v0.1; reruns (second `begin` replacing the first) later | Accepted |
+| P7 | Skipped tests | A third outcome, `skipped` (replaces skipped → passed from P2): recording discards what it recorded and keeps the previous take; replay skips the unused-exchanges check; xfail stays `failed` | Accepted → ADR 0003, 0006 |

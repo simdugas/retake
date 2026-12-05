@@ -27,7 +27,7 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
      rewrite).
    - Replay refuses a cassette marked `outcome: failed` unless `--allow-failed` is given.
    - A passing test that makes no requests while recording has its previous take deleted,
-     since that take is stale; a failing one keeps it.
+     since that take is stale; a failing or skipped one keeps it (ADR 0006).
 4. **Errors caused by the recording environment are not stored as truth.** Errors are
    classified by status:
    - *Account errors* (`401`, `402`, `403`, quota exhausted): the recording is **refused**.
