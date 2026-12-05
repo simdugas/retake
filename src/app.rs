@@ -2,16 +2,17 @@
 
 use crate::child;
 use crate::cli::{Cli, Command, CommonArgs, RecordArgs, ReplayArgs};
+use crate::control::{Kind, RunReport, Sink, Takes};
 use crate::errors::{ErrorTracker, Verdict};
 use crate::exchange::Provider;
 use crate::guard::{self, Decision};
 use crate::matcher::{MatcherCtor, MatcherReport, content::ContentMatcher};
-use crate::proxy::{Counters, Mode, Proxy, ProxyState, Upstreams};
+use crate::proxy::{Counters, Mode, Proxy, ProxyState, SharedMatcher, Upstreams};
 use crate::take::{TakeFooter, TakeHeader, TakeStore, jsonl::JsonlTakeStore};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// File name of the take used when no test-runner plugin is active (ADR 0002 item 6).
 pub const MAIN_TAKE: &str = "_main.take";
@@ -101,17 +102,33 @@ async fn record(args: RecordArgs, backends: &Backends) -> anyhow::Result<i32> {
         .no_proxy()
         .build()
         .map_err(|e| anyhow::anyhow!("cannot build HTTP client: {e}"))?;
-    let state = Arc::new(ProxyState::new(Mode::Record {
-        client,
-        upstreams: Upstreams {
-            anthropic: destination.clone(),
+    let takes = Arc::new(Takes::new(
+        Kind::Record {
+            store: Arc::clone(&backends.store),
+            allow_errors: args.allow_errors,
+            keep_failed: args.keep_failed,
         },
-        writer: Arc::clone(&writer),
-        errors: errors.clone(),
-    }));
+        args.common.takes_dir.clone(),
+        Sink::Record {
+            writer: Arc::clone(&writer),
+            errors: errors.clone(),
+        },
+        Duration::from_secs(args.common.inflight_timeout),
+    ));
+    let state = Arc::new(ProxyState::new(
+        Mode::Record {
+            client,
+            upstreams: Upstreams {
+                anthropic: destination.clone(),
+            },
+        },
+        Arc::clone(&takes),
+    ));
 
     eprintln!("retake: Recording Anthropic traffic via {destination}");
     let code = run_command(&state, &args.common.command, &[]).await?;
+    let run = finish_run(&takes, code, args.common.fail_on_late_requests).await;
+    let plugin = takes.plugin_active();
 
     let verdict = match &errors {
         Some(e) => match e.lock() {
@@ -124,8 +141,14 @@ async fn record(args: RecordArgs, backends: &Backends) -> anyhow::Result<i32> {
         None => Verdict::default(),
     };
     let refused = !verdict.refusals.is_empty();
+    // With a plugin active, an unused `_main.take` is not replaced.
+    let main_unused = plugin
+        && writer
+            .lock()
+            .ok()
+            .is_some_and(|w| w.as_ref().is_some_and(|w| w.exchanges() == 0));
     let finished = match writer.lock().ok().and_then(|mut w| w.take()) {
-        Some(w) if refused => tokio::task::spawn_blocking(move || w.discard())
+        Some(w) if refused || main_unused => tokio::task::spawn_blocking(move || w.discard())
             .await
             .map_err(|e| anyhow::anyhow!("take writer panicked: {e}"))
             .and_then(|r| r),
@@ -140,10 +163,14 @@ async fn record(args: RecordArgs, backends: &Backends) -> anyhow::Result<i32> {
 
     let c = &state.counters;
     let write_errors = Counters::get(&c.write_errors);
+    let target = if main_unused {
+        format!("{} test-runner takes", args.common.takes_dir.display())
+    } else {
+        path.display().to_string()
+    };
     let mut summary = format!(
-        "retake: recorded {} exchange(s) to {} (Anthropic traffic via {destination})",
+        "retake: recorded {} exchange(s) to {target} (Anthropic traffic via {destination})",
         Counters::get(&c.recorded),
-        path.display()
     );
     for (n, what) in [
         (
@@ -169,7 +196,10 @@ async fn record(args: RecordArgs, backends: &Backends) -> anyhow::Result<i32> {
         }
     }
 
-    let mut failed = write_errors > 0 || refused;
+    for line in &run.lines {
+        eprintln!("retake: {line}");
+    }
+    let mut failed = write_errors > 0 || refused || run.failed;
     if refused {
         eprintln!(
             "retake: recording refused; {} was left unchanged and the new recording \
@@ -191,9 +221,100 @@ async fn record(args: RecordArgs, backends: &Backends) -> anyhow::Result<i32> {
 
 async fn replay(args: ReplayArgs, backends: &Backends) -> anyhow::Result<i32> {
     let path = take_path(&args.common);
+    // A run with a test-runner plugin may have no `_main.take`; without a plugin its
+    // absence is reported after the command.
+    let main = if path.exists() {
+        Some(load_main(&path, backends)?)
+    } else {
+        None
+    };
+    let missing = format!(
+        "{} does not exist; record it with `retake record`",
+        path.display()
+    );
+    let takes = Arc::new(Takes::new(
+        Kind::Replay {
+            store: Arc::clone(&backends.store),
+            matcher: backends.matcher,
+            allow_failed: args.allow_failed,
+        },
+        args.common.takes_dir.clone(),
+        Sink::Replay {
+            matcher: main.clone(),
+            missing: missing.clone(),
+        },
+        Duration::from_secs(args.common.inflight_timeout),
+    ));
+    let state = Arc::new(ProxyState::new(
+        Mode::Replay {
+            pacing: args.pacing,
+        },
+        Arc::clone(&takes),
+    ));
+
+    let mut env = Vec::new();
+    if std::env::var_os("ANTHROPIC_API_KEY").is_none() {
+        env.push(("ANTHROPIC_API_KEY", REPLAY_PLACEHOLDER_KEY.to_owned()));
+    }
+    let code = run_command(&state, &args.common.command, &env).await?;
+    let run = finish_run(&takes, code, args.common.fail_on_late_requests).await;
+    let plugin = takes.plugin_active();
+
+    let report = match (&main, plugin) {
+        // With a plugin, `_main.take` only serves requests made before `hello`.
+        (_, true) => MatcherReport::default(),
+        (Some(m), false) => match m.lock() {
+            Ok(mut m) => m.finish(),
+            Err(_) => MatcherReport {
+                lines: vec!["matcher is unusable after an earlier panic".to_owned()],
+                failed: true,
+            },
+        },
+        (None, false) => MatcherReport {
+            lines: vec![missing],
+            failed: true,
+        },
+    };
+
+    let c = &state.counters;
+    let (unmatched, exhausted) = (Counters::get(&c.unmatched), Counters::get(&c.exhausted));
+    let source = if plugin {
+        format!("{} test-runner takes", args.common.takes_dir.display())
+    } else {
+        path.display().to_string()
+    };
+    let mut summary = format!(
+        "retake: replayed {} exchange(s) from {source}",
+        Counters::get(&c.replayed),
+    );
+    for (n, what) in [(unmatched, "unmatched"), (exhausted, "exhausted")] {
+        if n > 0 {
+            summary.push_str(&format!(", {n} {what}"));
+        }
+    }
+    eprintln!("{summary}");
+    for line in report.lines.iter().chain(&run.lines) {
+        eprintln!("retake: {line}");
+    }
+    // ADR 0007 items 7-8: a request without a recorded response fails the run.
+    let failed_requests = unmatched + exhausted;
+    if failed_requests > 0 {
+        eprintln!(
+            "retake: replay failed: {failed_requests} request(s) had no recorded response \
+             ({unmatched} unmatched, {exhausted} exhausted)"
+        );
+    }
+    Ok(fail_if(
+        code,
+        report.failed || run.failed || failed_requests > 0,
+    ))
+}
+
+/// Loads `_main.take` for replay, with its warnings.
+fn load_main(path: &Path, backends: &Backends) -> anyhow::Result<SharedMatcher> {
     let take = backends
         .store
-        .load(&path)
+        .load(path)
         .map_err(|e| e.context(format!("cannot load {}", path.display())))?;
     // ADR 0001 item 4: takes are renamed from `.partial` only after the footer is
     // written, so a missing footer means damage, a hand edit or another writer.
@@ -218,52 +339,18 @@ async fn replay(args: ReplayArgs, backends: &Backends) -> anyhow::Result<i32> {
         );
     }
     let matcher = (backends.matcher)(take)?;
-    let matcher = Arc::new(Mutex::new(matcher));
+    Ok(Arc::new(Mutex::new(matcher)))
+}
 
-    let state = Arc::new(ProxyState::new(Mode::Replay {
-        matcher: Arc::clone(&matcher),
-        pacing: args.pacing,
-    }));
-
-    let mut env = Vec::new();
-    if std::env::var_os("ANTHROPIC_API_KEY").is_none() {
-        env.push(("ANTHROPIC_API_KEY", REPLAY_PLACEHOLDER_KEY.to_owned()));
-    }
-    let code = run_command(&state, &args.common.command, &env).await?;
-
-    let report = match matcher.lock() {
-        Ok(mut m) => m.finish(),
-        Err(_) => MatcherReport {
-            lines: vec!["matcher is unusable after an earlier panic".to_owned()],
+/// Closes `_session.take` and collects the per-test summary (blocking I/O).
+async fn finish_run(takes: &Arc<Takes>, code: i32, fail_on_late: bool) -> RunReport {
+    let takes = Arc::clone(takes);
+    tokio::task::spawn_blocking(move || takes.finish_run(code, fail_on_late))
+        .await
+        .unwrap_or_else(|e| RunReport {
+            lines: vec![format!("finishing the run's takes panicked: {e}")],
             failed: true,
-        },
-    };
-
-    let c = &state.counters;
-    let (unmatched, exhausted) = (Counters::get(&c.unmatched), Counters::get(&c.exhausted));
-    let mut summary = format!(
-        "retake: replayed {} exchange(s) from {}",
-        Counters::get(&c.replayed),
-        path.display()
-    );
-    for (n, what) in [(unmatched, "unmatched"), (exhausted, "exhausted")] {
-        if n > 0 {
-            summary.push_str(&format!(", {n} {what}"));
-        }
-    }
-    eprintln!("{summary}");
-    for line in &report.lines {
-        eprintln!("retake: {line}");
-    }
-    // ADR 0007 items 7-8: a request without a recorded response fails the run.
-    let failed_requests = unmatched + exhausted;
-    if failed_requests > 0 {
-        eprintln!(
-            "retake: replay failed: {failed_requests} request(s) had no recorded response \
-             ({unmatched} unmatched, {exhausted} exhausted)"
-        );
-    }
-    Ok(fail_if(code, report.failed || failed_requests > 0))
+        })
 }
 
 /// Starts the proxy, runs the command against it, stops the proxy.
@@ -273,7 +360,12 @@ async fn run_command(
     extra_env: &[(&str, String)],
 ) -> anyhow::Result<i32> {
     let proxy = Proxy::start(Arc::clone(state)).await?;
-    let mut env = vec![("ANTHROPIC_BASE_URL", proxy.base_url(Provider::Anthropic))];
+    // ADR 0006 item 2: what a test-runner plugin needs to reach the control endpoints.
+    let mut env = vec![
+        ("ANTHROPIC_BASE_URL", proxy.base_url(Provider::Anthropic)),
+        ("RETAKE_URL", format!("http://{}", proxy.addr())),
+        ("RETAKE_TOKEN", state.takes.token.clone()),
+    ];
     env.extend(extra_env.iter().cloned());
     let code = child::run(command, &env).await;
     proxy.stop().await;

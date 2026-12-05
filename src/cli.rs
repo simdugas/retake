@@ -16,9 +16,11 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Run a command through the proxy, forwarding to the provider and recording every
-    /// exchange to `_main.take`.
+    /// exchange to `_main.take`, or to one take per test when a test-runner plugin is
+    /// active.
     Record(RecordArgs),
-    /// Run a command through the proxy, answering every request from `_main.take`
+    /// Run a command through the proxy, answering every request from `_main.take` (or
+    /// each test's take when a test-runner plugin is active)
     /// without contacting the network.
     Replay(ReplayArgs),
 }
@@ -60,6 +62,16 @@ pub struct RecordArgs {
         value_parser = clap::builder::FalseyValueParser::new()
     )]
     pub allow_errors: bool,
+
+    /// Keep the takes of failed tests, marked `outcome: failed`, instead of discarding
+    /// them and keeping the previous take (test-runner plugins only).
+    #[arg(
+        long,
+        env = "RETAKE_KEEP_FAILED",
+        action = clap::ArgAction::SetTrue,
+        value_parser = clap::builder::FalseyValueParser::new()
+    )]
+    pub keep_failed: bool,
 }
 
 #[derive(Debug, Args)]
@@ -77,6 +89,16 @@ pub struct ReplayArgs {
         value_name = "PACING"
     )]
     pub pacing: Pacing,
+
+    /// Replay takes recorded from failed tests (kept with `--keep-failed`) instead of
+    /// refusing them.
+    #[arg(
+        long,
+        env = "RETAKE_ALLOW_FAILED",
+        action = clap::ArgAction::SetTrue,
+        value_parser = clap::builder::FalseyValueParser::new()
+    )]
+    pub allow_failed: bool,
 }
 
 #[derive(Debug, Args)]
@@ -89,6 +111,26 @@ pub struct CommonArgs {
         value_name = "DIR"
     )]
     pub takes_dir: PathBuf,
+
+    /// How long the end of a test waits for that test's requests still in flight before
+    /// dropping them (test-runner plugins only).
+    #[arg(
+        long,
+        env = "RETAKE_INFLIGHT_TIMEOUT",
+        default_value = "120",
+        value_name = "SECONDS"
+    )]
+    pub inflight_timeout: u64,
+
+    /// Fail the run when a request arrives for a test that has already ended (late
+    /// requests are always rejected and listed).
+    #[arg(
+        long,
+        env = "RETAKE_FAIL_ON_LATE_REQUESTS",
+        action = clap::ArgAction::SetTrue,
+        value_parser = clap::builder::FalseyValueParser::new()
+    )]
+    pub fail_on_late_requests: bool,
 
     /// The command to run, after `--`.
     #[arg(last = true, required = true, num_args = 1.., value_name = "COMMAND")]
