@@ -230,3 +230,14 @@ All matcher decisions captured in ADR 0008.
 | F1 | Version staleness rule | Older minor before 1.0, older major from 1.0; patches never | Accepted → ADR 0010 |
 | F2 | Models in metadata | Not stored; read from exchanges | Accepted → ADR 0010 |
 | F3 | Drift detection | Planned follow-up after v0.1 work (owner: follow up soon); ADR 0003 #8 amended | Accepted → ADR 0010 |
+
+## Format versioning — Round 1 (2026-12-05)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| V1 | What the format number promises | One integer, raised only for breaking changes | Accepted → ADR 0011 |
+| V2 | Unknown content | Unknown fields ignored; unknown record types refused, so new record types bump the format | Accepted → ADR 0011 |
+| V3 | Older formats | Read current and previous (with a warning); `retake upgrade` rewrites | Accepted → ADR 0011 |
+| V4 | Newer formats | Refused with a message naming both versions | Accepted → ADR 0011 |
+| V5 | When the format may change | Any minor release before 1.0 (with read support and upgrade); only majors from 1.0 | Accepted → ADR 0011 |
+| V6 | Other surfaces | `retake.toml` unversioned; `--json` output carries `"version": 1`; protocol per ADR 0006 | Accepted → ADR 0011 |
