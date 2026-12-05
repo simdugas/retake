@@ -454,11 +454,13 @@ impl TakeStore for JsonlTakeStore {
                 _ => out.extend_from_slice(line),
             }
         }
-        out.extend_from_slice(&serde_json::to_vec(&Record::Footer {
+        let record = Record::Footer {
             run_exit: footer.run_exit.map(stored_run_exit),
             outcome: footer.outcome.map(Into::into),
             unscanned: Vec::new(),
-        })?);
+        };
+        check_schema(&record)?;
+        out.extend_from_slice(&serde_json::to_vec(&record)?);
         out.push(b'\n');
         parse(out.as_slice()).with_context(|| format!("cannot complete {}", partial.display()))?;
         let findings = crate::redact::scan::scan(&self.policy.patterns, out.as_slice())?;
@@ -530,6 +532,7 @@ impl JsonlTakeWriter {
     fn write_line(&mut self, record: &Record) -> anyhow::Result<()> {
         // Serialize first so a failure never leaves half a line behind.
         let mut line = serde_json::to_vec(record)?;
+        check_schema(record)?;
         line.push(b'\n');
         self.out.write_all(&line)?;
         Ok(())
@@ -783,6 +786,15 @@ fn header_record(header: &TakeHeader, allow_unscanned: Vec<String>) -> anyhow::R
         retake_version: Some(super::format::RETAKE_VERSION.to_owned()),
         allow_unscanned,
     })
+}
+
+/// Debug builds check every record written against `schema/take-v1.schema.json` (ADR
+/// 0012 item 2).
+fn check_schema(record: &Record) -> anyhow::Result<()> {
+    match crate::schema::take_record(FORMAT_VERSION) {
+        Some(v) => crate::schema::debug_check(v, "take record", record),
+        None => Ok(()),
+    }
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {

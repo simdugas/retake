@@ -1,0 +1,199 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://retake.invalid/schema/take-v1.schema.json",
+  "title": "Retake take record, format 1",
+  "description": "One line (record) of a take file in format 1 (header \"format\": 1). A take is JSONL: one JSON object per line. Fields not listed here are allowed and ignored by Retake (ADR 0011 item 2); a record type not listed here is refused. Rules across lines (header first, footer last, exchange numbering) are in schema/README.md.",
+  "type": "object",
+  "required": ["type"],
+  "properties": {
+    "type": {
+      "description": "The record type. Any other value refuses the take: a new record type always comes with a new format version.",
+      "enum": ["header", "request", "response", "event", "stream_end", "dropped", "footer"]
+    }
+  },
+  "allOf": [
+    { "if": { "properties": { "type": { "const": "header" } } }, "then": { "$ref": "#/$defs/header" } },
+    { "if": { "properties": { "type": { "const": "request" } } }, "then": { "$ref": "#/$defs/request" } },
+    { "if": { "properties": { "type": { "const": "response" } } }, "then": { "$ref": "#/$defs/response" } },
+    { "if": { "properties": { "type": { "const": "event" } } }, "then": { "$ref": "#/$defs/event" } },
+    { "if": { "properties": { "type": { "const": "stream_end" } } }, "then": { "$ref": "#/$defs/stream_end" } },
+    { "if": { "properties": { "type": { "const": "dropped" } } }, "then": { "$ref": "#/$defs/dropped" } },
+    { "if": { "properties": { "type": { "const": "footer" } } }, "then": { "$ref": "#/$defs/footer" } }
+  ],
+  "$defs": {
+    "header": {
+      "description": "The first line of every take: format version and the little metadata Retake records (ADR 0001 item 4, ADR 0010 items 1-2).",
+      "required": ["format", "test_id", "recorded_at"],
+      "properties": {
+        "format": {
+          "description": "The take format version (ADR 0011). This schema describes format 1.",
+          "const": 1
+        },
+        "test_id": {
+          "description": "The runner's full test ID (ADR 0002 item 3); \"_main\" for a take recorded without a test-runner plugin, \"_session\" for requests made outside any test while a plugin was active.",
+          "type": "string"
+        },
+        "recorded_at": {
+          "description": "UTC wall-clock time the recording started, with optional millisecond precision. Used to freeze time on replay (ADR 0006).",
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{3})?Z$"
+        },
+        "retake_version": {
+          "description": "The Retake version that recorded the take (ADR 0010 item 1). Absent in takes recorded before the field existed: the version is then unknown, which is never stale.",
+          "type": "string"
+        },
+        "allow_unscanned": {
+          "description": "Media ranges stored unscanned with --allow-unscanned while recording (ADR 0005 item 9), e.g. \"image/*\". Absent when empty.",
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "exchange": {
+      "description": "Index of the exchange the record belongs to. Records of one exchange share it; numbers are unique per request.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "offset_ms": {
+      "description": "Milliseconds since the response headers arrived.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "headers": {
+      "description": "Allow-listed headers (ADR 0005 item 2) as [name, value] pairs in the order received; names are lowercase.",
+      "type": "array",
+      "items": {
+        "type": "array",
+        "prefixItems": [{ "type": "string" }, { "type": "string" }],
+        "minItems": 2,
+        "maxItems": 2
+      }
+    },
+    "body": {
+      "description": "A body is stored under at most one key: body (parsed JSON, redacted), body_text (UTF-8 text that is not JSON, redacted), body_withheld (content Retake could not scan), body_base64 (non-UTF-8 content stored unscanned with --allow-unscanned). No key means an empty body.",
+      "properties": {
+        "body": { "description": "The body parsed as JSON, redacted. Key order and whitespace are not preserved; number text is." },
+        "body_text": { "description": "A UTF-8 body that is not JSON, redacted, or text stored unscanned with --allow-unscanned.", "type": "string" },
+        "body_withheld": { "$ref": "#/$defs/withheld" },
+        "body_base64": { "description": "A non-UTF-8 body stored unscanned with --allow-unscanned, base64-encoded (standard alphabet, padded).", "type": "string" }
+      },
+      "not": {
+        "anyOf": [
+          { "required": ["body", "body_text"] },
+          { "required": ["body", "body_withheld"] },
+          { "required": ["body", "body_base64"] },
+          { "required": ["body_text", "body_withheld"] },
+          { "required": ["body_text", "body_base64"] },
+          { "required": ["body_withheld", "body_base64"] }
+        ]
+      }
+    },
+    "withheld": {
+      "description": "A body Retake could not scan and did not store (ADR 0005 item 9). Replaying it answers 502 retake_withheld.",
+      "type": "object",
+      "required": ["withheld", "bytes", "media_type"],
+      "properties": {
+        "withheld": { "description": "SHA-256 of the body, as sha256:<64 lowercase hex digits>.", "type": "string" },
+        "bytes": { "description": "The body's length in bytes.", "type": "integer", "minimum": 0 },
+        "media_type": { "description": "The body's media type.", "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "request": {
+      "description": "A request as sent by the client, redacted (ADR 0001 items 2-4, ADR 0005). Stored in full on every exchange.",
+      "required": ["exchange", "provider", "method", "path", "headers"],
+      "properties": {
+        "exchange": { "$ref": "#/$defs/exchange" },
+        "provider": { "description": "The provider whose route the request came in on.", "enum": ["anthropic"] },
+        "method": { "description": "HTTP method, e.g. POST.", "type": "string" },
+        "path": { "description": "Request path without the query, e.g. /v1/messages.", "type": "string" },
+        "query": { "description": "The query string without the leading ?, redacted. Absent when there was none.", "type": "string" },
+        "headers": { "$ref": "#/$defs/headers" }
+      },
+      "$ref": "#/$defs/body"
+    },
+    "response": {
+      "description": "The response to the request with the same exchange number. A streamed response (stream: true) has no body: its events follow as event records, ended by a stream_end record (ADR 0004).",
+      "required": ["exchange", "status", "headers"],
+      "properties": {
+        "exchange": { "$ref": "#/$defs/exchange" },
+        "status": { "description": "HTTP status code.", "type": "integer", "minimum": 0, "maximum": 65535 },
+        "headers": { "$ref": "#/$defs/headers" },
+        "stream": { "description": "true for a streamed (server-sent events) response; absent otherwise.", "type": "boolean" }
+      },
+      "$ref": "#/$defs/body",
+      "if": { "properties": { "stream": { "const": true } }, "required": ["stream"] },
+      "then": {
+        "not": {
+          "anyOf": [
+            { "required": ["body"] },
+            { "required": ["body_text"] },
+            { "required": ["body_withheld"] },
+            { "required": ["body_base64"] }
+          ]
+        }
+      }
+    },
+    "event": {
+      "description": "One server-sent event of a streamed response, stored when it completed (ADR 0004). data holds the event's data when it parses as JSON, data_text otherwise; neither when the event had no data line.",
+      "required": ["exchange", "offset_ms"],
+      "properties": {
+        "exchange": { "$ref": "#/$defs/exchange" },
+        "offset_ms": { "$ref": "#/$defs/offset_ms" },
+        "event": { "description": "The SSE event field; absent when the event had none.", "type": "string" },
+        "id": { "description": "The SSE id field; absent when the event had none.", "type": "string" },
+        "data": { "description": "The event's data parsed as JSON, redacted. Never null: a JSON null is stored as data_text." , "not": { "type": "null" } },
+        "data_text": { "description": "The event's data as text when it is not JSON (e.g. [DONE]), redacted.", "type": "string" }
+      },
+      "not": { "required": ["data", "data_text"] }
+    },
+    "stream_end": {
+      "description": "The end of a streamed response. A stream without one was still in flight when the recording stopped and is not replayed.",
+      "required": ["exchange", "offset_ms", "outcome"],
+      "properties": {
+        "exchange": { "$ref": "#/$defs/exchange" },
+        "offset_ms": { "$ref": "#/$defs/offset_ms" },
+        "outcome": {
+          "description": "complete: the provider ended the stream; upstream_error: the provider connection failed mid-stream; client_closed: the client stopped reading (reproduced on replay).",
+          "enum": ["complete", "upstream_error", "client_closed"]
+        }
+      }
+    },
+    "dropped": {
+      "description": "Marks an earlier exchange as not to be replayed: a transient error superseded by a successful retry (ADR 0003 item 4). Its records stay in the file.",
+      "required": ["exchange", "retried_by"],
+      "properties": {
+        "exchange": { "$ref": "#/$defs/exchange" },
+        "retried_by": { "description": "The exchange that retried it successfully.", "type": "integer", "minimum": 0 }
+      }
+    },
+    "footer": {
+      "description": "The last line of a finished take (ADR 0001 item 4). A take without one is incomplete and is not replayed. Shared takes (_main, _session) carry run_exit; per-test takes carry outcome.",
+      "properties": {
+        "run_exit": {
+          "description": "Exit code of the wrapped command (128 + signal number when killed by a signal), or null when the run never exited and retake finalize completed the take after a crash (ADR 0002 item 6).",
+          "type": ["integer", "null"]
+        },
+        "outcome": {
+          "description": "How the test ended (ADR 0003 item 3). failed only appears with --keep-failed; replay refuses such a take unless --allow-failed is given.",
+          "enum": ["passed", "failed"]
+        },
+        "unscanned": {
+          "description": "Every part stored without being scanned, with --allow-unscanned (ADR 0005 item 9). Absent when empty.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["exchange", "record", "pointer", "media_type", "bytes"],
+            "properties": {
+              "exchange": { "$ref": "#/$defs/exchange" },
+              "record": { "description": "The record holding the part.", "enum": ["request", "response"] },
+              "pointer": { "description": "JSON Pointer to the part within the record's body; empty for the whole body.", "type": "string" },
+              "media_type": { "description": "The part's media type.", "type": "string" },
+              "bytes": { "description": "The part's length in bytes.", "type": "integer", "minimum": 0 }
+            }
+          }
+        }
+      }
+    }
+  }
+}

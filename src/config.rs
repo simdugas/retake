@@ -182,7 +182,13 @@ impl Config {
     /// Parses and checks the file's text.
     pub fn parse(text: &str, source: Option<PathBuf>) -> anyhow::Result<Config> {
         let file: FileConfig = toml::from_str(text).map_err(|e| anyhow::anyhow!("{e}"))?;
-        Config::from_file(file, source)
+        let config = Config::from_file(file, source)?;
+        // ADR 0012 item 2: every file Retake accepts matches schema/retake-toml.schema.json.
+        if cfg!(debug_assertions) {
+            let table: toml::Table = toml::from_str(text)?;
+            crate::schema::debug_check(crate::schema::retake_toml(), "retake.toml", &table)?;
+        }
+        Ok(config)
     }
 
     fn from_file(file: FileConfig, source: Option<PathBuf>) -> anyhow::Result<Config> {
