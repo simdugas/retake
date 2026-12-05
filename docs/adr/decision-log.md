@@ -195,3 +195,7 @@ All matcher decisions captured in ADR 0008.
 | N2 | Embedded JSON in tool results | Parsed into the request tree (rules and tolerance see its values), replacing "regex rules run on the canonical string" | Accepted → ADR 0008 #11 |
 | N3 | Redaction in rule counts | Not counted in the "with rules" summary | Accepted → ADR 0008 #17 |
 | N4 | Guard and redaction | Redaction never triggers the guard; requests differing only by secret are identical requests, served in recorded order | Accepted → ADR 0008 #16 |
+| D1 | 5xx classification | Every 5xx is transient (was 500 and 529 only) | Accepted → ADR 0003 #4 |
+| D2 | Compressed error responses | Not classified; left to the binary-content ADR | Accepted → ADR 0003 #4 |
+| D3 | When refusal is decided | At the end of the run or test; the run is never stopped early | Accepted → ADR 0003 #4 |
+| D4 | Refused .partial files | Kept for debugging until `retake clean`, except when the final redaction scan found a secret | Accepted → ADR 0003 #4 |

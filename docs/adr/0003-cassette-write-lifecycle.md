@@ -31,7 +31,7 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
 4. **Errors caused by the recording environment are not stored as truth.** Errors are
    classified by status:
    - *Account errors* (`401`, `402`, `403`, quota exhausted): the recording is **refused**.
-   - *Transient errors* (`429`, `500`, `529`, streams the provider cut off (ADR 0004), and
+   - *Transient errors* (`429`, any `5xx`, streams the provider cut off (ADR 0004), and
      requests that never reached the provider because the connection failed):
      if the same request (same path, canonical body)
      is then retried successfully, the error exchange is **dropped** from the cassette and
@@ -39,8 +39,12 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
      refused.
    - *Request errors* (any other `4xx`, e.g. `400`): always kept, since a test may cover them.
 
-   A refused recording is treated like a failed test (previous cassette kept, `.partial`
-   discarded). Tests opt out per status with the `expect_errors` option in `begin`
+   A refused recording is treated like a failed test (previous cassette kept), except that
+   its `.partial` is kept for debugging like any leftover (item 5), unless the final
+   redaction scan found a secret in it (ADR 0005 #8), in which case it is deleted. Refusal
+   is decided at the end of the run (or test), never by stopping the run early. Compressed
+   error responses are not recorded and so not classified; this is left to the
+   binary-content ADR. Tests opt out per status with the `expect_errors` option in `begin`
    (ADR 0006), e.g. `expect_errors: [429]` keeps a real `429` and its retry. In `_main.take`
    mode, `--allow-errors` does the same for the whole run.
    Transient-error exchanges are appended like any other; when a retry succeeds, a `dropped`
