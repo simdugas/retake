@@ -55,13 +55,16 @@ possible**, and nothing that identifies a person or a machine.
    - the redaction scan with the current patterns finds no secret (ADR 0005), which
      catches hand edits and patterns added after recording;
 
-   and it reports stray `.partial` files, takes recorded from failing or unfinished runs
-   (`run_exit` non-zero or null, `outcome: failed`), and staleness by Retake version. Errors
-   exit 1; warnings do not, unless `--fail-on-stale` applies. `--json` emits the findings for
+   and it reports stray `.partial` files (not scanned for secrets: they are gitignored),
+   takes recorded from failing or unfinished runs (`run_exit` non-zero or null, `outcome:
+   failed`), and staleness by Retake version. API-version staleness is known only during
+   replay. A take replay would refuse (e.g. an unknown record type, exit 2 on replay) is an
+   error finding in `check`. Errors exit 1; warnings do not, unless `--fail-on-stale` applies. `--json` emits the findings for
    scripts. It needs no API key and is fast enough for a pre-commit hook.
 7. **`retake ls [--takes-dir DIR] [--json]`** lists every take with its test ID, its age
    (from `recorded_at`), the Retake version that recorded it, the models in its exchanges,
-   its outcome or exit code, and any stale reason.
+   its outcome or exit code, and any stale reason. An unreadable take is listed as such and
+   makes `ls` exit 1, after listing everything readable.
 
 ### Drift
 

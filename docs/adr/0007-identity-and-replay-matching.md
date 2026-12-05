@@ -91,8 +91,9 @@ Several earlier decisions constrain this:
 13. **Transport headers** (`accept`, `content-type`) **do not count** for matching. The body
     already says whether a response is streamed.
 14. **API version headers** (e.g. `anthropic-version`) **do not fail** matching. A different
-    value is reported as a warning and the take is reported as **stale** by replay and by
-    `retake check`. Breaking request changes from a new version show up in the body.
+    value is reported as a warning and the take is reported as **stale** by replay (only
+    replay knows the version the client sends now; `retake check` reports staleness by
+    Retake version, ADR 0010). Breaking request changes from a new version show up in the body.
 15. **Beta flag headers** (`anthropic-beta`, `openai-beta`) **must match**, compared as
     unordered sets of comma-separated, trimmed values.
 16. **User-added headers** (ADR 0005) must declare whether they count for matching when they
