@@ -173,10 +173,18 @@ def test_finalize_after_a_crash(project: Path, upstream: MockUpstream):
     leftover = ["_main.take.partial", "tests/test_suite.py/test_free.take.partial"]
     assert partials(project) == leftover
 
-    # The finalized takes replay.
+    # The run never exited, so `_session.take` says so (ADR 0002 item 6).
+    session = (project / ROOT / "_session.take").read_text().splitlines()
+    assert session[-1] == '{"type":"footer","run_exit":null}'
+
+    # The finalized takes replay, with a warning about the unfinished run.
     upstream.stop()
     out = retake(project, "replay", env=clean_env())
     assert out.returncode == 0, out.stdout + out.stderr
+    assert "warning: tests/takes/_session.take was recorded from a run that did not finish" in (
+        out.stderr
+    )
+    assert "the recording run did not finish" in out.stderr
 
     # `retake clean` lists, then removes, the leftovers.
     out = cli(project, "clean", "--dry-run")

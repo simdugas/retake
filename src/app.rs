@@ -459,11 +459,8 @@ fn load_main(path: &Path, backends: &Backends) -> anyhow::Result<SharedMatcher> 
             path.display()
         );
     };
-    if let Some(code) = footer.run_exit.filter(|c| *c != 0) {
-        eprintln!(
-            "retake: warning: {} was recorded from a run that exited with {code}",
-            path.display(),
-        );
+    if let Some(warning) = footer.run_warning(path) {
+        eprintln!("retake: warning: {warning}");
     }
     if take.unfinished_streams > 0 {
         eprintln!(
