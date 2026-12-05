@@ -575,13 +575,6 @@ impl Takes {
     /// the in-flight timeout expired.
     fn close(&self, test: &Test, outcome: TestOutcome, abandoned: usize) -> EndReply {
         let mut failures = Vec::new();
-        if abandoned > 0 {
-            failures.push(format!(
-                "{abandoned} request(s) still in flight {}s after the test ended; they were \
-                 dropped",
-                self.inflight_timeout.as_secs()
-            ));
-        }
         let result = match &test.sink {
             Sink::Record { writer, errors } => {
                 let writer = lock(writer).take();
@@ -651,6 +644,17 @@ impl Takes {
                 }
                 result
             }
+        };
+        // ADR 0006 item 12: completed exchanges are finalized; the unfinished ones are
+        // dropped and show up on replay as late requests.
+        let result = if abandoned > 0 {
+            format!(
+                "{result}; {abandoned} request(s) still in flight {}s after the test ended \
+                 were dropped",
+                self.inflight_timeout.as_secs()
+            )
+        } else {
+            result
         };
         self.reply(test, result, failures)
     }
