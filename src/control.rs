@@ -703,7 +703,7 @@ impl Takes {
                     (false, _) => writer.discard(),
                 };
                 let result = if keep && self.deferred.is_some() {
-                    format!("{result}; finalized at the end of the run")
+                    format!("{result}; waiting for the end of the run")
                 } else {
                     result
                 };
