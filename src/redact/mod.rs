@@ -15,6 +15,7 @@
 pub mod body;
 pub mod patterns;
 pub mod policy;
+pub mod window;
 
 use patterns::PatternSet;
 use regex::Regex;
@@ -44,14 +45,26 @@ pub enum Token<'a> {
 
 /// The placeholders in `text` and the pattern matches between them, in order.
 pub fn tokens<'a>(set: &'a PatternSet, text: &'a str) -> Vec<(Range<usize>, Token<'a>)> {
+    tokens_in(set, text, 0..text.len())
+}
+
+/// [`tokens`] for matches that start in `starts`; the rest of `text` is context.
+/// Placeholders are reported wherever they are.
+pub fn tokens_in<'a>(
+    set: &'a PatternSet,
+    text: &'a str,
+    starts: Range<usize>,
+) -> Vec<(Range<usize>, Token<'a>)> {
     let mut out = Vec::new();
     let mut seg_start = 0;
     let scan = |seg: Range<usize>, out: &mut Vec<(Range<usize>, Token<'a>)>| {
-        if seg.is_empty() || set.is_empty() {
+        let from = seg.start.max(starts.start);
+        let until = seg.end.min(starts.end);
+        if from >= until || set.is_empty() {
             return;
         }
         let base = seg.start;
-        for f in set.find(&text[seg], 0) {
+        for f in set.find_in(&text[seg], from - base, until - base) {
             let range = base + f.start..base + f.end;
             let value = &text[range.clone()];
             out.push((

@@ -14,8 +14,7 @@ use crate::headers;
 use crate::matcher::{Matched, Matcher, NoMatch, NoMatchKind};
 use crate::redact::policy::Policy;
 use crate::stream::{
-    Pacing, PassThrough, RecordContext, StreamRecorder, replay_body, report_write_error,
-    with_writer,
+    Pacing, RecordContext, StreamRecorder, replay_body, report_write_error, with_writer,
 };
 use crate::take::TakeWriter;
 use axum::Router;
@@ -402,15 +401,7 @@ async fn relay_stream(
         None => {
             let allow = state.policy.response_allow_list(request.provider);
             let stored_headers = headers::allow_listed(&resp_headers, &allow);
-            StreamRecorder::begin(
-                ctx,
-                request,
-                status.as_u16(),
-                stored_headers,
-                started,
-                Box::new(PassThrough),
-            )
-            .await
+            StreamRecorder::begin(ctx, request, status.as_u16(), stored_headers, started).await
         }
     };
 

@@ -10,12 +10,13 @@
 //! ```
 //!
 //! [`EventStage`] is the seam for processing that must happen between parsing and
-//! appending: redaction will hold back one event per content block there to catch secrets
-//! split across events (ADR 0005 item 4). This slice only has [`PassThrough`].
+//! appending. The take writer supplies it ([`TakeWriter::event_stage`]); the JSONL writer
+//! redacts there, holding content-block deltas back to catch secrets split across events
+//! (ADR 0005 item 4, [`crate::redact::window`]).
 //!
-//! The events in a chunk are appended before the chunk is handed to the client, so by the
-//! time the client has seen an event it is on disk (as for non-streamed exchanges, whose
-//! records are written before the client gets the response).
+//! The events a stage releases from a chunk are appended before the chunk is handed to
+//! the client. The client is never held back by the stage: it may see a delta before it
+//! is on disk, while the stage holds it.
 
 use crate::errors::{Observed, RetryKey, SharedErrors, classify};
 use crate::exchange::{Headers, RecordedStream, Request, StreamEnd, StreamEvent, StreamOutcome};
@@ -42,7 +43,7 @@ pub trait EventStage: Send {
     fn finish(&mut self, out: &mut Vec<StreamEvent>);
 }
 
-/// The stage used until redaction exists: every event is ready at once.
+/// A stage that releases every event at once (writers without redaction).
 #[derive(Debug, Default)]
 pub struct PassThrough;
 
@@ -166,16 +167,16 @@ impl StreamRecorder {
         status: u16,
         headers: Headers,
         started: Instant,
-        stage: Box<dyn EventStage>,
     ) -> Option<StreamRecorder> {
         let what = format!("{} {}", request.method, request.path);
         let retry_key = ctx.retry_key(&request);
         let result = with_writer(&ctx.writer, move |w| {
-            w.begin_stream(&request, status, &headers)
+            let id = w.begin_stream(&request, status, &headers)?;
+            Ok((id, w.event_stage()))
         })
         .await;
         match result {
-            Ok(id) => Some(StreamRecorder {
+            Ok((id, stage)) => Some(StreamRecorder {
                 ctx,
                 id,
                 what,
