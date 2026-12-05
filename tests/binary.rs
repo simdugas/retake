@@ -562,3 +562,81 @@ async fn multipart_uploads_replay_with_a_new_boundary() {
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains("multipart[1].withheld"), "{err}");
 }
+
+/// An SSE body whose `content_block_start` carries `image` as a base64 block.
+fn image_stream(image: &[u8]) -> String {
+    let start = json!({"message": {"id": "msg_img"}, "type": "message_start"});
+    let block = json!({"content_block": {"source": {"data": BASE64.encode(image),
+        "media_type": "image/png", "type": "base64"}, "type": "image"},
+        "index": 0, "type": "content_block_start"});
+    let stop = json!({"type": "message_stop"});
+    format!(
+        "event: message_start\ndata: {start}\n\nevent: content_block_start\ndata: {block}\n\n\
+         event: message_stop\ndata: {stop}\n\n"
+    )
+}
+
+/// ADR 0009 item 9 for streams: a base64 block in a streamed event is withheld unless
+/// opted in, and replaying that stream fails as for any withheld response; opted in, it
+/// goes to a blob and the stream replays as recorded. The client always gets the real
+/// stream while recording.
+#[tokio::test(flavor = "multi_thread")]
+async fn base64_blocks_in_streamed_events_are_withheld_or_blobs() {
+    let image = png(4);
+    let sse = image_stream(&image);
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(sse.clone(), "text/event-stream"))
+        .mount(&server)
+        .await;
+    for opt_in in [false, true] {
+        let (dir, takes) = setup();
+        let d = dir.path();
+        let mut body = message("draw");
+        body["stream"] = json!(true);
+        let script = post_json(d, "r", &body);
+        let extra: &[&str] = if opt_in {
+            &["--allow-unscanned", "image/*"]
+        } else {
+            &[]
+        };
+        let (out, err) = record(&takes, &server.uri(), extra, &script);
+        assert_eq!(out.status.code(), Some(0), "{err}");
+        assert_eq!(read(&d.join("r")), sse, "the client gets the real stream");
+
+        let text = read(&takes.join("_main.take"));
+        assert!(!text.contains(&BASE64.encode(&image)[..40]), "{text}");
+        let lines = take_lines(&takes.join("_main.take"));
+        let events = records(&lines, "event");
+        assert_eq!(events.len(), 3);
+        let source = &events[1]["data"]["content_block"]["source"];
+        assert_eq!(source["bytes"], image.len(), "{source}");
+        let footer = records(&lines, "footer")[0];
+
+        std::fs::remove_file(d.join("r")).unwrap();
+        let (out, err) = replay(&takes, &script);
+        if opt_in {
+            assert!(source["blob"].is_string(), "{source}");
+            assert_eq!(blob_files(&takes).len(), 1);
+            assert_eq!(footer["unscanned"][0]["record"], "event", "{footer}");
+            assert_eq!(out.status.code(), Some(0), "{err}");
+            assert_eq!(read(&d.join("r")), sse);
+            let (out, text) = check(&takes);
+            assert_eq!(out.status.code(), Some(0), "{text}");
+            std::fs::remove_file(&blob_files(&takes)[0]).unwrap();
+            let (out, text) = check(&takes);
+            assert_eq!(out.status.code(), Some(1), "{text}");
+            assert!(text.contains("is missing"), "{text}");
+            let (out, err) = replay(&takes, &script);
+            assert_eq!(out.status.code(), Some(2), "{err}");
+        } else {
+            assert!(source["withheld"].is_string(), "{source}");
+            assert!(blob_files(&takes).is_empty());
+            assert_eq!(out.status.code(), Some(1), "{err}");
+            assert_eq!(read(&d.join("r.s")), "502");
+            assert!(read(&d.join("r")).contains("retake_withheld"));
+            assert!(err.contains("1 withheld"), "{err}");
+        }
+    }
+}

@@ -177,6 +177,8 @@ fn decode_base64(data: &str) -> Option<Vec<u8>> {
 pub enum Side {
     Request,
     Response,
+    /// The `data` of a streamed response's event (ADR 0009 item 9).
+    Event,
 }
 
 impl Side {
@@ -184,6 +186,7 @@ impl Side {
         match self {
             Side::Request => "request",
             Side::Response => "response",
+            Side::Event => "event",
         }
     }
 }
@@ -336,7 +339,7 @@ fn base64_blocks(
                         // Content that is not valid base64 is hashed as it is.
                         let content = decoded.unwrap_or_else(|| data.clone().into_bytes());
                         *withheld += 1;
-                        if side == Side::Request {
+                        if side != Side::Response {
                             map.remove("data");
                             map.insert("withheld".into(), Value::String(sha256(&content)));
                             map.insert("bytes".into(), Value::from(content.len()));
@@ -371,6 +374,47 @@ fn base64_block(map: &Map<String, Value>) -> Option<(String, String)> {
         .unwrap_or("application/octet-stream")
         .to_ascii_lowercase();
     Some((media, data))
+}
+
+/// The `data` of a streamed event as stored (ADR 0009 item 9): base64 blocks are
+/// decoded (text-like), moved to blobs (`allow`ed, pushed to `unscanned`) or withheld
+/// (hash only, in place), as in requests. Returns how many were withheld: a stream with
+/// a withheld block cannot be replayed (see [`withheld_block`]). Redact the rest after.
+pub fn event_blocks(
+    data: &mut Value,
+    allow: &[MediaRange],
+    unscanned: &mut Vec<UnscannedPart>,
+) -> usize {
+    let mut withheld = 0;
+    base64_blocks(data, "", allow, Side::Event, unscanned, &mut withheld);
+    withheld
+}
+
+/// The first base64 block in `value` withheld by [`event_blocks`], if any.
+pub fn withheld_block(value: &Value) -> Option<Withheld> {
+    match value {
+        Value::Object(map) => {
+            if map.get("type").and_then(Value::as_str) == Some("base64")
+                && let (Some(hash), Some(bytes)) = (
+                    map.get("withheld").and_then(Value::as_str),
+                    map.get("bytes").and_then(Value::as_u64),
+                )
+            {
+                return Some(Withheld {
+                    hash: hash.to_owned(),
+                    bytes: usize::try_from(bytes).unwrap_or(usize::MAX),
+                    media_type: map
+                        .get("media_type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("application/octet-stream")
+                        .to_owned(),
+                });
+            }
+            map.values().find_map(withheld_block)
+        }
+        Value::Array(items) => items.iter().find_map(withheld_block),
+        _ => None,
+    }
 }
 
 /// A stored JSON response body back in wire form for replay: decoded text blocks are
@@ -606,6 +650,33 @@ mod tests {
             let BodyForm::Json(v) = form else { panic!() };
             assert!(v["content"][0]["source"]["withheld"].is_string(), "{v}");
         }
+    }
+
+    #[test]
+    fn event_blocks_are_decoded_withheld_or_blobs() {
+        let event = |media: &str, data: &[u8]| {
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "image",
+                "source": {"type": "base64", "media_type": media, "data": BASE64.encode(data)}}})
+        };
+        let png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let allow = [MediaRange::parse("image/*").unwrap()];
+
+        let mut v = event("image/png", &png);
+        let mut parts = Vec::new();
+        assert_eq!(event_blocks(&mut v, &[], &mut parts), 1);
+        let w = withheld_block(&v).unwrap();
+        assert_eq!((w.hash, w.bytes), (sha256(&png), png.len()));
+        assert!(parts.is_empty());
+
+        let mut v = event("image/png", &png);
+        assert_eq!(event_blocks(&mut v, &allow, &mut parts), 0);
+        assert_eq!(parts[0].record, "event");
+        assert_eq!(parts[0].pointer, "/content_block/source");
+        assert_eq!(withheld_block(&v), None);
+
+        let mut v = event("text/plain", b"hello");
+        assert_eq!(event_blocks(&mut v, &[], &mut Vec::new()), 0);
+        assert_eq!(v["content_block"]["source"]["text"], "hello");
     }
 
     #[test]

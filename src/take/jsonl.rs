@@ -386,6 +386,28 @@ impl StoredData {
         }
     }
 
+    /// An event's data as served (ADR 0009 item 9): blobs and decoded text back in wire
+    /// form when `blobs` is given (every blob checked); a withheld base64 block is noted
+    /// in `withheld`, which makes the whole stream withheld.
+    fn decode_event(
+        mut self,
+        blobs: Option<&BlobDir>,
+        withheld: &mut Option<Withheld>,
+    ) -> anyhow::Result<Option<String>> {
+        if let Some(v) = &mut self.data {
+            if withheld.is_none() {
+                *withheld = crate::redact::body::withheld_block(v);
+            }
+            if let Some(blobs) = blobs {
+                let mut refs = BTreeSet::new();
+                super::blobs::references(v, &mut refs);
+                refs.iter().try_for_each(|r| blobs.read(r).map(drop))?;
+                crate::redact::body::to_wire(v, blobs)?;
+            }
+        }
+        self.decode()
+    }
+
     fn decode(self) -> anyhow::Result<Option<String>> {
         Ok(match (self.data, self.data_text) {
             (Some(value), None) => Some(serde_json::to_string(&value)?),
@@ -736,6 +758,14 @@ impl TakeWriter for JsonlTakeWriter {
         // Stages redact across events (ADR 0005 item 4); this catches anything else in
         // the event, and is a no-op on placeholders already in it.
         let mut data = StoredData::encode(event.data.as_deref());
+        // ADR 0009 item 9: base64 blocks in events are decoded, moved to blobs or
+        // withheld, as in other responses, before anything else is redacted. Only the
+        // take waits for this; the client already has the event.
+        let mut parts = Vec::new();
+        if let Some(v) = &mut data.data {
+            crate::redact::body::event_blocks(v, &self.policy.allow_unscanned, &mut parts);
+        }
+        self.store_unscanned(exchange, parts)?;
         let (event_name, id) = {
             let policy = Arc::clone(&self.policy);
             let mut ph = self.placeholders();
@@ -1012,6 +1042,7 @@ fn parse(mut reader: impl BufRead, blobs: Option<&BlobDir>) -> anyhow::Result<Ta
                     (true, Decoded::Bytes(b)) if b.is_empty() => PendingBody::Stream {
                         events: Vec::new(),
                         end: None,
+                        withheld: None,
                     },
                     (true, _) => bail!("line {number}: streamed response with a body"),
                     (false, Decoded::Bytes(b)) => PendingBody::Full(b),
@@ -1033,13 +1064,16 @@ fn parse(mut reader: impl BufRead, blobs: Option<&BlobDir>) -> anyhow::Result<Ta
                 id,
                 data,
             } => {
-                let (events, _) = open_stream(&mut responses, exchange)
+                let (events, _, withheld) = open_stream(&mut responses, exchange)
                     .with_context(|| format!("line {number}: event"))?;
+                let data = data
+                    .decode_event(blobs, withheld)
+                    .with_context(|| format!("line {number}"))?;
                 events.push(StreamEvent {
                     offset: Duration::from_millis(offset_ms),
                     event,
                     id,
-                    data: data.decode().with_context(|| format!("line {number}"))?,
+                    data,
                 });
             }
             Record::StreamEnd {
@@ -1047,7 +1081,7 @@ fn parse(mut reader: impl BufRead, blobs: Option<&BlobDir>) -> anyhow::Result<Ta
                 offset_ms,
                 outcome,
             } => {
-                let (_, end) = open_stream(&mut responses, exchange)
+                let (_, end, _) = open_stream(&mut responses, exchange)
                     .with_context(|| format!("line {number}: stream_end"))?;
                 *end = Some(StreamEnd {
                     offset: Duration::from_millis(offset_ms),
@@ -1102,9 +1136,16 @@ fn parse(mut reader: impl BufRead, blobs: Option<&BlobDir>) -> anyhow::Result<Ta
                 let body = match body {
                     PendingBody::Full(bytes) => ResponseBody::Full(bytes),
                     PendingBody::Withheld(w) => ResponseBody::Withheld(w),
+                    // ADR 0009 item 9: a stream with a withheld part cannot be served.
+                    PendingBody::Stream {
+                        end: Some(_),
+                        withheld: Some(w),
+                        ..
+                    } => ResponseBody::Withheld(w),
                     PendingBody::Stream {
                         events,
                         end: Some(end),
+                        withheld: None,
                     } => ResponseBody::Stream(RecordedStream { events, end }),
                     PendingBody::Stream { end: None, .. } => {
                         unfinished_streams += 1;
@@ -1181,16 +1222,28 @@ enum PendingBody {
     Stream {
         events: Vec<StreamEvent>,
         end: Option<StreamEnd>,
+        /// The first base64 block withheld from an event (ADR 0009 item 9).
+        withheld: Option<Withheld>,
     },
 }
 
-/// The events and end slot of `exchange`'s stream, if it is streamed and not yet ended.
+/// The events, end slot and withheld part of `exchange`'s stream, if it is streamed and
+/// not yet ended.
+#[allow(clippy::type_complexity)]
 fn open_stream(
     responses: &mut BTreeMap<usize, PendingResponse>,
     exchange: usize,
-) -> anyhow::Result<(&mut Vec<StreamEvent>, &mut Option<StreamEnd>)> {
+) -> anyhow::Result<(
+    &mut Vec<StreamEvent>,
+    &mut Option<StreamEnd>,
+    &mut Option<Withheld>,
+)> {
     match responses.get_mut(&exchange).map(|r| &mut r.body) {
-        Some(PendingBody::Stream { events, end }) if end.is_none() => Ok((events, end)),
+        Some(PendingBody::Stream {
+            events,
+            end,
+            withheld,
+        }) if end.is_none() => Ok((events, end, withheld)),
         Some(PendingBody::Stream { .. }) => bail!("exchange {exchange}'s stream already ended"),
         Some(PendingBody::Full(_) | PendingBody::Withheld(_)) => {
             bail!("exchange {exchange} is not streamed")

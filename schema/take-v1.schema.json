@@ -212,7 +212,7 @@
         "offset_ms": { "$ref": "#/$defs/offset_ms" },
         "event": { "description": "The SSE event field; absent when the event had none.", "type": "string" },
         "id": { "description": "The SSE id field; absent when the event had none.", "type": "string" },
-        "data": { "description": "The event's data parsed as JSON, redacted. Never null: a JSON null is stored as data_text." , "not": { "type": "null" } },
+        "data": { "description": "The event's data parsed as JSON, redacted. Never null: a JSON null is stored as data_text. Base64 blocks in it are stored as in other JSON bodies (ADR 0009 item 9): decoded text, a blob reference, or withheld (hash only), in which case the whole stream is withheld on replay." , "not": { "type": "null" } },
         "data_text": { "description": "The event's data as text when it is not JSON (e.g. [DONE]), redacted.", "type": "string" }
       },
       "not": { "required": ["data", "data_text"] }
@@ -256,7 +256,7 @@
             "required": ["exchange", "record", "pointer", "media_type", "bytes"],
             "properties": {
               "exchange": { "$ref": "#/$defs/exchange" },
-              "record": { "description": "The record holding the part.", "enum": ["request", "response"] },
+              "record": { "description": "The record holding the part: request, response, or event (a base64 block in a streamed event's data, ADR 0009 item 9; pointer is then within that event's data).", "enum": ["request", "response", "event"] },
               "pointer": { "description": "JSON Pointer to the part within the record's body; empty for the whole body.", "type": "string" },
               "media_type": { "description": "The part's media type.", "type": "string" },
               "bytes": { "description": "The part's length in bytes.", "type": "integer", "minimum": 0 },
