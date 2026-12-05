@@ -45,9 +45,12 @@ Blank lines are ignored. A schema validates one line at a time, so these rules, 
      once per exchange; both its `exchange` and its `retried_by` (the exchange that
      superseded it) name exchanges that exist, that is, have a `request` in the take;
    - in a finished take, every `request` has a `response`.
-4. **Blob references resolve** (ADR 0009 #5). Format 1 has no blob references yet; when
-   binary content lands, `retake check` verifies that every referenced blob exists and
-   matches its hash.
+4. **Blob references resolve** (ADR 0009 #5): every `{"blob": "sha256:…", "bytes": N,
+   "media_type": …}` in a `request` or `response` record (as `body_blob`, in place of a
+   base64 block's `data`, or in a `body_multipart` part) names a file
+   `<takes-dir>/_blobs/sha256-<hex>.<ext>` whose content has that hash and size. Replay
+   refuses a take that breaks this (exit 2); `retake check` reports each missing or
+   changed blob.
 
 Rules a reader applies but that do not make a take invalid:
 
