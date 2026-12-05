@@ -21,8 +21,13 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
    untouched, so a crash keeps the last good version.
 3. **Recordings from failed tests are discarded** by default, and the previous cassette is
    kept.
-   - `--keep-failed` keeps them, with `outcome: failed` in the header.
+   - `--keep-failed` keeps them, with `"outcome": "failed"` in the take's footer record
+     (per-test takes end with `{"type":"footer","outcome":"passed"|"failed"}`; the
+     header is written before the outcome is known, so the outcome cannot go there without a
+     rewrite).
    - Replay refuses a cassette marked `outcome: failed` unless `--allow-failed` is given.
+   - A passing test that makes no requests while recording has its previous take deleted,
+     since that take is stale; a failing one keeps it.
 4. **Errors caused by the recording environment are not stored as truth.** Errors are
    classified by status:
    - *Account errors* (`401`, `402`, `403`, quota exhausted): the recording is **refused**.

@@ -179,3 +179,9 @@ All matcher decisions captured in ADR 0008.
 | S2-5 | SSE `id` field | Stored; `retry:` and comments not stored | Accepted → ADR 0004 |
 | S2-6 | Superseded transient errors | Marked with a `dropped` record (`exchange`, `retried_by`) instead of held in memory | Accepted → ADR 0001, 0003 |
 | E1 | Failed connection to the provider while recording | A transient error (ADR 0003 #4): ignored if the same request is then retried successfully, otherwise the recording is refused and the previous take kept | Accepted → ADR 0003 |
+| P1 | Outcome of a per-test take | In the footer (`"outcome"`), not the header; per-test takes carry no `run_exit` | Accepted → ADR 0003 |
+| P2 | Hello reply, outcome mapping, in-flight timeout | Hello adds `mode` and `inflight_timeout_ms`; skipped → passed, xfail → failed; a timed-out in-flight exchange is dropped without failing the test | Accepted → ADR 0006 |
+| P3 | Test-ID header | `X-Retake-Test`, final; percent-encoded UTF-8; never forwarded | Accepted → ADR 0006 |
+| P4 | Replay with no takes at all | Fails up front (exit 2); with some takes present, a missing `_main.take` is reported after the command | Accepted |
+| P5 | Passing test with no requests while recording | Its previous take is deleted | Accepted → ADR 0003 |
+| P6 | `_session.take` dependents (ADR 0007 #12) and reruns | Deferred: dependents before v0.1; reruns (second `begin` replacing the first) later | Accepted |

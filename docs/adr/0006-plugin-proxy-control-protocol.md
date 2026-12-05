@@ -34,7 +34,10 @@ authenticated.
 ### Handshake and versioning
 
 4. **`GET /_retake/hello`** returns the protocol version range the proxy supports and its
-   Retake version. The plugin picks the **highest version both sides support**.
+   Retake version, plus the proxy's mode (`record` or `replay`) and the in-flight timeout
+   (item 11), which the plugin needs for its own timeout (item 13):
+   `{retake, protocol: {min, max}, mode, inflight_timeout_ms}`. The plugin picks the
+   **highest version both sides support**.
 5. **No common version is a hard failure** of the run, not a warning.
 6. **Support window:** the proxy supports the current protocol version and the previous one.
 
@@ -54,8 +57,11 @@ authenticated.
    rules (ADR 0008).
 9. **`POST /_retake/v1/test/end`** with `{id, outcome}`, where `outcome` is `passed` or
    `failed`. The call is **synchronous**: the plugin waits for the acknowledgement.
-10. **Every LLM request still carries the test ID** in a request header (provisional name
-   `X-Retake-Test`). With parallel workers, this is the only way to attribute concurrent
+   Runners' other outcomes map onto these two: a skipped test is `passed` (on replay it
+   skips at the same point), an expected failure (`xfail`) is `failed`.
+10. **Every LLM request still carries the test ID** in the request header `X-Retake-Test`,
+   percent-encoded UTF-8 (header values must be ASCII; `%` and non-printable or non-ASCII
+   bytes are escaped). The proxy never forwards it upstream. With parallel workers, this is the only way to attribute concurrent
    requests to tests.
 
 ### End-of-test behaviour
@@ -66,6 +72,8 @@ authenticated.
     exchange is **dropped**: it is not replayed, though lines already appended to the take
     stay in the file and readers ignore them (no rewrite at finalization). Such an exchange belongs
     to work that outlived its test, and on replay it shows up as a late request (item 14).
+    The test itself does not fail; the drop is reported in the `end` reply and the run
+    summary.
 13. **Plugin-side timeout:** the plugin waits for the acknowledgement of `end` for the
     in-flight timeout plus a margin. If it expires, **the test fails**.
 14. **Late requests** (a request for a test that has already ended) are **rejected in both
