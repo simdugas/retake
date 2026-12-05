@@ -156,6 +156,17 @@ pub struct ReplayArgs {
     )]
     pub allow_failed: bool,
 
+    /// Fail the run (exit 1) when a replayed take is stale: recorded by an older Retake
+    /// minor version (major from 1.0), or with a different API version header than the
+    /// client sends now. Stale takes are only a warning by default.
+    #[arg(
+        long,
+        env = "RETAKE_FAIL_ON_STALE",
+        action = clap::ArgAction::SetTrue,
+        value_parser = clap::builder::FalseyValueParser::new()
+    )]
+    pub fail_on_stale: bool,
+
     /// Print every difference between a recorded and a sent request that normalization
     /// rules hid, as each request is matched.
     #[arg(

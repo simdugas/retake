@@ -21,6 +21,7 @@ fn retake() -> Command {
         "RETAKE_TAKES_DIR",
         "RETAKE_RECORD_ANTHROPIC_URL",
         "ANTHROPIC_BASE_URL",
+        "RETAKE_FAIL_ON_STALE",
     ] {
         cmd.env_remove(var);
     }
@@ -413,6 +414,71 @@ fn replay_warns_about_a_take_whose_run_did_not_finish() {
     let err = stderr(&out);
     assert!(err.contains("warning:"), "{err}");
     assert!(err.contains("the recording run did not finish"), "{err}");
+}
+
+#[test]
+fn replay_warns_about_takes_from_an_older_retake_and_can_fail_on_them() {
+    // ADR 0010 items 4-5: recorded by an older minor version before 1.0.
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    std::fs::create_dir_all(&takes).unwrap();
+    std::fs::write(
+        takes.join("_main.take"),
+        "{\"type\":\"header\",\"format\":1,\"test_id\":\"_main\",\
+         \"recorded_at\":\"2026-12-01T00:00:00.000Z\",\"retake_version\":\"0.0.9\"}\n\
+         {\"type\":\"footer\",\"run_exit\":0}\n",
+    )
+    .unwrap();
+    let replay = || {
+        let mut cmd = retake();
+        cmd.args(["replay", "--takes-dir"]).arg(&takes);
+        cmd
+    };
+    let out = run(replay().args(["--", "true"]));
+    assert_eq!(out.status.code(), Some(0), "a warning by default");
+    let err = stderr(&out);
+    let expected = format!(
+        "is stale (recorded by Retake 0.0.9; this is Retake {})",
+        env!("CARGO_PKG_VERSION")
+    );
+    assert!(err.contains(&expected), "{err}");
+
+    let out = run(replay().args(["--fail-on-stale", "--", "true"]));
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("1 stale take(s) (--fail-on-stale)"));
+    let out = run(replay()
+        .env("RETAKE_FAIL_ON_STALE", "1")
+        .args(["--", "true"]));
+    assert_eq!(out.status.code(), Some(1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_reports_a_different_api_version_as_stale() {
+    // ADR 0007 item 14, ADR 0010 item 4.
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    record_one(&takes, dir.path()).await;
+    let script = post(&messages_body("turn 1"), &dir.path().join("r.json")).replace(
+        "anthropic-version: 2023-06-01",
+        "anthropic-version: 2026-10-21",
+    );
+    let out = run(retake()
+        .args(["replay", "--takes-dir"])
+        .arg(&takes)
+        .args(["--", "sh", "-c", &script]));
+    assert_eq!(out.status.code(), Some(0));
+    let err = stderr(&out);
+    assert!(
+        err.contains(
+            "_main.take is stale (anthropic-version: recorded 2023-06-01, sent 2026-10-21)"
+        ),
+        "{err}"
+    );
+    let out = run(retake()
+        .args(["replay", "--fail-on-stale", "--takes-dir"])
+        .arg(&takes)
+        .args(["--", "sh", "-c", &script]));
+    assert_eq!(out.status.code(), Some(1));
 }
 
 #[test]

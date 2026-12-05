@@ -13,6 +13,7 @@
 //! - [`errors`] (ADR 0003 item 4): account and transient errors while recording.
 //! - [`take`] (ADR 0001–0003): take files, JSONL implementation in [`take::jsonl`].
 //! - [`matcher`] (ADR 0007, hooks for 0008): replay matching, in [`matcher::content`].
+//! - [`staleness`] (ADR 0010 items 4–5): when a take is stale.
 
 pub mod app;
 pub mod child;
@@ -31,5 +32,6 @@ pub mod naming;
 pub mod proxy;
 pub mod redact;
 pub mod sse;
+pub mod staleness;
 pub mod stream;
 pub mod take;
