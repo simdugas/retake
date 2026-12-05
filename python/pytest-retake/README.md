@@ -1,0 +1,84 @@
+# pytest-retake
+
+pytest plugin for [Retake](https://github.com/simdugas/retake). Under `retake record` or
+`retake replay` it gives every test case its own take file, keeps the previous take when
+a test fails, and fails a replayed test that makes fewer calls than were recorded.
+
+```sh
+retake record -- pytest tests/     # real API, writes tests/takes/<test path>.take
+retake replay -- pytest tests/     # no network, no API key
+```
+
+Without Retake (`RETAKE_URL` unset) the plugin does nothing and warns once. Set
+`RETAKE_REQUIRED=1` (e.g. in CI) to make that an error, so a misconfigured job cannot run
+live, paid tests.
+
+## What it does
+
+- At start-up it calls Retake's `hello` and picks the highest control protocol version
+  both sides speak (no common version is an error).
+- Before each test's setup it sends `test/begin` with the pytest node ID
+  (`tests/test_refund.py::test_partial[half]`). After teardown it sends `test/end` with
+  `passed` or `failed` (any failing phase, or an expected failure under `xfail`) and
+  waits for the acknowledgement: up to Retake's in-flight timeout plus 10 s.
+- If Retake reports a problem at the end (unused recorded exchanges, requests without a
+  recorded response, a refused recording), the test is marked failed with the reason.
+- Requests to Retake's proxy made during a test carry the `x-retake-test` header (see
+  below). Requests outside tests (session fixtures, module-level calls) carry none and
+  are recorded in `_session.take`.
+
+Take names follow the test ID: `tests/test_refund.py::test_partial[half]` becomes
+`tests/takes/tests/test_refund.py/test_partial/case-half.take`. Unsafe or long IDs get a
+short hash.
+
+## Per-test settings
+
+```python
+@pytest.mark.retake("refund/partial-half")  # explicit take name (no .take)
+@pytest.mark.retake(keep_failed=True)  # keep this test's take if it fails
+@pytest.mark.retake(expect_errors=[429])  # record real 429s and their retries
+def test_partial(): ...
+```
+
+The `retake_take` fixture returns what Retake said at `test/begin`: the take path and, in
+replay, `recorded_at` (useful for freezing time; see below).
+
+## How the test-ID header is attached
+
+The plugin wraps `httpx.Client.send` and `httpx.AsyncClient.send`. The official
+`anthropic` SDK (and `openai`) send every request through these, so this works for
+clients created at any time (module level, session fixtures, inside the test), for sync
+and async clients, retries and streaming. Only requests to the proxy's host and port are
+tagged.
+
+The header names the test currently running in the process; pytest runs one test at a
+time per process (`pytest-xdist` workers are processes, each with its own current test).
+Limits:
+
+- Requests from threads or asyncio tasks the test starts are attributed to the test while
+  it runs. Work that outlives the test is sent untagged and lands in `_session.take`
+  instead of being rejected as a late request.
+- HTTP clients not built on `httpx` (`requests`, `aiohttp`, `urllib`) are not tagged.
+  Add the header yourself with `pytest_retake.test_headers()`.
+- Running several tests concurrently in one process (e.g. `pytest-asyncio-cooperative`,
+  `pytest-parallel` threads) would mix their attributions; not supported.
+- Rerunning a test in the same run (`pytest-rerunfailures`) is refused by Retake for now.
+
+## Not done yet
+
+- Time freezing (ADR 0006 item 8): a helper would freeze the clock at the
+  `recorded_at` from `test/begin` during replay, e.g. with `time-machine`, and do nothing
+  while recording. The value is already available from the `retake_take` fixture.
+- Outcomes other than passed and failed (skipped tests count as passed).
+
+## Development
+
+```sh
+cargo build                         # the plugin's end-to-end tests run target/debug/retake
+cd python/pytest-retake
+uv sync
+uv run pytest
+uv run ruff check . && uv run ruff format --check .
+```
+
+Licensed under MIT OR Apache-2.0, like Retake.

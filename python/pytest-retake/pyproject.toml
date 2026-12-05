@@ -1,0 +1,46 @@
+[project]
+name = "pytest-retake"
+version = "0.1.0"
+description = "pytest plugin for Retake: one recorded take per test, replayed deterministically"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
+requires-python = ">=3.9"
+dependencies = ["pytest>=7.0"]
+classifiers = [
+    "Framework :: Pytest",
+    "Topic :: Software Development :: Testing",
+]
+
+[project.urls]
+Repository = "https://github.com/simdugas/retake"
+
+[project.entry-points.pytest11]
+retake = "pytest_retake.plugin"
+
+[dependency-groups]
+dev = [
+    "anthropic>=0.40",
+    "httpx>=0.27",
+    "pytest>=8",
+    "ruff>=0.6",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pytest_retake"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# The plugin's own tests drive pytest in subprocesses; this session runs without Retake.
+addopts = "-p no:retake"
+
+[tool.ruff]
+line-length = 99
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
