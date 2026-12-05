@@ -173,10 +173,7 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let header = TakeHeader {
-        recorded_at: SystemTime::now(),
-        test_id: None,
-    };
+    let header = TakeHeader::new(SystemTime::now(), None);
     let writer = backends.store.create(&path, &header)?;
     let writer = Arc::new(Mutex::new(Some(writer)));
     // ADR 0003 item 4, unless --allow-errors keeps everything as recorded.
