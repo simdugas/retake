@@ -158,7 +158,8 @@ With the plugin:
   recording is discarded. `--keep-failed` keeps it, marked `"outcome":"failed"` in the
   footer, and replay refuses such a take unless `--allow-failed` is given.
 - A test that passes without making any request while recording has its previous take
-  removed (it would fail replay as unused); the summary lists it as removed.
+  removed (it would fail replay as unused); the summary lists it as removed. Skipped
+  tests count as passed, so this also applies to a test skipped while recording.
 - On replay, a test that leaves recorded exchanges unused fails (it made fewer calls
   than were recorded), as does a test with no take.
 - Requests made outside a test (session- or module-scoped fixtures, imports) go to
