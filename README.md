@@ -206,8 +206,8 @@ runner, a script, or a binary.
 - **Test-runner plugins**: `retake` also passes `RETAKE_URL` and a per-run
   `RETAKE_TOKEN` to the command. A plugin (pytest's is the only one so far) uses them to
   call control endpoints on the proxy's port, under `/_retake/`: `hello` to agree on a
-  protocol version, then `test/begin` and `test/end` (with `passed`, `failed` or `skipped`) around
-  each test. Its requests carry the test ID in an `x-retake-test` header, so concurrent
+  protocol version, then `test/begin` and `test/end` (with `passed`, `failed` or
+  `skipped`) around each test. Its requests carry the test ID in an `x-retake-test` header, so concurrent
   workers are told apart. Each test's take is written as `<name>.take.partial` and
   renamed when the test passes. `test/end` waits for the test's requests still in flight,
   up to `--inflight-timeout` seconds (default 120); requests for a test that has ended
