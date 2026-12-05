@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-labelledby="title desc">
+  <title id="title">retake</title>
+  <desc id="desc">The word "retake" beside a vintage film reel. Film unwinds from the reel and a pair of scissors cuts it.</desc>
+  <!-- Wordmark: Helvetica Neue Bold, converted to outlines. -->
+  <defs>
+    <path id="film-reel-side" d="M1112 258 C1040 260 980 246 934 214 C918 203 904 196 890 192" fill="none"/>
+    <path id="film-cut-side" d="M860 186 C820 178 790 196 766 220 C748 238 730 246 712 244" fill="none"/>
+    <clipPath id="reel-windows"><circle cx="0" cy="-68" r="27"/><circle cx="58.9" cy="-34" r="27"/><circle cx="58.9" cy="34" r="27"/><circle cx="0" cy="68" r="27"/><circle cx="-58.9" cy="34" r="27"/><circle cx="-58.9" cy="-34" r="27"/></clipPath>
+    <g id="scissor-half"><path d="M-1 -10 L-1 -40 L8 -40 L10 -10 Z" fill="#fff"/><ellipse cx="9" cy="-62" rx="18.5" ry="24.5" fill="none" stroke="#000" stroke-width="1.5"/><g transform="translate(9 0)"><ellipse cx="0" cy="-62" rx="15" ry="21" fill="none" stroke="#fff" stroke-width="7"/></g><path d="M-1 -10 L-1 104 Q1 106 3 100 C7 80 10 40 10 6 L10 -10 Z" fill="#fff" stroke="#000" stroke-width="1.5" stroke-linejoin="round"/></g>
+  </defs>
+
+  <rect width="1280" height="320" fill="#000"/>
+  <rect x="14" y="14" width="1252" height="292" rx="10" fill="none" stroke="#fff" stroke-opacity="0.22" stroke-width="1.5"/>
+
+  <path transform="translate(72 222)" fill="#fff" d="M11.1 -106.5V0H40.4V-48Q40.4 -55.2 41.8 -61.4Q43.3 -67.6 46.7 -72.2Q50.1 -76.8 55.6 -79.5Q61.2 -82.2 69.2 -82.2Q71.9 -82.2 74.8 -81.9Q77.7 -81.6 79.7 -81.2V-108.4Q76.2 -109.4 73.3 -109.4Q67.8 -109.4 62.6 -107.7Q57.5 -106.1 52.9 -103.1Q48.4 -100.1 44.9 -95.9Q41.4 -91.7 39.3 -86.7H38.9V-106.5ZM155.9 -64.7H108.4Q108.6 -67.8 109.7 -71.7Q110.8 -75.6 113.6 -79.1Q116.4 -82.6 121 -85Q125.7 -87.3 132.7 -87.3Q143.4 -87.3 148.6 -81.6Q153.9 -75.8 155.9 -64.7ZM108.4 -46.1H185.2Q186 -58.5 183.1 -69.8Q180.3 -81.2 173.8 -90Q167.3 -98.9 157.2 -104.1Q147.1 -109.4 133.5 -109.4Q121.3 -109.4 111.3 -105.1Q101.4 -100.7 94.1 -93.2Q86.9 -85.7 83 -75.4Q79.1 -65.1 79.1 -53.1Q79.1 -40.8 82.9 -30.5Q86.7 -20.2 93.7 -12.8Q100.7 -5.4 110.8 -1.3Q120.9 2.7 133.5 2.7Q151.6 2.7 164.4 -5.6Q177.2 -13.8 183.3 -33H157.6Q156.2 -28 149.8 -23.6Q143.4 -19.2 134.5 -19.2Q122.2 -19.2 115.6 -25.5Q109 -31.9 108.4 -46.1ZM232.6 -106.5V-138.4H203.3V-106.5H185.6V-86.9H203.3V-24.1Q203.3 -16.1 206 -11.1Q208.7 -6.2 213.3 -3.5Q218 -0.8 224 0.1Q230.1 1 236.9 1Q241.2 1 245.8 0.8Q250.3 0.6 254 0V-22.7Q251.9 -22.2 249.7 -22Q247.4 -21.8 244.9 -21.8Q237.5 -21.8 235.1 -24.3Q232.6 -26.8 232.6 -34.2V-86.9H254V-106.5ZM259.8 -73.7Q260.4 -84 264.9 -90.8Q269.5 -97.6 276.5 -101.8Q283.5 -105.9 292.2 -107.6Q301 -109.4 309.8 -109.4Q317.9 -109.4 326.1 -108.3Q334.3 -107.1 341.1 -103.8Q347.9 -100.5 352.3 -94.7Q356.6 -88.8 356.6 -79.1V-23.7Q356.6 -16.5 357.4 -9.9Q358.2 -3.3 360.3 0H330.6Q329.8 -2.5 329.3 -5Q328.8 -7.6 328.6 -10.3Q321.6 -3.1 312.1 -0.2Q302.6 2.7 292.7 2.7Q285.1 2.7 278.5 0.8Q271.9 -1 267 -4.9Q262 -8.9 259.3 -14.8Q256.5 -20.8 256.5 -29Q256.5 -38.1 259.7 -44Q262.9 -49.9 267.9 -53.4Q273 -56.9 279.5 -58.6Q285.9 -60.4 292.5 -61.4Q299.1 -62.4 305.5 -63Q311.9 -63.7 316.8 -64.9Q321.8 -66.1 324.7 -68.5Q327.6 -70.9 327.3 -75.4Q327.3 -80.1 325.8 -82.9Q324.3 -85.7 321.7 -87.2Q319.1 -88.8 315.7 -89.3Q312.3 -89.8 308.4 -89.8Q299.7 -89.8 294.8 -86.1Q289.9 -82.4 289 -73.7ZM327.3 -52.1Q325.5 -50.5 322.7 -49.5Q319.9 -48.6 316.7 -48Q313.5 -47.4 310 -47Q306.5 -46.6 303 -45.9Q299.7 -45.3 296.5 -44.3Q293.4 -43.3 291 -41.5Q288.6 -39.8 287.2 -37.1Q285.7 -34.4 285.7 -30.3Q285.7 -26.4 287.2 -23.7Q288.6 -21 291.1 -19.5Q293.6 -17.9 296.9 -17.3Q300.2 -16.7 303.7 -16.7Q312.3 -16.7 317 -19.6Q321.8 -22.5 324 -26.5Q326.3 -30.5 326.8 -34.6Q327.3 -38.7 327.3 -41.2ZM374.9 -147.1V0H404.2V-36.7L415.5 -47.6L444.8 0H480.2L435.5 -67.4L475.7 -106.5H441.1L404.2 -68.2V-147.1ZM555.2 -64.7H507.6Q507.8 -67.8 508.9 -71.7Q510.1 -75.6 512.9 -79.1Q515.6 -82.6 520.3 -85Q524.9 -87.3 531.9 -87.3Q542.6 -87.3 547.9 -81.6Q553.1 -75.8 555.2 -64.7ZM507.6 -46.1H584.4Q585.3 -58.5 582.4 -69.8Q579.5 -81.2 573 -90Q566.5 -98.9 556.4 -104.1Q546.3 -109.4 532.7 -109.4Q520.6 -109.4 510.6 -105.1Q500.6 -100.7 493.4 -93.2Q486.2 -85.7 482.3 -75.4Q478.4 -65.1 478.4 -53.1Q478.4 -40.8 482.2 -30.5Q486 -20.2 493 -12.8Q500 -5.4 510.1 -1.3Q520.2 2.7 532.7 2.7Q550.9 2.7 563.6 -5.6Q576.4 -13.8 582.6 -33H556.8Q555.4 -28 549 -23.6Q542.6 -19.2 533.8 -19.2Q521.4 -19.2 514.8 -25.5Q508.2 -31.9 507.6 -46.1Z"/>
+
+  <!-- Film: the cut-off piece tips away from the cut -->
+  <g fill="none" stroke-linecap="butt">
+    <g transform="rotate(-6 860 186) translate(-6 6)"><use href="#film-cut-side" stroke="#fff" stroke-width="54"/><use href="#film-cut-side" stroke="#000" stroke-width="44" stroke-dasharray="7 12"/><use href="#film-cut-side" stroke="#fff" stroke-width="30"/><use href="#film-cut-side" stroke="#000" stroke-width="22" stroke-dasharray="33 9" stroke-dashoffset="-3"/></g>
+    <use href="#film-reel-side" stroke="#fff" stroke-width="54"/><use href="#film-reel-side" stroke="#000" stroke-width="44" stroke-dasharray="7 12"/><use href="#film-reel-side" stroke="#fff" stroke-width="30"/><use href="#film-reel-side" stroke="#000" stroke-width="22" stroke-dasharray="33 9" stroke-dashoffset="-3"/>
+  </g>
+
+  <!-- Reel -->
+  <g transform="translate(1112 158)">
+    <circle r="128" fill="#000"/>
+    <g clip-path="url(#reel-windows)" fill="none" stroke="#fff"><g stroke-width="1" stroke-opacity="0.55"><circle r="42"/><circle r="46"/><circle r="50"/><circle r="54"/><circle r="58"/><circle r="62"/><circle r="66"/><circle r="70"/><circle r="74"/><circle r="78"/><circle r="82"/><circle r="86"/><circle r="90"/><circle r="94"/><circle r="98"/></g><circle r="100" stroke-width="2"/></g>
+    <path fill="#fff" fill-rule="evenodd" d="M128 0A128 128 0 1 0 -128 0A128 128 0 1 0 128 0ZM27 -68A27 27 0 1 0 -27 -68A27 27 0 1 0 27 -68ZM85.9 -34A27 27 0 1 0 31.9 -34A27 27 0 1 0 85.9 -34ZM85.9 34A27 27 0 1 0 31.9 34A27 27 0 1 0 85.9 34ZM27 68A27 27 0 1 0 -27 68A27 27 0 1 0 27 68ZM-31.9 34A27 27 0 1 0 -85.9 34A27 27 0 1 0 -31.9 34ZM-31.9 -34A27 27 0 1 0 -85.9 -34A27 27 0 1 0 -31.9 -34ZM48 -72.7A6 6 0 1 0 36 -72.7A6 6 0 1 0 48 -72.7ZM90 0A6 6 0 1 0 78 0A6 6 0 1 0 90 0ZM48 72.7A6 6 0 1 0 36 72.7A6 6 0 1 0 48 72.7ZM-36 72.7A6 6 0 1 0 -48 72.7A6 6 0 1 0 -36 72.7ZM-78 0A6 6 0 1 0 -90 0A6 6 0 1 0 -78 0ZM-36 -72.7A6 6 0 1 0 -48 -72.7A6 6 0 1 0 -36 -72.7ZM115.2 0A3.2 3.2 0 1 0 108.8 0A3.2 3.2 0 1 0 115.2 0ZM108.4 38.3A3.2 3.2 0 1 0 102 38.3A3.2 3.2 0 1 0 108.4 38.3ZM89 72A3.2 3.2 0 1 0 82.6 72A3.2 3.2 0 1 0 89 72ZM59.2 97A3.2 3.2 0 1 0 52.8 97A3.2 3.2 0 1 0 59.2 97ZM22.6 110.3A3.2 3.2 0 1 0 16.2 110.3A3.2 3.2 0 1 0 22.6 110.3ZM-16.2 110.3A3.2 3.2 0 1 0 -22.6 110.3A3.2 3.2 0 1 0 -16.2 110.3ZM-52.8 97A3.2 3.2 0 1 0 -59.2 97A3.2 3.2 0 1 0 -52.8 97ZM-82.6 72A3.2 3.2 0 1 0 -89 72A3.2 3.2 0 1 0 -82.6 72ZM-102 38.3A3.2 3.2 0 1 0 -108.4 38.3A3.2 3.2 0 1 0 -102 38.3ZM-108.8 0A3.2 3.2 0 1 0 -115.2 0A3.2 3.2 0 1 0 -108.8 0ZM-102 -38.3A3.2 3.2 0 1 0 -108.4 -38.3A3.2 3.2 0 1 0 -102 -38.3ZM-82.6 -72A3.2 3.2 0 1 0 -89 -72A3.2 3.2 0 1 0 -82.6 -72ZM-52.8 -97A3.2 3.2 0 1 0 -59.2 -97A3.2 3.2 0 1 0 -52.8 -97ZM-16.2 -110.3A3.2 3.2 0 1 0 -22.6 -110.3A3.2 3.2 0 1 0 -16.2 -110.3ZM22.6 -110.3A3.2 3.2 0 1 0 16.2 -110.3A3.2 3.2 0 1 0 22.6 -110.3ZM59.2 -97A3.2 3.2 0 1 0 52.8 -97A3.2 3.2 0 1 0 59.2 -97ZM89 -72A3.2 3.2 0 1 0 82.6 -72A3.2 3.2 0 1 0 89 -72ZM108.4 -38.3A3.2 3.2 0 1 0 102 -38.3A3.2 3.2 0 1 0 108.4 -38.3Z"/>
+    <circle r="121" fill="none" stroke="#000" stroke-width="2"/>
+    <circle r="117" fill="none" stroke="#000" stroke-width="0.8"/>
+    <circle cx="0" cy="-68" r="30.5" fill="none" stroke="#000" stroke-width="1.2"/>
+    <circle cx="58.9" cy="-34" r="30.5" fill="none" stroke="#000" stroke-width="1.2"/>
+    <circle cx="58.9" cy="34" r="30.5" fill="none" stroke="#000" stroke-width="1.2"/>
+    <circle cx="0" cy="68" r="30.5" fill="none" stroke="#000" stroke-width="1.2"/>
+    <circle cx="-58.9" cy="34" r="30.5" fill="none" stroke="#000" stroke-width="1.2"/>
+    <circle cx="-58.9" cy="-34" r="30.5" fill="none" stroke="#000" stroke-width="1.2"/>
+    <circle r="30" fill="none" stroke="#000" stroke-width="1.2"/>
+    <circle cx="0" cy="-22" r="2.6" fill="#000"/>
+    <circle cx="19.1" cy="11" r="2.6" fill="#000"/>
+    <circle cx="-19.1" cy="11" r="2.6" fill="#000"/>
+    <circle r="13" fill="#000"/>
+    <path d="M-5 -5h10v10h-10z" fill="#fff"/>
+    <path d="M-2 -13h4v4h-4zM-2 9h4v4h-4zM-13 -2h4v4h-4zM9 -2h4v4h-4z" fill="#000"/>
+  </g>
+  <g transform="translate(878 122) rotate(-8) scale(1.08)">
+    <use href="#scissor-half" transform="rotate(17)"/>
+    <use href="#scissor-half" transform="rotate(-17) scale(-1 1)"/>
+    <circle r="6" fill="#fff" stroke="#000" stroke-width="1.5"/>
+    <path d="M-3.5 0h7" stroke="#000" stroke-width="1.5"/>
+  </g>
+</svg>
