@@ -13,6 +13,8 @@ use std::sync::OnceLock;
 pub const TAKE_V1: &str = include_str!("../schema/take-v1.schema.json");
 /// `schema/retake-toml.schema.json`: `retake.toml`.
 pub const RETAKE_TOML: &str = include_str!("../schema/retake-toml.schema.json");
+/// `schema/check-v1.schema.json`: `retake check --json`.
+pub const CHECK_V1: &str = include_str!("../schema/check-v1.schema.json");
 
 fn compile(text: &str) -> Validator {
     let schema: Value = serde_json::from_str(text).expect("embedded schema is JSON");
@@ -53,6 +55,12 @@ pub fn debug_check(
         found.join("; ")
     );
     Ok(())
+}
+
+/// The validator for `retake check --json` output, version 1.
+pub fn check_v1() -> &'static Validator {
+    static V: OnceLock<Validator> = OnceLock::new();
+    V.get_or_init(|| compile(CHECK_V1))
 }
 
 /// Every schema violation of `value`, as `<instance path>: <message>` (the path is empty

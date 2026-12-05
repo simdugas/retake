@@ -803,6 +803,20 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// Parses a whole take held in memory, as [`TakeStore::load`] does for a file (used by
+/// `retake check` and `retake ls`, which read the bytes once for several checks).
+pub fn parse_bytes(bytes: &[u8]) -> anyhow::Result<Take> {
+    if is_compressed(bytes) {
+        bail!("compressed takes (ADR 0001 item 6) are not supported yet");
+    }
+    parse(bytes)
+}
+
+/// Whether `bytes` start with the zstd magic number (ADR 0001 item 6).
+pub fn is_compressed(bytes: &[u8]) -> bool {
+    bytes.starts_with(&ZSTD_MAGIC)
+}
+
 /// Parses a take.
 ///
 /// A finished take ends with a footer, and every exchange in it must be complete. A take

@@ -3,6 +3,7 @@
 //!
 //! Module map:
 //! - [`cli`], [`app`]: the `retake` commands.
+//! - [`check`] (ADR 0010 item 6): `retake check`.
 //! - [`dependents`] (ADR 0007 item 12): test takes using IDs from `_session.take`.
 //! - [`finalize`]: end-of-run finalization and `retake finalize` (ADR 0007 item 12).
 //! - [`leftovers`]: `retake clean` and `retake init` (ADR 0003 item 5).
@@ -17,6 +18,7 @@
 //! - [`schema`] (ADR 0012): the JSON Schemas under `schema/`, embedded.
 
 pub mod app;
+pub mod check;
 pub mod child;
 pub mod cli;
 pub mod config;

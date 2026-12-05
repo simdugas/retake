@@ -11,13 +11,19 @@ pub const GITIGNORE_LINE: &str = "*.take.partial";
 
 /// Every `*.take.partial` under `dir`, at any depth, sorted. A missing `dir` has none.
 pub fn partials(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    files_ending(dir, PARTIAL_SUFFIX)
+}
+
+/// Every file under `dir` whose name ends with `suffix`, at any depth, sorted. A missing
+/// `dir` has none.
+pub fn files_ending(dir: &Path, suffix: &str) -> std::io::Result<Vec<PathBuf>> {
     let mut found = Vec::new();
-    walk(dir, &mut found)?;
+    walk(dir, suffix, &mut found)?;
     found.sort();
     Ok(found)
 }
 
-fn walk(dir: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
+fn walk(dir: &Path, suffix: &str, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -28,8 +34,8 @@ fn walk(dir: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
         let path = entry.path();
         let kind = entry.file_type()?;
         if kind.is_dir() {
-            walk(&path, found)?;
-        } else if kind.is_file() && path.to_string_lossy().ends_with(PARTIAL_SUFFIX) {
+            walk(&path, suffix, found)?;
+        } else if kind.is_file() && path.to_string_lossy().ends_with(suffix) {
             found.push(path);
         }
     }
@@ -57,6 +63,8 @@ pub fn clean(dir: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<
             writeln!(out, "retake: removed {}", path.display())?;
         }
     }
+    // ADR 0009 (binary content, not implemented yet): blobs under `_blobs/` that no take
+    // refers to any more will be removed here as well.
     let verb = if dry_run { "would remove" } else { "removed" };
     writeln!(
         out,
