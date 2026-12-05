@@ -200,6 +200,13 @@ pub trait TakeWriter: Send {
         headers: &Headers,
     ) -> anyhow::Result<StreamId>;
 
+    /// The processing stage for a stream's events before [`TakeWriter::append_event`]
+    /// (ADR 0005 item 4: redaction across events). Called once per stream, right after
+    /// [`TakeWriter::begin_stream`]. The default does nothing.
+    fn event_stage(&self) -> Box<dyn crate::stream::EventStage> {
+        Box::new(crate::stream::PassThrough)
+    }
+
     /// Appends one event of an open stream, on disk before returning (ADR 0003 item 1).
     /// Events arrive in stream order; they are already through any processing stage
     /// (e.g. redaction, ADR 0005 item 4), so the writer stores them as given.

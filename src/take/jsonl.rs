@@ -527,6 +527,14 @@ impl TakeWriter for JsonlTakeWriter {
         Ok(StreamId(index))
     }
 
+    /// Redacts secrets split across events, with this take's placeholders.
+    fn event_stage(&self) -> Box<dyn crate::stream::EventStage> {
+        Box::new(crate::redact::window::RedactingStage::new(
+            Arc::new(self.policy.patterns.clone()),
+            Arc::clone(&self.placeholders),
+        ))
+    }
+
     fn append_event(&mut self, stream: StreamId, event: &StreamEvent) -> anyhow::Result<()> {
         let exchange = self.open_stream(stream)?;
         // Stages redact across events (ADR 0005 item 4); this catches anything else in

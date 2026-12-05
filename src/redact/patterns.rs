@@ -197,13 +197,21 @@ impl PatternSet {
     /// before `from` is context only (for `\b`). Overlaps are resolved in one pass: the
     /// earliest start wins, then the longest match, then the earlier pattern.
     pub fn find(&self, hay: &str, from: usize) -> Vec<Found> {
+        self.find_in(hay, from, hay.len() + 1)
+    }
+
+    /// [`PatternSet::find`] for matches starting before `until`.
+    pub fn find_in(&self, hay: &str, from: usize, until: usize) -> Vec<Found> {
         let mut all = Vec::new();
         for (index, p) in self.patterns.iter().enumerate() {
             let mut at = from;
-            while at <= hay.len() {
+            while at <= hay.len() && at < until {
                 let Some(m) = p.regex.find_at(hay, at) else {
                     break;
                 };
+                if m.start() >= until {
+                    break;
+                }
                 if m.is_empty() {
                     // Patterns cannot match empty (checked at load); be safe anyway.
                     at = next_char(hay, m.end());
