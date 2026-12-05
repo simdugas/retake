@@ -21,7 +21,8 @@
 //!
 //! When a take is loaded, the guard (ADR 0008 item 16) refuses it if the rules make two
 //! different recordings indistinguishable. Each match is counted as exact or as
-//! depending on the rules without which it would fail (item 17).
+//! depending on the rules without which it would fail (item 17); redaction is not counted,
+//! so a match that differs only in redacted values is exact.
 
 use super::pipeline::{self, Pipeline, RuleId};
 use super::{MatchStats, Matched, Matcher, MatcherReport, NoMatch, NoMatchKind};
@@ -193,6 +194,38 @@ fn rules_needed(pipeline: &Pipeline, a: &Prepared, b: &Prepared) -> Vec<RuleId> 
     if needed.is_empty() { fired } else { needed }
 }
 
+/// The rules a match is counted under in the summary and shown under by `--verbose`
+/// (ADR 0008 item 17): [`rules_needed`] without redaction. Redaction is not counted, since
+/// recorded placeholders differ from the incoming request's on every replay; a match whose
+/// bodies differ only in redacted values is exact. `redaction_only` runs redaction alone.
+fn rules_counted(
+    pipeline: &Pipeline,
+    redaction_only: &Pipeline,
+    a: &Prepared,
+    b: &Prepared,
+) -> Vec<RuleId> {
+    let (Some(ra), Some(rb)) = (&a.raw, &b.raw) else {
+        return Vec::new();
+    };
+    if ra == rb
+        || redaction_only.run(ra.clone(), None).body == redaction_only.run(rb.clone(), None).body
+    {
+        return Vec::new();
+    }
+    let needed: Vec<RuleId> = rules_needed(pipeline, a, b)
+        .into_iter()
+        .filter(|r| *r != RuleId::Redaction)
+        .collect();
+    if !needed.is_empty() {
+        return needed;
+    }
+    a.fired
+        .union(&b.fired)
+        .copied()
+        .filter(|r| *r != RuleId::Redaction)
+        .collect()
+}
+
 fn header_set(headers: &Headers, names: &[&str]) -> BTreeSet<String> {
     headers
         .iter()
@@ -216,6 +249,8 @@ struct Candidate {
 pub struct ContentMatcher {
     candidates: Vec<Candidate>,
     pipeline: Pipeline,
+    /// Redaction alone: tells exact matches from rule-dependent ones (ADR 0008 item 17).
+    redaction_only: Pipeline,
     policy: Arc<Policy>,
     /// The take's `--allow-unscanned` ranges: incoming requests are withheld as the
     /// recording withheld them.
@@ -262,6 +297,7 @@ impl ContentMatcher {
         Ok(ContentMatcher {
             candidates,
             pipeline,
+            redaction_only: Pipeline::redaction_only(policy.patterns.clone()),
             policy,
             allow_unscanned: take.allow_unscanned,
             shared,
@@ -335,7 +371,7 @@ impl Matcher for ContentMatcher {
             self.candidates[i].used = true;
             let recorded = self.candidates[i].prepared.clone();
             let warnings = self.version_warnings(&recorded, &prepared);
-            let needed = rules_needed(&self.pipeline, &recorded, &prepared);
+            let needed = rules_counted(&self.pipeline, &self.redaction_only, &recorded, &prepared);
             let mut hidden = Vec::new();
             if needed.is_empty() {
                 self.stats.exact += 1;
@@ -345,7 +381,7 @@ impl Matcher for ContentMatcher {
                 for name in &names {
                     *self.stats.by_rule.entry(name.clone()).or_default() += 1;
                 }
-                hidden = hidden_differences(i, &names, &recorded, &prepared);
+                hidden = hidden_differences(i, &names, &self.redaction_only, &recorded, &prepared);
             }
             return Ok(Matched {
                 response: self.candidates[i].response.clone(),
@@ -480,10 +516,12 @@ fn same_response(a: &Response, b: &Response) -> bool {
 }
 
 /// `--verbose`: the raw differences the rules hid in a match (ADR 0008 item 17). Raw
-/// means the stored form, so secrets show as placeholders, never as values.
+/// means the stored form with placeholders renumbered per request, so secrets show as
+/// placeholders, never as values.
 fn hidden_differences(
     index: usize,
     rules: &[String],
+    redaction_only: &Pipeline,
     recorded: &Prepared,
     sent: &Prepared,
 ) -> Vec<String> {
@@ -492,8 +530,12 @@ fn hidden_differences(
         rules.join(", ")
     )];
     if let (Some(a), Some(b)) = (&recorded.raw, &sent.raw) {
+        // Placeholders renumbered per request, so differing placeholder numbers (which
+        // redaction hides, and which are not counted) are not listed.
+        let a = redaction_only.run(a.clone(), None).body;
+        let b = redaction_only.run(b.clone(), None).body;
         let mut lines = Vec::new();
-        diff_json(String::new(), a, b, &mut lines);
+        diff_json(String::new(), &a, &b, &mut lines);
         out.extend(lines.into_iter().map(|l| format!("  body {l}")));
     }
     out
@@ -980,6 +1022,40 @@ mod rule_tests {
                 .unwrap()
                 .hidden
                 .is_empty()
+        );
+        let stats = m.finish().stats;
+        assert_eq!((stats.exact, stats.with_rules), (1, 1));
+        assert_eq!(
+            stats.by_rule.into_iter().collect::<Vec<_>>(),
+            [("iso-timestamp".to_owned(), 1)]
+        );
+    }
+
+    #[test]
+    fn redaction_is_not_counted_as_a_rule() {
+        const KEY: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+        // Recorded placeholder numbers (per take) differ from the incoming request's.
+        let recorded = system("key <redacted:github-token:2>");
+        let with_time = system("key <redacted:github-token:2> at 2026-12-01T09:00:00Z");
+        let mut m = matcher("", take(None, &[(&recorded, "1"), (&with_time, "2")])).unwrap();
+        let matched = m.find(&request(&system(&format!("key {KEY}")))).unwrap();
+        assert!(matched.hidden.is_empty(), "{:?}", matched.hidden);
+        let matched = m
+            .find(&request(&system(&format!(
+                "key {KEY} at 2026-12-05T10:30:00Z"
+            ))))
+            .unwrap();
+        assert!(
+            matched.hidden[0].contains("with rule(s) iso-timestamp;"),
+            "{:?}",
+            matched.hidden
+        );
+        assert_eq!(matched.hidden.len(), 2, "{:?}", matched.hidden);
+        assert!(
+            matched.hidden[1]
+                .contains(r#"recorded "key <redacted:github-token:1> at 2026-12-01T09:00:00Z""#),
+            "{:?}",
+            matched.hidden
         );
         let stats = m.finish().stats;
         assert_eq!((stats.exact, stats.with_rules), (1, 1));
