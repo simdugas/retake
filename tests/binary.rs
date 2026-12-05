@@ -497,3 +497,68 @@ async fn binary_responses_are_withheld_unless_opted_in() {
         }
     }
 }
+
+/// Uploads `file` with curl's own random boundary, as the Files API takes it.
+fn upload(file: &Path, out: &Path) -> String {
+    format!(
+        "curl -sS --noproxy '*' -o '{o}' -w '%{{http_code}}' -X POST \
+         \"$ANTHROPIC_BASE_URL/v1/files\" -H 'x-api-key: test' \
+         -H 'anthropic-beta: files-api-2025-04-14' -F 'purpose=notes' \
+         -F 'file=@{f};type=image/png' > '{o}.s'\n",
+        o = out.display(),
+        f = file.display(),
+    )
+}
+
+/// ADR 0009 item 11: a multipart upload is stored part by part without its boundary,
+/// and replays although the client picks a new boundary on every run; a different file
+/// does not match.
+#[tokio::test(flavor = "multi_thread")]
+async fn multipart_uploads_replay_with_a_new_boundary() {
+    let (dir, takes) = setup();
+    let d = dir.path();
+    let server = MockServer::start().await;
+    let file = json!({"id": "file_011CNha8iCJcU1wXNR6q4V8w", "type": "file"});
+    Mock::given(method("POST"))
+        .and(path("/v1/files"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(file.clone()))
+        .mount(&server)
+        .await;
+    let image = d.join("shot.png");
+    std::fs::write(&image, png(5)).unwrap();
+    let script = upload(&image, &d.join("r"));
+    let (out, err) = record(&takes, &server.uri(), &[], &script);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+
+    let lines = take_lines(&takes.join("_main.take"));
+    let request = records(&lines, "request")[0];
+    assert!(
+        request["headers"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(["content-type", "multipart/form-data"])),
+        "{request}"
+    );
+    let parts = request["body_multipart"].as_array().unwrap();
+    assert_eq!(parts[0], json!({"name": "purpose", "text": "notes"}));
+    assert_eq!(parts[1]["filename"], "shot.png");
+    assert_eq!(parts[1]["media_type"], "image/png");
+    assert_eq!(parts[1]["bytes"], png(5).len());
+    assert!(parts[1]["withheld"].is_string(), "{request}");
+    assert!(!read(&takes.join("_main.take")).contains("boundary"));
+
+    std::fs::remove_file(d.join("r")).unwrap();
+    let (out, err) = replay(&takes, &script);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&read(&d.join("r"))).unwrap(),
+        file
+    );
+    let (out, text) = check(&takes);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+
+    std::fs::write(&image, png(6)).unwrap();
+    let (out, err) = replay(&takes, &script);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("multipart[1].withheld"), "{err}");
+}

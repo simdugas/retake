@@ -15,6 +15,7 @@
 //!   [`normalize_json`] runs it with redaction alone.
 
 pub mod body;
+pub mod multipart;
 pub mod patterns;
 pub mod policy;
 pub mod scan;

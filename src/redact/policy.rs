@@ -98,19 +98,32 @@ impl Policy {
         placeholders: &mut Placeholders,
         unscanned: &mut Vec<UnscannedPart>,
     ) -> StoredRequest {
+        // Redacted in this order, so placeholders are numbered path first.
+        let path = self.text(&request.path, placeholders);
+        let query = request.query.as_ref().map(|q| self.text(q, placeholders));
+        let mut headers = self.headers(&request.headers, placeholders);
+        let body = body::store(
+            Side::Request,
+            &request.body,
+            &request.headers,
+            &self.patterns,
+            allow,
+            placeholders,
+            unscanned,
+        );
+        if matches!(body, BodyForm::Multipart(_)) {
+            // The boundary is random on every run and not stored (ADR 0009 item 11).
+            for (name, value) in &mut headers {
+                if name == "content-type" {
+                    *value = "multipart/form-data".to_owned();
+                }
+            }
+        }
         StoredRequest {
-            path: self.text(&request.path, placeholders),
-            query: request.query.as_ref().map(|q| self.text(q, placeholders)),
-            headers: self.headers(&request.headers, placeholders),
-            body: body::store(
-                Side::Request,
-                &request.body,
-                &request.headers,
-                &self.patterns,
-                allow,
-                placeholders,
-                unscanned,
-            ),
+            path,
+            query,
+            headers,
+            body,
         }
     }
 
