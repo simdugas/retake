@@ -424,7 +424,7 @@ Structural normalization, also on by default:
 - `unordered-tool-definitions`: the `tools` array is compared in any order.
 
 Redaction (see [Placeholders](#placeholders)) runs as one more built-in rule, named
-`redaction` in summaries. It is configured in `[redact]`, not here.
+`redaction` in guard messages. It is configured in `[redact]`, not here.
 
 ### `[match]` in `retake.toml`
 
@@ -496,15 +496,19 @@ retake: cannot load tests/takes/_main.take: normalization rule(s) any-order make
 
 The run summary counts matches that were exact and matches that needed rules, per rule.
 A rule is counted for a match when the match fails without it. Rules that never made a
-difference are not listed.
+difference are not listed. Redaction is not counted: recorded placeholders are numbered
+per take and incoming ones per request, so they often differ, and a match whose only
+difference is in redacted values counts as exact.
 
 ```text
-retake: replayed 5 exchange(s) from tests/takes/_main.take
-retake: matches: 1 exact, 4 with rules (crlf 1, embedded-json 1, iso-timestamp 1, unordered-tool-definitions 1, uuid 1)
+retake: replayed 7 exchange(s) from tests/takes/_main.take
+retake: matches: 3 exact, 4 with rules (crlf 1, embedded-json 1, iso-timestamp 1, unordered-tool-definitions 1, uuid 1)
 ```
 
 `retake replay --verbose` (`RETAKE_VERBOSE=1`) prints each difference rules hid, as the
-request is matched, in stored form (secrets appear as placeholders):
+request is matched, in stored form with placeholders renumbered per request (secrets
+appear as placeholders, and placeholder numbers that differ only by numbering are not
+listed):
 
 ```text
 retake: POST /v1/messages: matched recorded exchange #0 with rule(s) iso-timestamp; differences hidden:
