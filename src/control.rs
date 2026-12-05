@@ -84,6 +84,8 @@ pub struct Test {
     inflight: watch::Sender<usize>,
     /// Replay requests of this test that got no recorded response.
     no_match: AtomicUsize,
+    /// Requests routed to this test, finished or not.
+    requests: AtomicUsize,
 }
 
 /// Keeps a request counted as in flight for its test until dropped (after the response
@@ -251,6 +253,7 @@ impl Takes {
             );
         }
         test.inflight.send_modify(|n| *n += 1);
+        test.requests.fetch_add(1, Ordering::SeqCst);
         Route::Take {
             sink: test.sink.clone(),
             inflight: Some(InFlight(Arc::clone(&test))),
@@ -500,6 +503,7 @@ impl Takes {
             gate: Mutex::new(()),
             inflight: watch::Sender::new(0),
             no_match: AtomicUsize::new(0),
+            requests: AtomicUsize::new(0),
         });
         let mut registry = lock(&self.registry);
         registry.paths.insert(key, begin.id.clone());
@@ -598,8 +602,27 @@ impl Takes {
                         "test failed; recording discarded, previous take kept".into(),
                         false,
                     )
+                } else if test.requests.load(Ordering::SeqCst) == 0
+                    && outcome == TestOutcome::Passed
+                {
+                    // The test no longer calls the API: its previous take is stale and
+                    // would fail replay with unused exchanges.
+                    let path = self.dir.join(&test.name);
+                    match std::fs::remove_file(&path) {
+                        Ok(()) => ("no requests; previous take removed".into(), false),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                            ("no requests; nothing written".into(), false)
+                        }
+                        Err(e) => {
+                            failures.push(format!("could not remove {}: {e}", path.display()));
+                            ("no requests; previous take not removed".into(), false)
+                        }
+                    }
                 } else if exchanges == 0 {
-                    ("no requests; nothing written".into(), false)
+                    (
+                        "no completed exchanges; nothing written, previous take kept".into(),
+                        false,
+                    )
                 } else if outcome == TestOutcome::Failed {
                     (
                         format!("recorded {exchanges} exchange(s), marked outcome: failed"),

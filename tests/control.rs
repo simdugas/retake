@@ -421,9 +421,10 @@ wait
     let (_, e) = read(&work, "e");
     assert_eq!(
         e["result"],
-        "no requests; nothing written; 1 request(s) still in flight 0s after the test \
-         ended were dropped"
+        "no completed exchanges; nothing written, previous take kept; 1 request(s) still \
+         in flight 0s after the test ended were dropped"
     );
+    assert!(takes.join("t.py/test_slow.take").exists());
     assert_eq!(e["failures"], json!([]));
     assert!(
         stderr(&out).contains("dropped POST /v1/messages"),
@@ -474,4 +475,49 @@ end e t.py::test_x passed
     let (status, body) = read(&work, "a");
     assert_eq!(status, "200");
     assert_eq!(body["content"][0]["text"], "re: one");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passing_test_without_requests_removes_its_previous_take() {
+    let upstream = echo_upstream(Duration::ZERO).await;
+    let (_dir, takes, work) = work_dirs();
+    let script = r#"
+ctl hello /_retake/hello
+begin b t.py::test_x
+[ "$CALL" = 1 ] && ask a t.py::test_x one
+end e t.py::test_x "$OUTCOME"
+"#;
+    let record = |call: &str, outcome: &str| {
+        let mut cmd = retake("record", &takes, &work, script);
+        cmd.arg("--record-anthropic-url")
+            .arg(upstream.uri())
+            .env("CALL", call)
+            .env("OUTCOME", outcome);
+        let out = run(sh(&mut cmd));
+        assert!(out.status.success(), "{}", stderr(&out));
+        (read(&work, "e").1, stderr(&out))
+    };
+    let take = takes.join("t.py/test_x.take");
+    record("1", "passed");
+    assert!(take.exists());
+
+    // Failing without requests: the previous take stays.
+    let (e, _) = record("0", "failed");
+    assert_eq!(
+        e["result"],
+        "test failed; recording discarded, previous take kept"
+    );
+    assert!(take.exists());
+
+    // Passing without requests: the stale take is removed and the summary says so.
+    let (e, err) = record("0", "passed");
+    assert_eq!(e["result"], "no requests; previous take removed");
+    assert!(
+        err.contains("t.py/test_x.take: no requests; previous take removed"),
+        "{err}"
+    );
+    assert!(!take.exists());
+
+    let (e, _) = record("0", "passed");
+    assert_eq!(e["result"], "no requests; nothing written");
 }
