@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
-import httpx
 import pytest
 
 import pytest_retake
@@ -54,8 +53,17 @@ def test_outcome(phases, want):
     assert _outcome([report(*p) for p in phases]) == want
 
 
+CLIENT_MODULES = [pytest.param(m, id=m) for m in _httpx.MODULES]
+
+
+@pytest.fixture(params=CLIENT_MODULES)
+def httpx(request):
+    """`httpx` and `httpx2` (used by anthropic 2.x) are patched alike."""
+    return pytest.importorskip(request.param)
+
+
 @pytest.fixture
-def tagging():
+def tagging(httpx):
     _httpx.install("http://127.0.0.1:4321")
     _httpx.set_current_test("t.py::test_x[é]")
     yield
@@ -63,13 +71,15 @@ def tagging():
     _httpx.uninstall()
 
 
-def echo_headers(request: httpx.Request) -> httpx.Response:
-    return httpx.Response(200, json={"tag": request.headers.get("x-retake-test")})
+def echo(httpx):
+    def respond(request):
+        return httpx.Response(200, json={"tag": request.headers.get("x-retake-test")})
+
+    return httpx.MockTransport(respond)
 
 
-def test_tags_sync_and_async_requests_to_the_proxy_only(tagging):
-    transport = httpx.MockTransport(echo_headers)
-    with httpx.Client(transport=transport) as client:
+def test_tags_sync_and_async_requests_to_the_proxy_only(tagging, httpx):
+    with httpx.Client(transport=echo(httpx)) as client:
         assert client.get("http://127.0.0.1:4321/anthropic/v1/x").json()["tag"] == (
             "t.py::test_x[%C3%A9]"
         )
@@ -77,7 +87,7 @@ def test_tags_sync_and_async_requests_to_the_proxy_only(tagging):
         assert client.get("https://api.anthropic.com/v1/x").json()["tag"] is None
 
     async def run():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(echo_headers)) as client:
+        async with httpx.AsyncClient(transport=echo(httpx)) as client:
             r = await client.get("http://127.0.0.1:4321/anthropic/v1/x")
             return r.json()["tag"]
 
@@ -85,14 +95,14 @@ def test_tags_sync_and_async_requests_to_the_proxy_only(tagging):
     assert pytest_retake.test_headers() == {"x-retake-test": "t.py::test_x[%C3%A9]"}
 
 
-def test_no_tag_outside_a_test(tagging):
+def test_no_tag_outside_a_test(tagging, httpx):
     _httpx.set_current_test(None)
-    with httpx.Client(transport=httpx.MockTransport(echo_headers)) as client:
+    with httpx.Client(transport=echo(httpx)) as client:
         assert client.get("http://127.0.0.1:4321/x").json()["tag"] is None
     assert pytest_retake.test_headers() == {}
 
 
-def test_uninstall_restores_httpx():
+def test_uninstall_restores_httpx(httpx):
     original = httpx.Client.send
     _httpx.install("http://127.0.0.1:1")
     assert httpx.Client.send is not original
