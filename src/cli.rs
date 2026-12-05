@@ -32,6 +32,12 @@ pub enum Command {
     /// dependent test was re-recorded, as the run would have at its end; otherwise rename
     /// nothing and list the tests that must be included.
     Finalize(FinalizeArgs),
+    /// Check the takes statically, without running tests or calling any API: every line
+    /// parses and matches the take schema, the take is complete, the current
+    /// `retake.toml`'s rules and redaction patterns accept it; also lists leftover
+    /// `.partial` files, takes from failed or unfinished runs and stale takes. Exits 1 on
+    /// errors (and on stale takes with `--fail-on-stale`).
+    Check(CheckArgs),
     /// Set up a project for Retake: add `*.take.partial` to `.gitignore` in the current
     /// directory (creating it if needed). Running it again changes nothing.
     Init,
@@ -45,6 +51,31 @@ pub struct CleanArgs {
     /// List the files that would be removed without removing them.
     #[arg(long, short = 'n')]
     pub dry_run: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct CheckArgs {
+    #[command(flatten)]
+    pub takes: TakesDirArg,
+
+    /// Configuration file whose redaction patterns and matching rules the takes are
+    /// checked against. Default: `retake.toml` in the current directory, if there is one.
+    #[arg(long, env = "RETAKE_CONFIG", value_name = "FILE")]
+    pub config: Option<PathBuf>,
+
+    /// Print the findings as JSON (`"version": 1`, see schema/check-v1.schema.json).
+    #[arg(long)]
+    pub json: bool,
+
+    /// Exit 1 when a take is stale (recorded by an older Retake minor version before
+    /// 1.0, major from 1.0). Stale takes are only a warning by default.
+    #[arg(
+        long,
+        env = "RETAKE_FAIL_ON_STALE",
+        action = clap::ArgAction::SetTrue,
+        value_parser = clap::builder::FalseyValueParser::new()
+    )]
+    pub fail_on_stale: bool,
 }
 
 #[derive(Debug, Args)]

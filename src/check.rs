@@ -1,0 +1,329 @@
+//! `retake check` (ADR 0010 item 6): a static, offline check of committed takes.
+//!
+//! For every take under the takes directory it checks, without running tests or calling
+//! any API, that:
+//! - every line parses and matches the JSON Schema of the take's format (ADR 0012 item 1),
+//!   and the format is one this Retake reads (ADR 0011);
+//! - the rules across lines hold (`schema/README.md`, ADR 0012 item 5) and the take has
+//!   a footer (ADR 0001 item 4);
+//! - every blob it refers to exists and matches its hash (ADR 0009 item 5; no take format
+//!   refers to blobs yet, see [`check_blobs`]);
+//! - the guard passes with the current `retake.toml` (ADR 0008 item 16);
+//! - the redaction scan with the current patterns finds no secret (ADR 0005).
+//!
+//! It also reports, as warnings: stray `.partial` files, takes recorded from failing or
+//! unfinished runs, streams that never ended, and takes stale by Retake version (ADR 0010
+//! item 4). Errors make it exit 1; warnings do not, unless `--fail-on-stale` applies to
+//! a stale take.
+
+use crate::leftovers::{PARTIAL_SUFFIX, files_ending};
+use crate::matcher::content::ContentMatcher;
+use crate::redact::policy::Policy;
+use crate::take::format::{self, Readable};
+use crate::take::jsonl;
+use crate::take::{Take, TestOutcome};
+use serde::Serialize;
+use serde_json::Value;
+use std::path::Path;
+use std::sync::Arc;
+
+/// Schema violations reported per take before the rest are counted.
+const MAX_SCHEMA_FINDINGS: usize = 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+/// One problem found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Finding {
+    /// The take or `.partial`, as found under the takes directory.
+    pub path: String,
+    /// 1-based line, for problems with one line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    pub severity: Severity,
+    /// What was checked: `unreadable`, `json`, `format`, `schema`, `structure`,
+    /// `incomplete`, `blob`, `guard`, `secret`, `run`, `failed_test`,
+    /// `unfinished_stream`, `stale`, `partial`.
+    pub kind: &'static str,
+    pub message: String,
+}
+
+/// What `retake check` found, also its `--json` output (`schema/check-v1.schema.json`).
+#[derive(Debug, Clone, Serialize)]
+pub struct Report {
+    /// The `--json` output version (ADR 0011 item 8).
+    pub version: u32,
+    pub takes_dir: String,
+    /// Takes checked (`*.take`, `*.take.zst`).
+    pub takes: usize,
+    /// Leftover `.partial` files found.
+    pub partials: usize,
+    pub errors: usize,
+    pub warnings: usize,
+    /// Takes stale by Retake version.
+    pub stale: usize,
+    /// Whether `--fail-on-stale` was in force.
+    pub fail_on_stale: bool,
+    /// Whether the check passed (exit code 0).
+    pub ok: bool,
+    pub findings: Vec<Finding>,
+}
+
+impl Report {
+    /// The exit code: 1 on errors, or on stale takes with `--fail-on-stale`.
+    pub fn exit_code(&self) -> i32 {
+        i32::from(!self.ok)
+    }
+}
+
+fn display(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// Checks every take under `dir` with `policy`'s redaction patterns and matching rules.
+/// Fails only when `dir` cannot be listed.
+pub fn run(dir: &Path, policy: &Arc<Policy>, fail_on_stale: bool) -> anyhow::Result<Report> {
+    anyhow::ensure!(
+        dir.is_dir(),
+        "{} is not a directory (pass --takes-dir)",
+        dir.display()
+    );
+    let list = |suffix| {
+        files_ending(dir, suffix).map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))
+    };
+    let mut takes = list(".take")?;
+    takes.extend(list(".take.zst")?);
+    takes.sort();
+    let partials = list(PARTIAL_SUFFIX)?;
+
+    let mut findings = Vec::new();
+    for take in &takes {
+        check_take(take, policy, &mut findings);
+    }
+    for partial in &partials {
+        findings.push(Finding {
+            path: display(partial),
+            line: None,
+            severity: Severity::Warning,
+            kind: "partial",
+            message: "leftover .partial file (a crash, a refused recording or an unfinished \
+                      end-of-run finalization); `retake clean` removes it"
+                .to_owned(),
+        });
+    }
+    let count = |s| findings.iter().filter(|f| f.severity == s).count();
+    let (errors, warnings) = (count(Severity::Error), count(Severity::Warning));
+    let stale = findings.iter().filter(|f| f.kind == "stale").count();
+    Ok(Report {
+        version: 1,
+        takes_dir: display(dir),
+        takes: takes.len(),
+        partials: partials.len(),
+        errors,
+        warnings,
+        stale,
+        fail_on_stale,
+        ok: errors == 0 && !(fail_on_stale && stale > 0),
+        findings,
+    })
+}
+
+/// Collects the findings for one take.
+fn check_take(path: &Path, policy: &Arc<Policy>, findings: &mut Vec<Finding>) {
+    let mut add = |line, severity, kind, message: String| {
+        findings.push(Finding {
+            path: display(path),
+            line,
+            severity,
+            kind,
+            message,
+        })
+    };
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) => return add(None, Severity::Error, "unreadable", e.to_string()),
+    };
+    if jsonl::is_compressed(&bytes) {
+        let msg = "compressed takes (ADR 0001 item 6) are not supported yet".to_owned();
+        return add(None, Severity::Error, "unreadable", msg);
+    }
+
+    // ADR 0005: the current patterns, over the raw bytes, whatever else is wrong.
+    match crate::redact::scan::scan(&policy.patterns, bytes.as_slice()) {
+        Ok(found) => {
+            for secret in found {
+                // `line 3: anthropic-api-key`
+                let (line, name) = match secret.split_once(": ") {
+                    Some((at, name)) => match at.strip_prefix("line ").map(str::parse) {
+                        Some(Ok(n)) => (Some(n), name.to_owned()),
+                        _ => (None, secret.clone()),
+                    },
+                    None => (None, secret.clone()),
+                };
+                let msg = format!(
+                    "the current redaction patterns match ({name}); remove the secret and \
+                     re-record the take"
+                );
+                add(line, Severity::Error, "secret", msg);
+            }
+        }
+        Err(e) => add(
+            None,
+            Severity::Error,
+            "secret",
+            format!("cannot scan: {e:#}"),
+        ),
+    }
+
+    if !lines_ok(&bytes, &mut add) {
+        return;
+    }
+    let take = match jsonl::parse_bytes(&bytes) {
+        Ok(t) => t,
+        Err(e) => return add(None, Severity::Error, "structure", format!("{e:#}")),
+    };
+    let Some(footer) = &take.footer else {
+        let msg = "no footer record; re-record it or repair the file".to_owned();
+        return add(None, Severity::Error, "incomplete", msg);
+    };
+    let warn = Severity::Warning;
+    if let Some(w) = footer.run_warning(Path::new("it")) {
+        add(None, warn, "run", w.replacen("it was ", "", 1));
+    }
+    if footer.outcome == Some(TestOutcome::Failed) {
+        let msg = "recorded from a failed test (kept with --keep-failed); replay refuses it \
+                   unless --allow-failed is given";
+        add(None, warn, "failed_test", msg.to_owned());
+    }
+    if take.unfinished_streams > 0 {
+        let msg = format!(
+            "{} streamed exchange(s) never finished; they are not replayed",
+            take.unfinished_streams
+        );
+        add(None, warn, "unfinished_stream", msg);
+    }
+    if let Some(reason) = crate::staleness::by_version(take.header.retake_version.as_deref()) {
+        add(None, warn, "stale", reason);
+    }
+    if let Ok(Readable::Previous(f)) = format::readable(take.format, None) {
+        let msg = format!("in the previous format {f}; `retake upgrade` rewrites it");
+        add(None, warn, "format", msg);
+    }
+    for problem in check_blobs(path, &take) {
+        add(None, Severity::Error, "blob", problem);
+    }
+    // ADR 0008 item 16: the rules of the current retake.toml must not make two different
+    // recordings indistinguishable.
+    if let Err(e) = ContentMatcher::with_policy(take, Arc::clone(policy)) {
+        add(None, Severity::Error, "guard", format!("{e:#}"));
+    }
+}
+
+/// Checks every line on its own: JSON, the format, the schema. Returns whether the take
+/// can be read as a whole.
+fn lines_ok(
+    bytes: &[u8],
+    add: &mut impl FnMut(Option<usize>, Severity, &'static str, String),
+) -> bool {
+    let mut ok = true;
+    let mut validator = None;
+    let mut schema_findings = 0;
+    for (n, line) in bytes.split(|b| *b == b'\n').enumerate() {
+        let number = n + 1;
+        let line = line.trim_ascii();
+        if line.is_empty() {
+            continue;
+        }
+        let value: Value = match serde_json::from_slice(line) {
+            Ok(v) => v,
+            Err(e) => {
+                add(Some(number), Severity::Error, "json", e.to_string());
+                ok = false;
+                continue;
+            }
+        };
+        if validator.is_none() {
+            // The first record decides the format, and with it the schema (ADR 0012).
+            let found = value.get("format").and_then(Value::as_u64);
+            let by = value.get("retake_version").and_then(Value::as_str);
+            let format = found.map_or(format::CURRENT, |f| u32::try_from(f).unwrap_or(u32::MAX));
+            if let Err(e) = format::readable(format, by) {
+                add(Some(number), Severity::Error, "format", e.to_string());
+                return false;
+            }
+            validator = crate::schema::take_record(format);
+        }
+        if let Some(refusal) = format::unknown_record_type(line) {
+            add(Some(number), Severity::Error, "format", refusal);
+            ok = false;
+            continue;
+        }
+        let Some(v) = validator else { continue };
+        for violation in crate::schema::violations(v, &value) {
+            ok = false;
+            schema_findings += 1;
+            if schema_findings <= MAX_SCHEMA_FINDINGS {
+                add(Some(number), Severity::Error, "schema", violation);
+            }
+        }
+    }
+    if schema_findings > MAX_SCHEMA_FINDINGS {
+        let more = schema_findings - MAX_SCHEMA_FINDINGS;
+        add(
+            None,
+            Severity::Error,
+            "schema",
+            format!("{more} more schema violation(s)"),
+        );
+    }
+    ok
+}
+
+/// ADR 0009 item 5: every blob a take refers to exists under `_blobs/` and matches its
+/// hash. Format 1 has no blob references, so there is nothing to check yet; binary
+/// content support adds the check here.
+fn check_blobs(_path: &Path, _take: &Take) -> Vec<String> {
+    Vec::new()
+}
+
+/// The text output: one line per finding, then a summary.
+pub fn render(report: &Report, elapsed: std::time::Duration) -> String {
+    let mut out = String::new();
+    for f in &report.findings {
+        let at = match f.line {
+            Some(n) => format!("{}:{n}", f.path),
+            None => f.path.clone(),
+        };
+        let severity = match f.severity {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+        };
+        out.push_str(&format!("{at}: {severity}: {}: {}\n", f.kind, f.message));
+    }
+    let partials = match report.partials {
+        0 => String::new(),
+        n => format!(" and {n} .partial file(s)"),
+    };
+    out.push_str(&format!(
+        "retake check: {} take(s){partials} in {} checked in {} ms: {} error(s), {} \
+         warning(s)",
+        report.takes,
+        report.takes_dir,
+        elapsed.as_millis(),
+        report.errors,
+        report.warnings
+    ));
+    if report.fail_on_stale && report.stale > 0 {
+        out.push_str(&format!(
+            "; {} stale take(s) fail (--fail-on-stale)",
+            report.stale
+        ));
+    }
+    out.push('\n');
+    out
+}

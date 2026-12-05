@@ -94,6 +94,7 @@ pub async fn run(cli: Cli, backends: fn(Arc<Policy>) -> Backends) -> i32 {
                 .map(|_| 0)
         }
         Command::Finalize(args) => finalize(&args, backends),
+        Command::Check(args) => check(&args),
         Command::Init => init(),
     };
     result.unwrap_or_else(|e| {
@@ -114,6 +115,21 @@ fn finalize(
         eprintln!("retake: {line}");
     }
     Ok(i32::from(outcome.failed))
+}
+
+/// `retake check` (ADR 0010 item 6).
+fn check(args: &crate::cli::CheckArgs) -> anyhow::Result<i32> {
+    let started = std::time::Instant::now();
+    let config = Config::load(args.config.as_deref())?;
+    let policy = Arc::new(Policy::new(&config, None, Vec::new()));
+    let report = crate::check::run(&args.takes.takes_dir, &policy, args.fail_on_stale)?;
+    if args.json {
+        crate::schema::debug_check(crate::schema::check_v1(), "retake check --json", &report)?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print!("{}", crate::check::render(&report, started.elapsed()));
+    }
+    Ok(report.exit_code())
 }
 
 /// `retake init` (ADR 0003 item 5).

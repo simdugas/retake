@@ -1,0 +1,251 @@
+//! `retake check` and `retake ls` (ADR 0010 items 6–7) on the committed examples and on
+//! deliberately broken takes, through the real binary. Every `--json` output is
+//! validated against its schema (ADR 0012 item 2).
+
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn retake(cwd: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_retake"));
+    for var in ["RETAKE_TAKES_DIR", "RETAKE_CONFIG", "RETAKE_FAIL_ON_STALE"] {
+        cmd.env_remove(var);
+    }
+    cmd.current_dir(cwd).stdin(Stdio::null());
+    cmd
+}
+
+fn run(cmd: &mut Command) -> Output {
+    let out = cmd.output().expect("run retake");
+    eprintln!("--- stderr ---\n{}", String::from_utf8_lossy(&out.stderr));
+    out
+}
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Parses `--json` output and validates it against `validator`.
+fn json_output(out: &Output, validator: &jsonschema::Validator) -> Value {
+    let value: Value = serde_json::from_slice(&out.stdout).expect("JSON on stdout");
+    let found = retake::schema::violations(validator, &value);
+    assert!(found.is_empty(), "{found:?}\n{value:#}");
+    value
+}
+
+const HEADER: &str = r#"{"type":"header","format":1,"test_id":"TEST","recorded_at":"2026-12-01T00:00:00.000Z","retake_version":"VERSION"}"#;
+
+fn header(test_id: &str, version: &str) -> String {
+    HEADER.replace("TEST", test_id).replace("VERSION", version)
+}
+
+fn exchange(n: usize, turn: &str, answer: &str) -> String {
+    let request = json!({"type": "request", "exchange": n, "provider": "anthropic",
+        "method": "POST", "path": "/v1/messages",
+        "headers": [["content-type", "application/json"]],
+        "body": {"model": "claude-test", "max_tokens": 10,
+                 "messages": [{"role": "user", "content": turn}]}});
+    let response = json!({"type": "response", "exchange": n, "status": 200,
+        "headers": [["content-type", "application/json"]],
+        "body": {"model": "claude-test-20261201", "content": [{"type": "text", "text": answer}]}});
+    format!("{request}\n{response}\n")
+}
+
+fn write(dir: &Path, name: &str, text: &str) {
+    let path = dir.join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn current() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+#[test]
+fn check_passes_on_the_committed_examples() {
+    let out = run(retake(&root()).args(["check", "--takes-dir", "examples"]));
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    let text = stdout(&out);
+    assert!(text.contains("7 take(s) in examples checked in"), "{text}");
+    assert!(text.contains("0 error(s), 0 warning(s)"), "{text}");
+
+    let out = run(retake(&root()).args(["check", "--json", "--takes-dir", "examples"]));
+    assert_eq!(out.status.code(), Some(0));
+    let report = json_output(&out, retake::schema::check_v1());
+    assert_eq!(report["version"], 1);
+    assert_eq!(report["takes"], 7);
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["findings"], json!([]));
+}
+
+#[test]
+fn check_reports_broken_takes() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    let good = format!(
+        "{}\n{}",
+        header("_main", current()),
+        exchange(0, "hi", "yo")
+    );
+    // A status that is not a number, an unknown record type, no footer.
+    let broken = good.replace("\"status\":200", "\"status\":\"200\"")
+        + "{\"type\":\"resource\",\"exchange\":0}\n";
+    write(&takes, "a/broken.take", &broken);
+    write(&takes, "a/broken.take.partial", "");
+    // A secret the current patterns catch, in an otherwise fine take.
+    let key = format!("sk-ant-api03-{}", "A".repeat(90));
+    let leak = format!("{good}{{\"type\":\"footer\",\"run_exit\":0}}\n")
+        .replace("\"yo\"", &format!("\"{key}\""));
+    write(&takes, "b/leak.take", &leak);
+    write(
+        &takes,
+        "c/newer.take",
+        "{\"type\":\"header\",\"format\":2,\"retake_version\":\"9.0.0\"}\n",
+    );
+    write(&takes, "d/incomplete.take", &good);
+    let out = run(retake(dir.path())
+        .args(["check", "--takes-dir"])
+        .arg(&takes));
+    assert_eq!(out.status.code(), Some(1));
+    let text = stdout(&out);
+    for expected in [
+        "/a/broken.take:3: error: schema: /status: \"200\" is not of type \"integer\"",
+        "/a/broken.take:4: error: format: unknown record type \"resource\"",
+        "/a/broken.take.partial: warning: partial:",
+        "/b/leak.take:3: error: secret: the current redaction patterns match (anthropic-api-key)",
+        "/c/newer.take:1: error: format: recorded with format 2 by Retake 9.0.0",
+        "/d/incomplete.take: error: incomplete: no footer record",
+        "4 take(s) and 1 .partial file(s) in",
+        "5 error(s), 1 warning(s)",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in\n{text}");
+    }
+    assert!(!text.contains(&key), "the secret is never printed");
+
+    let out = run(retake(dir.path())
+        .args(["check", "--json", "--takes-dir"])
+        .arg(&takes));
+    assert_eq!(out.status.code(), Some(1));
+    let report = json_output(&out, retake::schema::check_v1());
+    assert_eq!(report["errors"], 5);
+    assert_eq!(report["ok"], false);
+    let kinds: Vec<&str> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "schema",
+            "format",
+            "secret",
+            "format",
+            "incomplete",
+            "partial"
+        ]
+    );
+}
+
+#[test]
+fn check_warns_about_stale_failed_and_unfinished_takes() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    let body = exchange(0, "hi", "yo");
+    write(
+        &takes,
+        "_main.take",
+        &format!(
+            "{}\n{body}{{\"type\":\"footer\",\"run_exit\":3}}\n",
+            header("_main", current())
+        ),
+    );
+    write(
+        &takes,
+        "t/failed.take",
+        &format!(
+            "{}\n{body}{{\"type\":\"footer\",\"outcome\":\"failed\"}}\n",
+            header("t::failed", current())
+        ),
+    );
+    write(
+        &takes,
+        "t/old.take",
+        &format!(
+            "{}\n{body}{{\"type\":\"footer\",\"outcome\":\"passed\"}}\n",
+            header("t::old", "0.0.1")
+        ),
+    );
+    let check = |extra: &[&str]| {
+        run(retake(dir.path())
+            .arg("check")
+            .args(extra)
+            .arg("--takes-dir")
+            .arg(&takes))
+    };
+    let out = check(&[]);
+    assert_eq!(out.status.code(), Some(0), "warnings only");
+    let text = stdout(&out);
+    for expected in [
+        "/_main.take: warning: run: recorded from a run that exited with 3",
+        "/t/failed.take: warning: failed_test: recorded from a failed test",
+        &format!(
+            "/t/old.take: warning: stale: recorded by Retake 0.0.1; this is Retake {}",
+            current()
+        ),
+        "0 error(s), 3 warning(s)",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in\n{text}");
+    }
+    let out = check(&["--fail-on-stale"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stdout(&out).contains("1 stale take(s) fail (--fail-on-stale)"));
+    let out = run(retake(dir.path())
+        .args(["check", "--json", "--takes-dir"])
+        .arg(&takes)
+        .env("RETAKE_FAIL_ON_STALE", "1"));
+    assert_eq!(out.status.code(), Some(1));
+    let report = json_output(&out, retake::schema::check_v1());
+    assert_eq!(
+        (report["stale"].clone(), report["ok"].clone()),
+        (json!(1), json!(false))
+    );
+}
+
+#[test]
+fn check_applies_the_guard_of_the_current_retake_toml() {
+    // ADR 0008 item 16: a rule that makes two different recordings indistinguishable.
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    let text = format!(
+        "{}\n{}{}{{\"type\":\"footer\",\"run_exit\":0}}\n",
+        header("_main", current()),
+        exchange(0, "day 1", "one"),
+        exchange(1, "day 2", "two")
+    );
+    write(&takes, "_main.take", &text);
+    let out = run(retake(dir.path()).args(["check", "--takes-dir", "takes"]));
+    assert_eq!(out.status.code(), Some(0), "fine without rules");
+    write(
+        dir.path(),
+        "retake.toml",
+        "[[match.rules]]\nname = \"digits\"\nselect = \"all\"\npattern = '[0-9]'\nreplace = \"N\"\n",
+    );
+    let out = run(retake(dir.path()).args(["check", "--takes-dir", "takes"]));
+    assert_eq!(out.status.code(), Some(1));
+    let text = stdout(&out);
+    assert!(text.contains("takes/_main.take: error: guard:"), "{text}");
+    assert!(text.contains("digits"), "{text}");
+}
+
+#[test]
+fn check_needs_a_takes_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(retake(dir.path()).args(["check", "--takes-dir", "missing"]));
+    assert_eq!(out.status.code(), Some(2));
+}
