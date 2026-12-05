@@ -1,4 +1,5 @@
-//! Leftover `.partial` files (ADR 0003 item 5): `retake clean` and `retake init`.
+//! Leftover `.partial` files (ADR 0003 item 5) and unreferenced blobs (ADR 0009 item 4):
+//! `retake clean` and `retake init`.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -43,35 +44,101 @@ fn walk(dir: &Path, suffix: &str, found: &mut Vec<PathBuf>) -> std::io::Result<(
 }
 
 /// `retake clean`: removes (or with `dry_run` only lists) every leftover `.partial` under
-/// `dir`, writing one line per file to `out`. Returns how many it found.
+/// `dir`, then every blob in `dir/_blobs/` that no take refers to (ADR 0009 item 4),
+/// writing one line per file to `out`. Returns how many files it found.
 pub fn clean(dir: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<usize> {
     let found = partials(dir).map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))?;
+    let verb = if dry_run { "would remove" } else { "removed" };
     if found.is_empty() {
         writeln!(
             out,
             "retake: no leftover .partial files in {}",
             dir.display()
         )?;
-        return Ok(0);
     }
     for path in &found {
-        if dry_run {
-            writeln!(out, "retake: would remove {}", path.display())?;
-        } else {
-            std::fs::remove_file(path)
-                .map_err(|e| anyhow::anyhow!("cannot remove {}: {e}", path.display()))?;
-            writeln!(out, "retake: removed {}", path.display())?;
+        remove(path, dry_run, out)?;
+    }
+    if !found.is_empty() {
+        writeln!(
+            out,
+            "retake: {verb} {} leftover .partial file(s)",
+            found.len()
+        )?;
+    }
+    let blobs = match unreferenced_blobs(dir)? {
+        Ok(blobs) => blobs,
+        Err(why) => {
+            writeln!(out, "retake: blobs were not cleaned: {why}")?;
+            return Ok(found.len());
+        }
+    };
+    for path in &blobs {
+        remove(path, dry_run, out)?;
+    }
+    if !blobs.is_empty() {
+        writeln!(
+            out,
+            "retake: {verb} {} blob(s) no take refers to",
+            blobs.len()
+        )?;
+    }
+    Ok(found.len() + blobs.len())
+}
+
+fn remove(path: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<()> {
+    if dry_run {
+        writeln!(out, "retake: would remove {}", path.display())?;
+    } else {
+        std::fs::remove_file(path)
+            .map_err(|e| anyhow::anyhow!("cannot remove {}: {e}", path.display()))?;
+        writeln!(out, "retake: removed {}", path.display())?;
+    }
+    Ok(())
+}
+
+/// The files in `dir/_blobs/` that no `*.take` under `dir` refers to (`.partial` files
+/// do not count: `retake clean` removes them first). The inner `Err` says why nothing may
+/// be removed: a take that cannot be read could refer to any blob.
+fn unreferenced_blobs(dir: &Path) -> anyhow::Result<Result<Vec<PathBuf>, String>> {
+    use crate::take::blobs::{BlobDir, references};
+    let blob_dir = BlobDir::of_takes_dir(dir);
+    let files = blob_dir.files()?;
+    if files.is_empty() {
+        return Ok(Ok(Vec::new()));
+    }
+    let list = |suffix| {
+        files_ending(dir, suffix).map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))
+    };
+    if let Some(z) = list(".take.zst")?.first() {
+        return Ok(Err(format!(
+            "{} is compressed, which is not supported yet",
+            z.display()
+        )));
+    }
+    let mut refs = std::collections::BTreeSet::new();
+    for take in list(".take")? {
+        let text = match std::fs::read_to_string(&take) {
+            Ok(t) => t,
+            Err(e) => return Ok(Err(format!("cannot read {}: {e}", take.display()))),
+        };
+        for (n, line) in text.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<serde_json::Value>(line) {
+                Ok(v) => references(&v, &mut refs),
+                Err(e) => {
+                    return Ok(Err(format!("{}:{}: {e}", take.display(), n + 1)));
+                }
+            }
         }
     }
-    // ADR 0009 (binary content, not implemented yet): blobs under `_blobs/` that no take
-    // refers to any more will be removed here as well.
-    let verb = if dry_run { "would remove" } else { "removed" };
-    writeln!(
-        out,
-        "retake: {verb} {} leftover .partial file(s)",
-        found.len()
-    )?;
-    Ok(found.len())
+    let keep: std::collections::BTreeSet<PathBuf> = refs.iter().map(|r| blob_dir.path(r)).collect();
+    Ok(Ok(files
+        .into_iter()
+        .filter(|f| !keep.contains(f))
+        .collect()))
 }
 
 /// `retake init`: adds [`GITIGNORE_LINE`] to `gitignore`, creating the file if needed.
@@ -131,6 +198,50 @@ mod tests {
             clean(&dir.path().join("missing"), false, &mut out).unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn clean_removes_blobs_no_take_refers_to() {
+        use crate::take::blobs::{BlobDir, BlobRef};
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = BlobDir::of_takes_dir(dir.path());
+        let kept = BlobRef::of(b"kept", "image/png");
+        let only_partial = BlobRef::of(b"partial", "image/png");
+        let orphan = BlobRef::of(b"orphan", "application/pdf");
+        for (r, data) in [
+            (&kept, "kept"),
+            (&only_partial, "partial"),
+            (&orphan, "orphan"),
+        ] {
+            blobs.write(r, data.as_bytes()).unwrap();
+        }
+        let line =
+            |r: &BlobRef| format!("{{\"type\":\"response\",\"body_blob\":{}}}\n", r.to_json());
+        std::fs::create_dir_all(dir.path().join("t.py")).unwrap();
+        std::fs::write(dir.path().join("t.py/test_a.take"), line(&kept)).unwrap();
+        std::fs::write(dir.path().join("x.take.partial"), line(&only_partial)).unwrap();
+
+        let mut out = Vec::new();
+        assert_eq!(clean(dir.path(), true, &mut out).unwrap(), 3);
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains("would remove 2 blob(s) no take refers to"),
+            "{text}"
+        );
+        assert_eq!(blobs.files().unwrap().len(), 3);
+
+        let mut out = Vec::new();
+        clean(dir.path(), false, &mut out).unwrap();
+        assert_eq!(blobs.files().unwrap(), [blobs.path(&kept)]);
+
+        // A take that cannot be read could refer to anything: no blob is removed.
+        blobs.write(&orphan, b"orphan").unwrap();
+        std::fs::write(dir.path().join("bad.take"), "{not json\n").unwrap();
+        let mut out = Vec::new();
+        clean(dir.path(), false, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("blobs were not cleaned"), "{text}");
+        assert_eq!(blobs.files().unwrap().len(), 2);
     }
 
     #[test]

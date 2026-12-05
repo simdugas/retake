@@ -538,16 +538,20 @@ async fn unscannable_content_is_withheld_unless_allowed() {
                 );
             }
             Some(_) => {
-                assert_eq!(source["data"], "iVBORw0KGgoAAAANSUhEUg==");
+                // ADR 0009 item 3: opted-in content goes to blob files.
+                assert!(source.get("data").is_none(), "{source}");
+                let image_blob = source["blob"].as_str().unwrap();
+                assert_eq!(source["bytes"], 16, "the decoded size");
+                let response_blob = response["body_blob"]["blob"].as_str().unwrap();
                 assert_eq!(lines[0]["allow_unscanned"], json!(["image/*"]));
                 let footer = lines.last().unwrap();
                 assert_eq!(
                     footer["unscanned"],
                     json!([
                         {"exchange": 0, "record": "request", "pointer": "/messages/0/content/0/source",
-                         "media_type": "image/png", "bytes": 24},
+                         "media_type": "image/png", "bytes": 16, "blob": image_blob},
                         {"exchange": 0, "record": "response", "pointer": "",
-                         "media_type": "image/png", "bytes": png.len()}
+                         "media_type": "image/png", "bytes": png.len(), "blob": response_blob}
                     ])
                 );
                 assert_eq!(status(&rep), "200");

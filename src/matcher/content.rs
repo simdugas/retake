@@ -933,11 +933,12 @@ mod tests {
         let source = &mut stored["messages"][0]["content"][0]["source"];
         let obj = source.as_object_mut().unwrap();
         obj.remove("data");
+        // The hash and size of the decoded image (ADR 0009 item 1).
         obj.insert(
             "withheld".into(),
-            crate::redact::body::sha256(b"iVBORw0KGgo=").into(),
+            crate::redact::body::sha256(b"\x89PNG\r\n\x1a\n").into(),
         );
-        obj.insert("bytes".into(), 12.into());
+        obj.insert("bytes".into(), 8.into());
         let mut m =
             ContentMatcher::new(take(None, vec![(request(&stored.to_string(), &[]), "img")]))
                 .unwrap();

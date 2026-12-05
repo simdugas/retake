@@ -14,6 +14,7 @@
 //!   after the wrapped command has exited.
 //! - replay: [`TakeStore::load`] once at run start; the result goes to the matcher.
 
+pub mod blobs;
 pub mod format;
 pub mod jsonl;
 

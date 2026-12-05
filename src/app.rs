@@ -38,10 +38,11 @@ pub struct Backends {
 }
 
 impl Backends {
-    /// What the `retake` binary uses, redacting and matching with `policy`.
-    pub fn production(policy: Arc<Policy>) -> Backends {
+    /// What the `retake` binary uses, redacting and matching with `policy`; blobs live
+    /// in `takes_dir`'s `_blobs/` (ADR 0009 item 4).
+    pub fn production(policy: Arc<Policy>, takes_dir: &Path) -> Backends {
         Backends {
-            store: Arc::new(JsonlTakeStore::new(Arc::clone(&policy))),
+            store: Arc::new(JsonlTakeStore::new(Arc::clone(&policy)).with_takes_dir(takes_dir)),
             matcher: ContentMatcher::ctor(policy),
         }
     }
@@ -59,7 +60,7 @@ struct Setup {
 fn setup(
     common: &CommonArgs,
     allow_unscanned: &[String],
-    backends: fn(Arc<Policy>) -> Backends,
+    backends: fn(Arc<Policy>, &Path) -> Backends,
 ) -> anyhow::Result<Setup> {
     let config = Config::load(common.config.as_deref())?;
     let allow = allow_unscanned
@@ -70,7 +71,7 @@ fn setup(
     let token = new_token();
     let policy = Arc::new(Policy::new(&config, Some(&token), allow));
     Ok(Setup {
-        backends: backends(Arc::clone(&policy)),
+        backends: backends(Arc::clone(&policy), &common.takes_dir),
         policy,
         token,
     })
@@ -79,7 +80,7 @@ fn setup(
 /// Runs the CLI and returns the process exit code: the wrapped command's, or
 /// [`SETUP_FAILURE`], or 1 when the command succeeded but Retake's part of the run failed.
 /// `backends` builds the take store and matcher from the run's policy.
-pub async fn run(cli: Cli, backends: fn(Arc<Policy>) -> Backends) -> i32 {
+pub async fn run(cli: Cli, backends: fn(Arc<Policy>, &Path) -> Backends) -> i32 {
     let result = match cli.command {
         Command::Record(args) => match setup(&args.common, &args.allow_unscanned, backends) {
             Ok(s) => record(args, s).await,
@@ -113,10 +114,11 @@ pub async fn run(cli: Cli, backends: fn(Arc<Policy>) -> Backends) -> i32 {
 /// `retake finalize` (ADR 0007 item 12).
 fn finalize(
     args: &crate::cli::FinalizeArgs,
-    backends: fn(Arc<Policy>) -> Backends,
+    backends: fn(Arc<Policy>, &Path) -> Backends,
 ) -> anyhow::Result<i32> {
     let config = Config::load(args.config.as_deref())?;
-    let store = backends(Arc::new(Policy::new(&config, None, Vec::new()))).store;
+    let policy = Arc::new(Policy::new(&config, None, Vec::new()));
+    let store = backends(policy, &args.takes.takes_dir).store;
     let outcome = crate::finalize::from_disk(store.as_ref(), &args.takes.takes_dir)?;
     for line in &outcome.lines {
         eprintln!("retake: {line}");
