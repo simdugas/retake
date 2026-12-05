@@ -22,6 +22,7 @@ pub mod headers;
 pub mod matcher;
 pub mod naming;
 pub mod proxy;
+pub mod redact;
 pub mod sse;
 pub mod stream;
 pub mod take;
