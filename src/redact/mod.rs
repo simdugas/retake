@@ -15,6 +15,7 @@
 pub mod body;
 pub mod patterns;
 pub mod policy;
+pub mod scan;
 pub mod window;
 
 use patterns::PatternSet;

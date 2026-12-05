@@ -1,0 +1,152 @@
+//! The final scan (ADR 0005 item 8): a backstop run over a finished `.partial` before it
+//! becomes a take. It reads the file back line by line and looks for any pattern match
+//! outside placeholders: in every JSON string (keys included), and in each content
+//! block's streamed text joined across events, with a window-sized tail so memory stays
+//! bounded. Base64 blocks kept by `--allow-unscanned` are skipped, as they were stored
+//! unscanned on purpose.
+//!
+//! Findings name the pattern and the line, never the value.
+
+use super::patterns::PatternSet;
+use super::{Token, is_base64_block, tokens};
+use serde_json::Value;
+use std::collections::{BTreeSet, HashMap};
+use std::io::BufRead;
+
+/// Scans a take file. Returns one line per finding, e.g. `line 3: anthropic-api-key`.
+pub fn scan(set: &PatternSet, reader: impl BufRead) -> anyhow::Result<Vec<String>> {
+    let mut findings = BTreeSet::new();
+    let window = set.window() + 8;
+    // (exchange, block index, field) → the tail of the block's text so far.
+    let mut blocks: HashMap<(u64, u64, String), String> = HashMap::new();
+    for (n, line) in reader.lines().enumerate() {
+        let line = line?;
+        let number = n + 1;
+        let Ok(record) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let mut found = Vec::new();
+        strings(set, &record, &mut found);
+        if let Some((key, piece)) = delta(&record) {
+            let tail = blocks.entry(key).or_default();
+            let old = tail.len();
+            tail.push_str(piece);
+            for (range, token) in tokens(set, tail) {
+                if let Token::Secret { name, .. } = token
+                    && range.end > old
+                {
+                    found.push(name.to_owned());
+                }
+            }
+            let cut = tail.len().saturating_sub(window);
+            let cut = (cut..=tail.len())
+                .find(|i| tail.is_char_boundary(*i))
+                .unwrap_or(tail.len());
+            tail.drain(..cut);
+        }
+        for name in found {
+            findings.insert(format!("line {number}: {name}"));
+        }
+    }
+    Ok(findings.into_iter().collect())
+}
+
+fn strings(set: &PatternSet, value: &Value, found: &mut Vec<String>) {
+    let check = |s: &str, found: &mut Vec<String>| {
+        for (_, token) in tokens(set, s) {
+            if let Token::Secret { name, .. } = token {
+                found.push(name.to_owned());
+            }
+        }
+    };
+    match value {
+        Value::String(s) => check(s, found),
+        Value::Array(items) => items.iter().for_each(|v| strings(set, v, found)),
+        Value::Object(map) if is_base64_block(map) => {}
+        Value::Object(map) => {
+            for (k, v) in map {
+                check(k, found);
+                strings(set, v, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The streamed text of an `event` record holding a content-block delta.
+fn delta(record: &Value) -> Option<((u64, u64, String), &str)> {
+    if record.get("type")?.as_str()? != "event" {
+        return None;
+    }
+    let exchange = record.get("exchange")?.as_u64()?;
+    let data = record.get("data")?;
+    let index = data.get("index")?.as_u64()?;
+    let delta = data.get("delta")?.as_object()?;
+    for field in ["text", "partial_json", "thinking", "signature"] {
+        if let Some(text) = delta.get(field).and_then(Value::as_str) {
+            return Some(((exchange, index, field.to_owned()), text));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::patterns::{BUILTINS, Pattern};
+    use super::*;
+    use serde_json::json;
+
+    const GH: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+
+    fn set() -> PatternSet {
+        let builtins = BUILTINS
+            .iter()
+            .filter(|b| b.name != "pem-private-key")
+            .map(Pattern::builtin)
+            .collect();
+        PatternSet::new(Vec::new(), builtins)
+    }
+
+    fn lines(records: &[Value]) -> String {
+        records.iter().map(|r| format!("{r}\n")).collect()
+    }
+
+    fn event(exchange: u64, index: u64, text: &str) -> Value {
+        json!({"type": "event", "exchange": exchange, "offset_ms": 0,
+               "data": {"type": "content_block_delta", "index": index,
+                        "delta": {"type": "text_delta", "text": text}}})
+    }
+
+    #[test]
+    fn clean_takes_pass() {
+        let text = lines(&[
+            json!({"type": "header"}),
+            json!({"type": "request", "body": {"k": "<redacted:github-token:1>"}}),
+            event(0, 0, "<redacted:github-token:1> and more"),
+            json!({"type": "request", "body": {"source": {"type": "base64", "data": GH}}}),
+        ]);
+        assert!(scan(&set(), text.as_bytes()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn finds_secrets_in_strings_keys_and_across_events() {
+        let text = lines(&[
+            json!({"type": "header"}),
+            json!({"type": "request", "headers": [["x", format!("t {GH}")]]}),
+            json!({"type": "response", "body": {GH: 1}}),
+            event(0, 0, &GH[..10]),
+            event(1, 0, &GH[..10]),
+            event(0, 0, &GH[10..]),
+        ]);
+        let found = scan(&set(), text.as_bytes()).unwrap();
+        assert_eq!(
+            found,
+            [
+                "line 2: github-token",
+                "line 3: github-token",
+                "line 6: github-token"
+            ]
+        );
+        assert!(!found.concat().contains(GH));
+    }
+}
