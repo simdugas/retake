@@ -43,7 +43,7 @@ Several forces pull against each other:
      superseded by a successful retry (`{"type":"dropped","exchange":N,"retried_by":M}`,
      ADR 0003)
    - `footer`: the last line of a finished take, holding facts only known at the end, such
-     as `run_exit` (ADR 0002). A take without a footer is incomplete, and replay refuses
+     as `run_exit` (ADR 0002) or, in a per-test take, the test's `outcome` (ADR 0003). A take without a footer is incomplete, and replay refuses
      it: since takes are only renamed from `.partial` after the footer is written (ADR
      0003), a missing footer means damage, a hand edit, a bad merge or another writer.
    - `resource`: a server-side resource the recording created (file, stored response,
