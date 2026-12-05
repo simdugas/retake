@@ -293,11 +293,12 @@ impl ContentMatcher {
                 used: false,
             })
             .collect();
-        guard(&pipeline, &candidates)?;
+        let redaction_only = Pipeline::redaction_only(policy.patterns.clone());
+        guard(&pipeline, &redaction_only, &candidates)?;
         Ok(ContentMatcher {
             candidates,
             pipeline,
-            redaction_only: Pipeline::redaction_only(policy.patterns.clone()),
+            redaction_only,
             policy,
             allow_unscanned: take.allow_unscanned,
             shared,
@@ -448,8 +449,14 @@ impl Matcher for ContentMatcher {
 
 /// ADR 0008 item 16: refuses the take when the rules make two recorded requests with
 /// different raw bodies and different responses compare equal, since replay could serve
-/// either one.
-fn guard(pipeline: &Pipeline, candidates: &[Candidate]) -> anyhow::Result<()> {
+/// either one. Redaction is exempt: requests that differ only in which secret they carry
+/// are identical requests, served in recorded order (ADR 0007 item 6), and redaction is
+/// never named.
+fn guard(
+    pipeline: &Pipeline,
+    redaction_only: &Pipeline,
+    candidates: &[Candidate],
+) -> anyhow::Result<()> {
     for (i, a) in candidates.iter().enumerate() {
         for (j, b) in candidates.iter().enumerate().skip(i + 1) {
             let (pa, pb) = (&a.prepared, &b.prepared);
@@ -460,10 +467,14 @@ fn guard(pipeline: &Pipeline, candidates: &[Candidate]) -> anyhow::Result<()> {
             {
                 continue;
             }
-            let names: Vec<String> = rules_needed(pipeline, pa, pb)
+            // Empty when the bodies differ only in redacted values.
+            let names: Vec<String> = rules_counted(pipeline, redaction_only, pa, pb)
                 .into_iter()
                 .map(|r| pipeline.name(r))
                 .collect();
+            if names.is_empty() {
+                continue;
+            }
             let mut message = format!(
                 "normalization rule(s) {} make recorded exchanges #{i} and #{j} \
                  indistinguishable: their requests differ but normalize to the same value, \
@@ -474,10 +485,15 @@ fn guard(pipeline: &Pipeline, candidates: &[Candidate]) -> anyhow::Result<()> {
             );
             let mut lines = Vec::new();
             let (la, lb) = (format!("#{i}"), format!("#{j}"));
+            // Placeholders renumbered per request: only differences rules hid are listed.
+            let renumbered = |p: &Prepared| {
+                let raw = p.raw.clone().expect("checked");
+                redaction_only.run(raw, None).body
+            };
             diff_labelled(
                 String::new(),
-                pa.raw.as_ref().expect("checked"),
-                pb.raw.as_ref().expect("checked"),
+                &renumbered(pa),
+                &renumbered(pb),
                 (&la, &lb),
                 &mut lines,
             );
@@ -1130,6 +1146,51 @@ mod rule_tests {
         );
         // Identical recordings with different responses are allowed (ADR 0007 item 6).
         assert!(matcher("", take(None, &[(&system("x"), "a"), (&system("x"), "b")])).is_ok());
+    }
+
+    #[test]
+    fn redaction_never_triggers_the_guard() {
+        // Recorded with two different secrets: stored as placeholders 1 and 2, the same
+        // request once renumbered per request, with different responses.
+        let t = || {
+            take(
+                None,
+                &[
+                    (&system("key <redacted:github-token:1>"), "a"),
+                    (&system("key <redacted:github-token:2>"), "b"),
+                ],
+            )
+        };
+        let mut m = matcher("", t()).expect("redaction alone is not refused");
+        // Identical requests are served in recorded order (ADR 0007 item 6).
+        const K1: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+        const K2: &str = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        let id = |m: &mut ContentMatcher, key: &str| {
+            let r = m.find(&request(&system(&format!("key {key}")))).unwrap();
+            let v: Value = serde_json::from_slice(r.response.body.full().unwrap()).unwrap();
+            v["id"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(id(&mut m, K2), "a");
+        assert_eq!(id(&mut m, K1), "b");
+        assert_eq!(m.finish().stats.exact, 2);
+
+        // A user rule that collapses them together with the secret is still refused,
+        // and only the user rule is named.
+        let rule = "[[match.rules]]\nname = 'order'\nselect = 'system'\npattern = 'order [0-9]+'\nreplace = 'ORDER'\n";
+        let mixed = take(
+            None,
+            &[
+                (&system("key <redacted:github-token:1> order 7"), "a"),
+                (&system("key <redacted:github-token:2> order 8"), "b"),
+            ],
+        );
+        let err = format!("{:#}", matcher(rule, mixed).err().unwrap());
+        assert!(err.contains("rule(s) order make"), "{err}");
+        assert!(!err.contains("redaction"), "{err}");
+        assert!(
+            err.contains(r#"system: #0 "key <redacted:github-token:1> order 7", #1 "key <redacted:github-token:1> order 8""#),
+            "{err}"
+        );
     }
 
     #[test]
