@@ -18,5 +18,6 @@ Status values: Proposed → Accepted → (Superseded by NNNN | Deprecated).
 | [0009](0009-binary-content.md) | Binary content | Accepted |
 | [0010](0010-metadata-and-staleness.md) | Metadata and staleness | Accepted |
 | [0011](0011-format-versioning.md) | Format versioning | Accepted |
+| [0012](0012-json-schemas.md) | JSON Schemas | Accepted |
 
 Working notes and open questions: [decision-log.md](decision-log.md).

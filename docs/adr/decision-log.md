@@ -241,3 +241,13 @@ All matcher decisions captured in ADR 0008.
 | V4 | Newer formats | Refused with a message naming both versions | Accepted → ADR 0011 |
 | V5 | When the format may change | Any minor release before 1.0 (with read support and upgrade); only majors from 1.0 | Accepted → ADR 0011 |
 | V6 | Other surfaces | `retake.toml` unversioned; `--json` output carries `"version": 1`; protocol per ADR 0006 | Accepted → ADR 0011 |
+
+## JSON Schema — Round 1 (2026-12-05)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| J1 | Purpose | A contract: `retake check` validates takes; other tools may rely on it | Accepted → ADR 0012 |
+| J2 | Source | Hand-written, tested against everything Retake writes in its test suite | Accepted → ADR 0012 |
+| J3 | Publication | `schema/` in the repo with stable `$id`s; takes carry no `$schema` | Accepted → ADR 0012 |
+| J4 | Strictness | Extra fields allowed; unknown record types rejected (matches ADR 0011) | Accepted → ADR 0012 |
+| J5 | Scope | Takes, `retake.toml`, and `check`/`ls` JSON output | Accepted → ADR 0012 |
