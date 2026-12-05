@@ -22,6 +22,7 @@ fn retake(mode: &str, takes: &Path, work: &Path, script: &str) -> Command {
         "ANTHROPIC_BASE_URL",
         "RETAKE_URL",
         "RETAKE_TOKEN",
+        "RETAKE_FAIL_ON_STALE",
     ] {
         cmd.env_remove(var);
     }
@@ -348,6 +349,44 @@ end em t.py::test_missing passed
         "{}",
         stderr(&out)
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_reports_stale_per_test_takes() {
+    // ADR 0010 items 4-5, for a per-test take recorded by an older Retake.
+    let upstream = echo_upstream(Duration::ZERO).await;
+    let (_dir, takes, work) = work_dirs();
+    let script = r#"
+ctl hello /_retake/hello
+begin b t.py::test_old
+ask a t.py::test_old one
+end e t.py::test_old passed
+"#;
+    let mut cmd = retake("record", &takes, &work, script);
+    cmd.arg("--record-anthropic-url").arg(upstream.uri());
+    assert!(run(sh(&mut cmd)).status.success());
+    let path = takes.join("t.py/test_old.take");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let recorded = format!("\"retake_version\":\"{}\"", env!("CARGO_PKG_VERSION"));
+    assert!(text.contains(&recorded), "{text}");
+    std::fs::write(
+        &path,
+        text.replace(&recorded, "\"retake_version\":\"0.0.1\""),
+    )
+    .unwrap();
+
+    let out = run(sh(&mut retake("replay", &takes, &work, script)));
+    assert!(out.status.success(), "a warning by default");
+    assert!(
+        stderr(&out).contains("t.py/test_old.take is stale (recorded by Retake 0.0.1;"),
+        "{}",
+        stderr(&out)
+    );
+    let mut cmd = retake("replay", &takes, &work, script);
+    cmd.arg("--fail-on-stale");
+    let out = run(sh(&mut cmd));
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("1 stale take(s) (--fail-on-stale)"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
