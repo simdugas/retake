@@ -2,11 +2,17 @@
 
 `POST /v1/messages` answers `re: <last user message>`, as JSON or, when the request has
 `"stream": true`, as a server-sent event stream the official SDK can parse.
+
+Two messages behave differently: `upload ...` gets a fresh provider-style ID
+(`msg_01...`, 22 random characters) on every call, as a real provider would issue, and
+`status NNN` gets an error response with that status.
 """
 
 from __future__ import annotations
 
 import json
+import secrets
+import string
 import threading
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,9 +25,15 @@ def _text(body: dict) -> str:
     return f"re: {content}"
 
 
+def _fresh_id() -> str:
+    alphabet = string.ascii_letters + string.digits
+    return "msg_01" + "".join(secrets.choice(alphabet) for _ in range(22))
+
+
 def _message(text: str) -> dict:
+    fresh = text.startswith("re: upload")
     return {
-        "id": f"msg_{zlib.crc32(text.encode()):08x}",
+        "id": _fresh_id() if fresh else f"msg_{zlib.crc32(text.encode()):08x}",
         "type": "message",
         "role": "assistant",
         "model": "claude-test",
@@ -90,6 +102,16 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         text = _text(body)
+        if text.startswith("re: status "):
+            status = int(text.split()[2])
+            error = {"type": "error", "error": {"type": "api_error", "message": "mock"}}
+            payload = json.dumps(error).encode()
+            self.send_response(status)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         if body.get("stream"):
             self.send_response(200)
             self.send_header("content-type", "text/event-stream")
