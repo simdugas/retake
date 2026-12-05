@@ -93,6 +93,38 @@ class RetakePlugin:
     def __init__(self, client: Client, hello: Hello) -> None:
         self.client = client
         self.hello = hello
+        # Test IDs to restore after the teardown of a wider-scoped fixture, by fixture.
+        self._untagged: dict[int, list[str | None]] = {}
+
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_fixture_setup(self, fixturedef: Any, request: Any) -> Any:
+        """Fixtures wider than a function (session, module, class) are set up during the
+        setup of whichever test needs them first, and torn down during another test's
+        teardown. Their requests belong to no test: they go untagged, to `_session.take`
+        (ADR 0006 item 15)."""
+        if fixturedef.scope == "function":
+            yield
+            return
+        saved = _httpx.current_test()
+        _httpx.set_current_test(None)
+        try:
+            yield
+        finally:
+            _httpx.set_current_test(saved)
+        # Finalizers run last-added first, so this runs before the fixture's own teardown;
+        # pytest_fixture_post_finalizer runs after it.
+        key = id(fixturedef)
+
+        def untag() -> None:
+            self._untagged.setdefault(key, []).append(_httpx.current_test())
+            _httpx.set_current_test(None)
+
+        fixturedef.addfinalizer(untag)
+
+    def pytest_fixture_post_finalizer(self, fixturedef: Any, request: Any) -> None:
+        saved = self._untagged.get(id(fixturedef))
+        if saved:
+            _httpx.set_current_test(saved.pop())
 
     def pytest_report_header(self) -> str:
         h = self.hello

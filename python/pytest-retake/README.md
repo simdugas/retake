@@ -25,7 +25,8 @@ live, paid tests.
   recorded response, a refused recording), the test is marked failed with the reason.
 - Requests to Retake's proxy made during a test carry the `x-retake-test` header (see
   below). Requests outside tests (session fixtures, module-level calls) carry none and
-  are recorded in `_session.take`.
+  are recorded in `_session.take`, as are requests made while fixtures wider than a
+  function are set up or torn down.
 
 Take names follow the test ID: `tests/test_refund.py::test_partial[half]` becomes
 `tests/takes/tests/test_refund.py/test_partial/case-half.take`. Unsafe or long IDs get a
@@ -45,8 +46,9 @@ replay, `recorded_at` (useful for freezing time; see below).
 
 ## How the test-ID header is attached
 
-The plugin wraps `httpx.Client.send` and `httpx.AsyncClient.send`. The official
-`anthropic` SDK (and `openai`) send every request through these, so this works for
+The plugin wraps `Client.send` and `AsyncClient.send` of `httpx2` and `httpx`, whichever
+are installed. The official `anthropic` SDK sends every request through one of them
+(`httpx2` since anthropic 2.x, `httpx` before; `openai` uses `httpx`), so this works for
 clients created at any time (module level, session fixtures, inside the test), for sync
 and async clients, retries and streaming. Only requests to the proxy's host and port are
 tagged.
@@ -55,10 +57,13 @@ The header names the test currently running in the process; pytest runs one test
 time per process (`pytest-xdist` workers are processes, each with its own current test).
 Limits:
 
+- Fixtures wider than a function (session, module, class scope) are set up and torn
+  down outside any test: their requests are untagged and go to `_session.take`, even
+  though pytest runs them during the setup or teardown of some test.
 - Requests from threads or asyncio tasks the test starts are attributed to the test while
   it runs. Work that outlives the test is sent untagged and lands in `_session.take`
   instead of being rejected as a late request.
-- HTTP clients not built on `httpx` (`requests`, `aiohttp`, `urllib`) are not tagged.
+- HTTP clients built on neither (`requests`, `aiohttp`, `urllib`) are not tagged.
   Add the header yourself with `pytest_retake.test_headers()`.
 - Running several tests concurrently in one process (e.g. `pytest-asyncio-cooperative`,
   `pytest-parallel` threads) would mix their attributions; not supported.
