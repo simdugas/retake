@@ -41,6 +41,11 @@ jobs:
       - name: Test
         run: cargo test
 
+      # Static check of the committed example takes (ADR 0010 item 6): schema, footer,
+      # guard and redaction re-scan with the current patterns. No API key, no network.
+      - name: Check example takes
+        run: cargo run --quiet -- check --takes-dir examples
+
   pytest-plugin:
     name: pytest-retake (${{ matrix.os }}, Python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
