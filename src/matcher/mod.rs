@@ -17,7 +17,8 @@ use crate::take::Take;
 /// This is where load-time checks belong, e.g. ADR 0008 item 16 (a rule that makes two
 /// different recordings indistinguishable is an error): return `Err` and replay exits
 /// before running the command.
-pub type MatcherCtor = fn(Take) -> anyhow::Result<Box<dyn Matcher>>;
+pub type MatcherCtor =
+    std::sync::Arc<dyn Fn(Take) -> anyhow::Result<Box<dyn Matcher>> + Send + Sync>;
 
 /// Chooses which recorded exchange answers a request.
 pub trait Matcher: Send {

@@ -2,12 +2,15 @@
 
 use crate::child;
 use crate::cli::{Cli, Command, CommonArgs, RecordArgs, ReplayArgs};
-use crate::control::{Kind, RunReport, Sink, Takes};
+use crate::config::Config;
+use crate::control::{Kind, RunReport, Sink, Takes, new_token};
 use crate::errors::{ErrorTracker, Verdict};
 use crate::exchange::Provider;
 use crate::guard::{self, Decision};
 use crate::matcher::{MatcherCtor, MatcherReport, content::ContentMatcher};
 use crate::proxy::{Counters, Mode, Proxy, ProxyState, SharedMatcher, Upstreams};
+use crate::redact::body::MediaRange;
+use crate::redact::policy::Policy;
 use crate::take::{TakeFooter, TakeHeader, TakeStore, jsonl::JsonlTakeStore};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -35,21 +38,57 @@ pub struct Backends {
 }
 
 impl Backends {
-    /// What the `retake` binary uses.
-    pub fn production() -> Backends {
+    /// What the `retake` binary uses, redacting and matching with `policy`.
+    pub fn production(policy: Arc<Policy>) -> Backends {
         Backends {
-            store: Arc::new(JsonlTakeStore),
-            matcher: ContentMatcher::build,
+            store: Arc::new(JsonlTakeStore::new(Arc::clone(&policy))),
+            matcher: ContentMatcher::ctor(policy),
         }
     }
 }
 
+/// What a run is set up with before anything starts.
+struct Setup {
+    backends: Backends,
+    policy: Arc<Policy>,
+    token: String,
+}
+
+/// Loads `retake.toml`, makes the run's token and policy (ADR 0005, ADR 0006 item 3), and
+/// builds the backends with them.
+fn setup(
+    common: &CommonArgs,
+    allow_unscanned: &[String],
+    backends: fn(Arc<Policy>) -> Backends,
+) -> anyhow::Result<Setup> {
+    let config = Config::load(common.config.as_deref())?;
+    let allow = allow_unscanned
+        .iter()
+        .map(|r| MediaRange::parse(r))
+        .collect::<anyhow::Result<Vec<_>>>()
+        .map_err(|e| e.context("--allow-unscanned"))?;
+    let token = new_token();
+    let policy = Arc::new(Policy::new(&config, Some(&token), allow));
+    Ok(Setup {
+        backends: backends(Arc::clone(&policy)),
+        policy,
+        token,
+    })
+}
+
 /// Runs the CLI and returns the process exit code: the wrapped command's, or
 /// [`SETUP_FAILURE`], or 1 when the command succeeded but Retake's part of the run failed.
-pub async fn run(cli: Cli, backends: Backends) -> i32 {
+/// `backends` builds the take store and matcher from the run's policy.
+pub async fn run(cli: Cli, backends: fn(Arc<Policy>) -> Backends) -> i32 {
     let result = match cli.command {
-        Command::Record(args) => record(args, &backends).await,
-        Command::Replay(args) => replay(args, &backends).await,
+        Command::Record(args) => match setup(&args.common, &args.allow_unscanned, backends) {
+            Ok(s) => record(args, s).await,
+            Err(e) => Err(e),
+        },
+        Command::Replay(args) => match setup(&args.common, &[], backends) {
+            Ok(s) => replay(args, s).await,
+            Err(e) => Err(e),
+        },
     };
     result.unwrap_or_else(|e| {
         eprintln!("retake: {e:#}");
@@ -79,7 +118,8 @@ fn interactive() -> bool {
     std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }
 
-async fn record(args: RecordArgs, backends: &Backends) -> anyhow::Result<i32> {
+async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
+    let backends = &setup.backends;
     let path = take_path(&args.common);
     let inherited = std::env::var("ANTHROPIC_BASE_URL").ok();
     let destination =
@@ -114,6 +154,7 @@ async fn record(args: RecordArgs, backends: &Backends) -> anyhow::Result<i32> {
             errors: errors.clone(),
         },
         Duration::from_secs(args.common.inflight_timeout),
+        setup.token.clone(),
     ));
     let state = Arc::new(ProxyState::new(
         Mode::Record {
@@ -123,6 +164,7 @@ async fn record(args: RecordArgs, backends: &Backends) -> anyhow::Result<i32> {
             },
         },
         Arc::clone(&takes),
+        Arc::clone(&setup.policy),
     ));
 
     eprintln!("retake: Recording Anthropic traffic via {destination}");
@@ -219,7 +261,8 @@ async fn record(args: RecordArgs, backends: &Backends) -> anyhow::Result<i32> {
     Ok(fail_if(code, failed))
 }
 
-async fn replay(args: ReplayArgs, backends: &Backends) -> anyhow::Result<i32> {
+async fn replay(args: ReplayArgs, setup: Setup) -> anyhow::Result<i32> {
+    let backends = &setup.backends;
     let path = take_path(&args.common);
     // A run with a test-runner plugin may have no `_main.take`; its absence is then
     // reported after the command. With no take at all in the directory, nothing can be
@@ -236,7 +279,7 @@ async fn replay(args: ReplayArgs, backends: &Backends) -> anyhow::Result<i32> {
     let takes = Arc::new(Takes::new(
         Kind::Replay {
             store: Arc::clone(&backends.store),
-            matcher: backends.matcher,
+            matcher: Arc::clone(&backends.matcher),
             allow_failed: args.allow_failed,
         },
         args.common.takes_dir.clone(),
@@ -245,12 +288,14 @@ async fn replay(args: ReplayArgs, backends: &Backends) -> anyhow::Result<i32> {
             missing: missing.clone(),
         },
         Duration::from_secs(args.common.inflight_timeout),
+        setup.token.clone(),
     ));
     let state = Arc::new(ProxyState::new(
         Mode::Replay {
             pacing: args.pacing,
         },
         Arc::clone(&takes),
+        Arc::clone(&setup.policy),
     ));
 
     let mut env = Vec::new();

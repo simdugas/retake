@@ -101,6 +101,9 @@ impl TakeFooter {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Take {
     pub header: TakeHeader,
+    /// `--allow-unscanned` media ranges the take was recorded with (ADR 0005 item 9):
+    /// replay withholds incoming requests the same way before matching.
+    pub allow_unscanned: Vec<crate::redact::body::MediaRange>,
     /// Exchanges in recorded (file) order. The position in this vector is the exchange's
     /// identity for the matcher (ADR 0007 item 6: earliest recorded is served first).
     pub exchanges: Vec<Exchange>,
@@ -177,7 +180,8 @@ pub trait TakeWriter: Send {
     /// - ADR 0003 item 7: calls arrive in completion order; keep that order.
     /// - ADR 0001 items 2–4: full request on every exchange, JSON bodies stored as parsed
     ///   JSON with original number precision, one record per line.
-    /// - ADR 0005 item 3 (later slice): redact before appending.
+    /// - ADR 0005 item 3: redact before appending (request, response body, header
+    ///   values), and withhold what cannot be scanned (item 9).
     ///
     /// Headers are already filtered to the allow-list (ADR 0005 item 2). An error is
     /// reported on stderr and makes the run fail; the client still gets its response.

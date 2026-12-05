@@ -72,6 +72,17 @@ pub struct RecordArgs {
         value_parser = clap::builder::FalseyValueParser::new()
     )]
     pub keep_failed: bool,
+
+    /// Store content Retake cannot scan as-is when its media type is in this
+    /// comma-separated list (e.g. `image/*,application/pdf`), instead of withholding it.
+    /// The take's footer lists every part stored this way.
+    #[arg(
+        long,
+        env = "RETAKE_ALLOW_UNSCANNED",
+        value_name = "MEDIA_TYPES",
+        value_delimiter = ','
+    )]
+    pub allow_unscanned: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -112,6 +123,11 @@ pub struct CommonArgs {
     )]
     pub takes_dir: PathBuf,
 
+    /// Configuration file. Default: `retake.toml` in the current directory, if there is
+    /// one.
+    #[arg(long, env = "RETAKE_CONFIG", value_name = "FILE")]
+    pub config: Option<PathBuf>,
+
     /// How long the end of a test waits for that test's requests still in flight before
     /// dropping them (test-runner plugins only).
     #[arg(
@@ -141,6 +157,7 @@ pub struct CommonArgs {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+    use std::path::Path;
 
     #[test]
     fn cli_is_well_formed() {
@@ -189,6 +206,30 @@ mod tests {
         assert_eq!(pacing(&["--pacing", "4x"]).unwrap(), Pacing::Speedup(4.0));
         assert!(pacing(&["--pacing", "0"]).is_err());
         assert!(Cli::try_parse_from(["retake", "record", "--pacing", "4", "--", "true"]).is_err());
+    }
+
+    #[test]
+    fn parses_allow_unscanned_and_config() {
+        let cli = Cli::try_parse_from([
+            "retake",
+            "record",
+            "--allow-unscanned",
+            "image/*,application/pdf",
+            "--config",
+            "x.toml",
+            "--",
+            "true",
+        ])
+        .unwrap();
+        let Command::Record(args) = cli.command else {
+            panic!("expected record")
+        };
+        assert_eq!(args.allow_unscanned, ["image/*", "application/pdf"]);
+        assert_eq!(args.common.config.as_deref(), Some(Path::new("x.toml")));
+        assert!(
+            Cli::try_parse_from(["retake", "replay", "--allow-unscanned", "x/y", "--", "t"])
+                .is_err()
+        );
     }
 
     #[test]

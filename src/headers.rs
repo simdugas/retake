@@ -4,7 +4,9 @@ use crate::exchange::{Headers, Provider};
 use axum::http::HeaderMap;
 
 /// Request headers that may be stored in an exchange, per provider (ADR 0005 item 2).
-/// Auth headers and cookies are never on this list.
+/// Auth headers and cookies are never on this list. `content-encoding` is kept so the
+/// take writer can tell a compressed body, which it withholds (ADR 0005 item 9).
+/// `retake.toml` can add more ([`crate::redact::policy::Policy`]).
 pub fn request_allow_list(provider: Provider) -> &'static [&'static str] {
     match provider {
         Provider::Anthropic => &[
@@ -12,6 +14,7 @@ pub fn request_allow_list(provider: Provider) -> &'static [&'static str] {
             "content-type",
             "anthropic-version",
             "anthropic-beta",
+            "content-encoding",
         ],
     }
 }
@@ -20,7 +23,13 @@ pub fn request_allow_list(provider: Provider) -> &'static [&'static str] {
 /// (ADR 0005 item 2).
 pub fn response_allow_list(provider: Provider) -> &'static [&'static str] {
     match provider {
-        Provider::Anthropic => &["content-type", "request-id", "retry-after", "location"],
+        Provider::Anthropic => &[
+            "content-type",
+            "content-encoding",
+            "request-id",
+            "retry-after",
+            "location",
+        ],
     }
 }
 
