@@ -166,6 +166,22 @@ pub trait TakeStore: Send + Sync {
     /// Returns an error (not a panic) when the take does not exist or cannot be parsed;
     /// replay reports it and exits.
     fn load(&self, path: &Path) -> anyhow::Result<Take>;
+
+    /// Turns a `.partial` left without a footer by a crash into a finished one, in place,
+    /// for `retake finalize` (ADR 0007 item 12): drops a cut-off last line and requests
+    /// whose response never reached the disk, appends `footer`, and runs the final secret
+    /// scan (ADR 0005 item 8), deleting the file if it finds a secret. A `.partial` that
+    /// already has a footer is left as it is.
+    ///
+    /// Refuses a `.partial` recorded with `--allow-unscanned`: the footer's list of parts
+    /// stored unscanned (ADR 0005 item 9) was only in the crashed run's memory.
+    fn complete(&self, partial: &Path, footer: &TakeFooter) -> anyhow::Result<()> {
+        let _ = footer;
+        anyhow::bail!(
+            "this take store cannot complete {}; re-record it",
+            partial.display()
+        )
+    }
 }
 
 /// An in-progress recording.

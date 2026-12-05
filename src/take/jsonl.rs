@@ -380,6 +380,77 @@ impl TakeStore for JsonlTakeStore {
         }
         parse(reader)
     }
+
+    fn complete(&self, partial: &Path, footer: &TakeFooter) -> anyhow::Result<()> {
+        let bytes =
+            std::fs::read(partial).with_context(|| format!("cannot read {}", partial.display()))?;
+        if bytes.starts_with(&ZSTD_MAGIC) {
+            bail!("compressed takes (ADR 0001 item 6) are not supported yet");
+        }
+        // Complete lines only: a crash can cut the last one short.
+        let end = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        let mut lines: Vec<(&[u8], Record)> = Vec::new();
+        for (n, line) in bytes[..end].split_inclusive(|b| *b == b'\n').enumerate() {
+            if line.trim_ascii().is_empty() {
+                continue;
+            }
+            let record: Record = serde_json::from_slice(line.trim_ascii())
+                .with_context(|| format!("{}: line {}", partial.display(), n + 1))?;
+            match &record {
+                Record::Footer { .. } => return Ok(()),
+                Record::Header {
+                    allow_unscanned, ..
+                } if !allow_unscanned.is_empty() => bail!(
+                    "{} was recorded with --allow-unscanned; the list of parts stored \
+                     unscanned was lost with the run, so it cannot be completed",
+                    partial.display()
+                ),
+                _ => {}
+            }
+            lines.push((line, record));
+        }
+        let answered: BTreeSet<usize> = lines
+            .iter()
+            .filter_map(|(_, r)| match r {
+                Record::Response { exchange, .. } => Some(*exchange),
+                _ => None,
+            })
+            .collect();
+        let mut out = Vec::with_capacity(end + 64);
+        for (line, record) in &lines {
+            match record {
+                Record::Request { exchange, .. } if !answered.contains(exchange) => {}
+                _ => out.extend_from_slice(line),
+            }
+        }
+        out.extend_from_slice(&serde_json::to_vec(&Record::Footer {
+            run_exit: footer.run_exit,
+            outcome: footer.outcome.map(Into::into),
+            unscanned: Vec::new(),
+        })?);
+        out.push(b'\n');
+        parse(out.as_slice()).with_context(|| format!("cannot complete {}", partial.display()))?;
+        let findings = crate::redact::scan::scan(&self.policy.patterns, out.as_slice())?;
+        if !findings.is_empty() {
+            std::fs::remove_file(partial)
+                .with_context(|| format!("cannot remove {}", partial.display()))?;
+            bail!(
+                "the final secret scan found {} match(es) the redaction missed ({}) in {}; \
+                 it was deleted",
+                findings.len(),
+                findings.join(", "),
+                partial.display()
+            );
+        }
+        let tmp = with_suffix(partial, ".completing");
+        let mut file =
+            File::create(&tmp).with_context(|| format!("cannot create {}", tmp.display()))?;
+        file.write_all(&out)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, partial)
+            .with_context(|| format!("cannot replace {}", partial.display()))?;
+        Ok(())
+    }
 }
 
 impl JsonlTakeStore {
@@ -1349,6 +1420,30 @@ mod tests {
         assert!(!why.contains(SECRET));
         assert!(!partial.exists());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+    }
+
+    #[test]
+    fn complete_finishes_a_crashed_partial() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("_session.take");
+        let store = JsonlTakeStore::default();
+        let mut w = store.open(&path, &header(SystemTime::now())).unwrap();
+        w.append(&exchange(1)).unwrap();
+        // A request whose response never made it, then a cut-off line.
+        let request = w.request_record(1, &exchange(2).request);
+        w.write_line(&request).unwrap();
+        w.out.write_all(br#"{"type":"respo"#).unwrap();
+        w.out.flush().unwrap();
+        drop(w);
+        let partial = with_suffix(&path, ".partial");
+        let footer = TakeFooter::default();
+        store.complete(&partial, &footer).unwrap();
+        let take = store.load(&partial).unwrap();
+        assert_eq!(take.footer, Some(footer.clone()));
+        assert_eq!(take.exchanges.len(), 1);
+        let done = std::fs::read(&partial).unwrap();
+        store.complete(&partial, &footer).unwrap();
+        assert_eq!(std::fs::read(&partial).unwrap(), done, "already complete");
     }
 
     #[test]
