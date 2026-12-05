@@ -365,6 +365,21 @@ impl JsonlTakeStore {
 
 impl TakeStore for JsonlTakeStore {
     fn create(&self, path: &Path, header: &TakeHeader) -> anyhow::Result<Box<dyn TakeWriter>> {
+        Ok(Box::new(self.open(path, header)?))
+    }
+
+    fn load(&self, path: &Path) -> anyhow::Result<Take> {
+        let file = File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+        let mut reader = BufReader::new(file);
+        if reader.fill_buf()?.starts_with(&ZSTD_MAGIC) {
+            bail!("compressed takes (ADR 0001 item 6) are not supported yet");
+        }
+        parse(reader)
+    }
+}
+
+impl JsonlTakeStore {
+    fn open(&self, path: &Path, header: &TakeHeader) -> anyhow::Result<JsonlTakeWriter> {
         let partial = with_suffix(path, ".partial");
         let file = File::create(&partial)
             .with_context(|| format!("cannot create {}", partial.display()))?;
@@ -385,16 +400,7 @@ impl TakeStore for JsonlTakeStore {
             .map(|r| r.as_str().to_owned());
         writer.write_line(&header_record(header, allow.collect())?)?;
         writer.out.flush()?;
-        Ok(Box::new(writer))
-    }
-
-    fn load(&self, path: &Path) -> anyhow::Result<Take> {
-        let file = File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
-        let mut reader = BufReader::new(file);
-        if reader.fill_buf()?.starts_with(&ZSTD_MAGIC) {
-            bail!("compressed takes (ADR 0001 item 6) are not supported yet");
-        }
-        parse(reader)
+        Ok(writer)
     }
 }
 
@@ -612,6 +618,20 @@ impl TakeWriter for JsonlTakeWriter {
         })?;
         self.out.flush()?;
         self.out.get_ref().sync_all()?;
+        // ADR 0005 item 8: the backstop. A secret found here fails the recording; the
+        // `.partial` holding it is removed and the previous take stays.
+        let file = File::open(&self.partial)
+            .with_context(|| format!("cannot reread {}", self.partial.display()))?;
+        let findings = crate::redact::scan::scan(&self.policy.patterns, BufReader::new(file))?;
+        if !findings.is_empty() {
+            let _ = std::fs::remove_file(&self.partial);
+            bail!(
+                "the final secret scan found {} match(es) the redaction missed ({}); the \
+                 recording was discarded and the previous take kept",
+                findings.len(),
+                findings.join(", ")
+            );
+        }
         std::fs::rename(&self.partial, &self.path).with_context(|| {
             format!(
                 "cannot rename {} to {}",
@@ -1250,6 +1270,31 @@ mod tests {
             &Bytes::from_static(b"RIFF\xff")
         );
         assert_eq!(take.allow_unscanned, policy_ranges(&["audio/*"]));
+    }
+
+    #[test]
+    fn final_scan_refuses_a_take_with_a_secret_and_keeps_the_old_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("_main.take");
+        std::fs::write(&path, "old").unwrap();
+        let mut w = JsonlTakeStore::default()
+            .open(&path, &header(SystemTime::now()))
+            .unwrap();
+        // Bypass redaction, as a bug would.
+        w.write_line(&Record::Dropped {
+            exchange: 0,
+            retried_by: 1,
+        })
+        .unwrap();
+        w.out
+            .write_all(format!("{{\"leak\":\"{SECRET}\"}}\n").as_bytes())
+            .unwrap();
+        let err = Box::new(w).finish(&TakeFooter::run_exit(0)).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("line 3: anthropic-api-key"), "{msg}");
+        assert!(!msg.contains(SECRET));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+        assert!(!with_suffix(&path, ".partial").exists());
     }
 
     fn policy_ranges(r: &[&str]) -> Vec<MediaRange> {
