@@ -415,7 +415,8 @@ fn load_main(path: &Path, backends: &Backends) -> anyhow::Result<SharedMatcher> 
             take.unfinished_streams
         );
     }
-    let matcher = (backends.matcher)(take)?;
+    let matcher = (backends.matcher)(take)
+        .map_err(|e| e.context(format!("cannot load {}", path.display())))?;
     Ok(Arc::new(Mutex::new(matcher)))
 }
 

@@ -432,14 +432,17 @@ fn guard(pipeline: &Pipeline, candidates: &[Candidate]) -> anyhow::Result<()> {
                 "normalization rule(s) {} make recorded exchanges #{i} and #{j} \
                  indistinguishable: their requests differ but normalize to the same value, \
                  and their responses differ, so replay could serve the wrong one. Narrow the \
-                 rule in retake.toml (e.g. with `select` or `tests`). The requests differ in:",
+                 rule in retake.toml (e.g. with `select` or `tests`). The requests differ \
+                 in:",
                 names.join(", ")
             );
             let mut lines = Vec::new();
-            diff_json(
+            let (la, lb) = (format!("#{i}"), format!("#{j}"));
+            diff_labelled(
                 String::new(),
                 pa.raw.as_ref().expect("checked"),
                 pb.raw.as_ref().expect("checked"),
+                (&la, &lb),
                 &mut lines,
             );
             for line in lines.iter().take(MAX_DIFF_LINES) {
@@ -584,6 +587,12 @@ fn show_body(body: &CanonicalBody) -> String {
 
 /// Lists differences between two JSON values as `path: recorded X, request Y` lines.
 fn diff_json(path: String, a: &Value, b: &Value, out: &mut Vec<String>) {
+    diff_labelled(path, a, b, ("recorded", "request"), out);
+}
+
+/// [`diff_json`] with other names for the two sides.
+fn diff_labelled(path: String, a: &Value, b: &Value, labels: (&str, &str), out: &mut Vec<String>) {
+    let (la, lb) = labels;
     let at = |p: &str| {
         if p.is_empty() {
             "(root)".to_owned()
@@ -601,26 +610,26 @@ fn diff_json(path: String, a: &Value, b: &Value, out: &mut Vec<String>) {
                     format!("{path}.{k}")
                 };
                 match (x.get(k), y.get(k)) {
-                    (Some(va), Some(vb)) => diff_json(p, va, vb, out),
-                    (Some(va), None) => out.push(format!("{p}: only in recorded: {}", excerpt(va))),
-                    (None, Some(vb)) => out.push(format!("{p}: only in request: {}", excerpt(vb))),
+                    (Some(va), Some(vb)) => diff_labelled(p, va, vb, labels, out),
+                    (Some(va), None) => out.push(format!("{p}: only in {la}: {}", excerpt(va))),
+                    (None, Some(vb)) => out.push(format!("{p}: only in {lb}: {}", excerpt(vb))),
                     (None, None) => {}
                 }
             }
         }
         (Value::Array(x), Value::Array(y)) => {
             for (i, (va, vb)) in x.iter().zip(y).enumerate() {
-                diff_json(format!("{path}[{i}]"), va, vb, out);
+                diff_labelled(format!("{path}[{i}]"), va, vb, labels, out);
             }
             for (i, v) in x.iter().enumerate().skip(y.len()) {
-                out.push(format!("{path}[{i}]: only in recorded: {}", excerpt(v)));
+                out.push(format!("{path}[{i}]: only in {la}: {}", excerpt(v)));
             }
             for (i, v) in y.iter().enumerate().skip(x.len()) {
-                out.push(format!("{path}[{i}]: only in request: {}", excerpt(v)));
+                out.push(format!("{path}[{i}]: only in {lb}: {}", excerpt(v)));
             }
         }
         _ if a != b => out.push(format!(
-            "{}: recorded {}, request {}",
+            "{}: {la} {}, {lb} {}",
             at(&path),
             excerpt(a),
             excerpt(b)
@@ -1017,7 +1026,7 @@ mod rule_tests {
             "{err}"
         );
         assert!(
-            err.contains(r#"system: recorded "refund order 7", request "refund order 8""#),
+            err.contains(r#"system: #0 "refund order 7", #1 "refund order 8""#),
             "{err}"
         );
         // Identical responses are harmless; so is a rule limited to other tests.

@@ -295,11 +295,11 @@ async fn the_guard_refuses_a_rule_that_makes_recordings_indistinguishable() {
     );
     assert_eq!(out.status.code(), Some(2), "{err}");
     assert!(
-        err.contains("rule(s) any-order make recorded exchanges #0 and #1 indistinguishable"),
+        err.contains("_main.take: normalization rule(s) any-order make recorded exchanges #0 and #1 indistinguishable"),
         "{err}"
     );
     assert!(
-        err.contains(r#"system: recorded "Handle order 7", request "Handle order 8""#),
+        err.contains(r#"system: #0 "Handle order 7", #1 "Handle order 8""#),
         "{err}"
     );
     assert!(!d.join("rep0.out").exists(), "the command never ran");
