@@ -79,8 +79,10 @@ tolerance = 1e-9                                  # numeric tolerance, see item 
 10. **Line endings: CRLF is normalized to LF in every string, on by default.** Other
     whitespace is compared exactly.
 11. **Embedded JSON in tool results is canonicalized, on by default.** A string in
-    `tool_results` that parses as a JSON object or array is compared in canonical form;
-    regex rules then run on that form. Other strings are not parsed.
+    `tool_results` that parses as a JSON object or array is parsed into the request tree
+    and compared in canonical form, so rules and numeric tolerance (item 13) see its
+    individual strings and numbers rather than one serialized string. Other strings are
+    not parsed.
 12. **`tool_definitions` is compared as an unordered collection, on by default.** Users can
     declare other arrays unordered (`unordered = ["…"]`).
 13. **Numeric tolerance is opt-in per rule** (`tolerance = …`), applies to JSON numbers
@@ -116,6 +118,9 @@ tolerance = 1e-9                                  # numeric tolerance, see item 
     the rule(s) and the two exchanges. The fix is to narrow the rule (e.g. with `tests`).
 17. **Rule-dependent matches are reported.** The run summary counts exact matches and
     matches that needed rules, per rule. `--verbose` shows each raw difference a rule hid.
+    A rule counts for a match when the match would fail without it. Redaction is not
+    counted: its placeholders differ from the incoming secrets on every replay, so counting
+    it would say nothing about the request.
 18. **Rules that never fire are not reported.**
 19. **`retake diff` shows normalized values only.** Differences hidden by rules do not
     appear in diffs; `--verbose` replay output is where they can be inspected.
@@ -166,5 +171,13 @@ tolerance = 1e-9                                  # numeric tolerance, see item 
   `retake diff`, only in `--verbose` replay output; a typo in a rule fails silently (no
   unused-rule warning); numeric tolerance cannot be applied by normalizing to a single
   value, so candidate lookup must compare pairwise when tolerance rules are active.
-- Follow-ups: raw path syntax (JSON Pointer or JSONPath); the full list of normalized-model selectors and
-  how each provider maps to them; how built-ins are re-scoped in `retake.toml`.
+- Settled during implementation (decision log N1):
+  - Raw-body paths are JSON Pointers with `*` wildcards; `unordered = [...]` takes raw paths.
+  - Built-ins are turned off or re-scoped in `[match.builtins]`, each either a bool or
+    `{enabled, select, except, tests}`; `crlf`, `embedded-json` and
+    `unordered-tool-definitions` can be switched off there. Rules may also take `except`.
+  - Numeric tolerance is absolute.
+  - Rules apply to body values only; keys, path, query and headers get redaction only.
+  - Rules limited by `tests` never apply to `_main.take` or `_session.take`.
+  - The guard (item 16) compares responses by status and body (`request-id` always differs).
+- Follow-ups: selector mappings for providers other than Anthropic.

@@ -191,3 +191,6 @@ All matcher decisions captured in ADR 0008.
 | X3 | Replaying a withheld response | 502 `retake_withheld` and the run fails (exit 1) | Accepted → ADR 0005 |
 | X4 | Headers added in retake.toml | Scanned by patterns, not force-redacted | Accepted → ADR 0007 |
 | X5 | Placeholders vs real secrets on replay | Incoming request redacted by the same policy, then per-request renumbering (ADR 0008) | Accepted → ADR 0007 |
+| N1 | Normalization details left open by ADR 0008 | JSON Pointer raw paths with `*`; `[match.builtins]` re-scoping; `except`; absolute tolerance; rules on body values only; `tests`-scoped rules skip `_main`/`_session`; guard compares status and body | Accepted → ADR 0008 |
+| N2 | Embedded JSON in tool results | Parsed into the request tree (rules and tolerance see its values), replacing "regex rules run on the canonical string" | Accepted → ADR 0008 #11 |
+| N3 | Redaction in rule counts | Not counted in the "with rules" summary | Accepted → ADR 0008 #17 |
