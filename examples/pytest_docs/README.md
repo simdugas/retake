@@ -14,12 +14,15 @@ agent is kept small; the suite exists to show Retake's features in one place:
 | [Redaction](../../docs/guide/src/redaction.md) | `test_ticket_reply` sends an internal ticket token, an obviously fake `ACME-TKT-0000deadbeef0000` | `<redacted:acme-ticket:1>` in its place, from the `acme-ticket` pattern in `retake.toml` |
 | [Skipped tests](../../docs/guide/src/pytest.md) | `test_answer_in_french` is marked `skip` | no take; the summary lists it as skipped |
 
-The takes in `takes/` are recorded by a maintainer with a real API key; until they are
-committed, replay has nothing to replay and CI skips this example.
+The takes in `takes/` were recorded by a maintainer with a real API key.
 
-Every command below runs from the repository root, after `cargo build --bins`, and passes
+Every command below runs from the repository root, with `retake`
+[installed](../../docs/guide/src/installation.md), and passes
 `--config examples/pytest_docs/retake.toml` so that this example's redaction pattern and
 matching rules apply (Retake otherwise reads `retake.toml` from the current directory).
+`--with ./python/pytest-retake` takes the plugin from the clone and builds its
+`retake-cli` dependency from source; in your own project, `pip install pytest-retake`
+installs both.
 
 ## Replay
 
@@ -27,7 +30,7 @@ No API key, no network. Use the model the takes were recorded with:
 
 ```sh
 env -u ANTHROPIC_API_KEY ANTHROPIC_MODEL=claude-haiku-5-5 \
-  ./target/debug/retake replay --config examples/pytest_docs/retake.toml \
+  retake replay --config examples/pytest_docs/retake.toml \
   --takes-dir examples/pytest_docs/takes \
   -- uv run --with anthropic --with pytest --with ./python/pytest-retake \
   pytest examples/pytest_docs
@@ -47,7 +50,7 @@ whole suite must run (no `-k`): see
 
 ```sh
 ANTHROPIC_API_KEY=... ANTHROPIC_MODEL=claude-haiku-5-5 \
-  ./target/debug/retake record --config examples/pytest_docs/retake.toml \
+  retake record --config examples/pytest_docs/retake.toml \
   --allow-unscanned application/pdf --takes-dir examples/pytest_docs/takes \
   -- uv run --with anthropic --with pytest --with ./python/pytest-retake \
   pytest examples/pytest_docs
@@ -57,7 +60,7 @@ The recording leaves the uploaded file in your account. Delete it with
 [`retake reap`](../../docs/guide/src/resources.md) (it asks first; `--dry-run` only lists):
 
 ```sh
-ANTHROPIC_API_KEY=... ./target/debug/retake reap --takes-dir examples/pytest_docs/takes
+ANTHROPIC_API_KEY=... retake reap --takes-dir examples/pytest_docs/takes
 ```
 
 `takes/_resource.take`, the local worklist `reap` keeps, is ignored by git.
@@ -69,7 +72,7 @@ blobs, the guard with these rules, and a re-scan with these redaction patterns);
 `retake ls` lists them with their models and outcomes:
 
 ```sh
-./target/debug/retake check --config examples/pytest_docs/retake.toml \
+retake check --config examples/pytest_docs/retake.toml \
   --takes-dir examples/pytest_docs/takes
-./target/debug/retake ls --takes-dir examples/pytest_docs/takes
+retake ls --takes-dir examples/pytest_docs/takes
 ```

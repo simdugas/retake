@@ -9,7 +9,8 @@ points at Retake's local proxy, which is all a client needs.
 package install: `curl` and `sh` are on every macOS and Linux machine and CI runner.
 The script prints the answer's text with `jq` if it is installed, else the raw JSON.
 
-From the repository root, after `cargo build --bins`:
+From the repository root, with `retake`
+[installed](../../docs/guide/src/installation.md):
 
 ## Replay
 
@@ -17,7 +18,7 @@ No API key, no network:
 
 ```sh
 env -u ANTHROPIC_API_KEY ANTHROPIC_MODEL=claude-haiku-5-5 \
-  ./target/debug/retake replay --takes-dir examples/curl -- examples/curl/ask.sh
+  retake replay --takes-dir examples/curl -- examples/curl/ask.sh
 ```
 
 A request that differs from the recording (try `ANTHROPIC_MODEL=claude-sonnet-5-5`) gets
@@ -30,9 +31,8 @@ Real, billed API calls; writes `examples/curl/_main.take`:
 
 ```sh
 ANTHROPIC_API_KEY=... ANTHROPIC_MODEL=claude-haiku-5-5 \
-  ./target/debug/retake record --takes-dir examples/curl -- examples/curl/ask.sh
+  retake record --takes-dir examples/curl -- examples/curl/ask.sh
 ```
 
-The take is recorded by a maintainer with a real API key; until `_main.take` is
-committed, CI skips this example. See [Getting started](../../docs/guide/src/getting-started.md)
-and [How it works](../../docs/guide/src/how-it-works.md).
+The committed take was recorded by a maintainer with a real API key. See
+[Getting started](../../docs/guide/src/getting-started.md) and [How it works](../../docs/guide/src/how-it-works.md).
