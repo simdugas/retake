@@ -206,4 +206,5 @@ jobs:
             --root-dir "$PWD/docs/guide/book" --exclude-path docs/guide/book/404.html \
             'docs/guide/book/**/*.html'
           lychee --offline --include-fragments --no-progress \
-            'docs/guide/src/*.md' README.md CONTRIBUTING.md SECURITY.md CHANGELOG.md
+            'docs/guide/src/*.md' README.md CONTRIBUTING.md SECURITY.md CHANGELOG.md \
+            'examples/*/README.md'

@@ -57,6 +57,19 @@ existing take asks for confirmation on a terminal; elsewhere it needs `--yes` (o
 `RETAKE_ASSUME_YES=1`).
 
 
+## More examples
+
+- [`examples/pytest_refund`](https://github.com/simdugas/retake/tree/main/examples/pytest_refund):
+  the refund agent in Python, one take per test (see [pytest](pytest.md)).
+- [`examples/pytest_docs`](https://github.com/simdugas/retake/tree/main/examples/pytest_docs):
+  a pytest suite that uploads a PDF through the Files API in a session fixture and shows
+  [session dependents](session-dependents.md), [blobs](binary-content.md#blobs),
+  [normalization rules](normalization.md), a [redaction pattern](redaction.md),
+  [`retake reap`](resources.md) and a skipped test. Its README has the commands.
+- [`examples/curl`](https://github.com/simdugas/retake/tree/main/examples/curl): a shell
+  script calling the Messages API with `curl`, showing that any client honouring
+  `ANTHROPIC_BASE_URL` works. Its README has the commands.
+
 ## Next
 
 - [How it works](how-it-works.md): what `record` and `replay` do around your command.

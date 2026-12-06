@@ -40,7 +40,9 @@ The first release, 0.1.0, is in preparation.
 - Resource tracking for Anthropic files and message batches, `_resource.take`, and
   `retake reap` to delete resources recordings left behind.
 - Examples: a tool-using refund agent, its streaming variant, and a pytest suite, each with
-  recorded takes.
+  recorded takes; `pytest_docs`, a pytest suite showing a session-scoped Files API upload,
+  binary content, normalization rules, a user redaction pattern and a skipped test; and
+  `curl`, a shell script client.
 - Installation without Rust: prebuilt binaries for macOS (arm64, x86_64) and Linux (x86_64,
   arm64, static musl) with a shell installer and a Homebrew formula; the `retake-cli`
   Python wheel, which bundles the binary and which `pytest-retake` depends on; and

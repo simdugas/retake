@@ -67,6 +67,9 @@ env -u ANTHROPIC_API_KEY ANTHROPIC_MODEL=claude-haiku-5-5 \
 
 Use `retake record` with the same arguments to re-record it.
 
+More examples: [`examples/pytest_docs`](examples/pytest_docs) (Files API upload, blobs,
+normalization, redaction) and [`examples/curl`](examples/curl) (a shell script client).
+
 ## Documentation
 
 - [The guide](docs/guide/src/SUMMARY.md): installation, how it works, pytest, the take
