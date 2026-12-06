@@ -7,7 +7,7 @@
 //! ([`crate::stream`]). In replay mode it goes to the [`Matcher`] and nothing touches the
 //! network.
 
-use crate::connection::{BreakableListener, Breaker};
+use crate::connection::{BreakableListener, Breaker, interrupt};
 use crate::control::{self, InFlight, Route, Sink, Takes};
 use crate::decompress;
 use crate::errors::{Observed, classify};
@@ -262,7 +262,7 @@ async fn handle(
                 state: Arc::clone(&state),
                 errors,
             };
-            record(ctx, client, upstreams, &parts, request).await
+            record(ctx, client, upstreams, &parts, request, breaker).await
         }
         (Mode::Replay { pacing, verbose }, Sink::Replay { matcher, missing }) => {
             let (response, matched) = match &matcher {
@@ -319,6 +319,7 @@ async fn record(
     upstreams: &Upstreams,
     parts: &axum::http::request::Parts,
     request: Request,
+    breaker: Option<Breaker>,
 ) -> axum::response::Response {
     let state = Arc::clone(&ctx.state);
     let mut url = format!("{}{}", upstreams.base(request.provider), request.path);
@@ -346,7 +347,7 @@ async fn record(
     let status = upstream_resp.status();
     let mut resp_headers = upstream_resp.headers().clone();
     if is_event_stream(&resp_headers) {
-        return relay_stream(ctx, request, upstream_resp, started).await;
+        return relay_stream(ctx, request, upstream_resp, started, breaker).await;
     }
     let mut resp_body = match upstream_resp.bytes().await {
         Ok(b) => b,
@@ -414,14 +415,16 @@ fn is_event_stream(headers: &axum::http::HeaderMap) -> bool {
 /// (ADR 0004). Nothing is buffered beyond the chunk in hand.
 ///
 /// The stream ends as the upstream's does: a clean end is `complete`; an upstream error
-/// is recorded as `upstream_error` and breaks the client's connection too, so the
-/// client sees what it would have seen without Retake. If the client goes away first,
+/// is recorded as `upstream_error` and breaks the client's connection too, once every
+/// byte relayed so far is written (`breaker`), so the client sees what it would have
+/// seen without Retake. If the client goes away first,
 /// the body is dropped and the recorder records `client_closed`.
 async fn relay_stream(
     ctx: RecordContext,
     request: Request,
     upstream: reqwest::Response,
     started: Instant,
+    breaker: Option<Breaker>,
 ) -> axum::response::Response {
     let status = upstream.status();
     let mut resp_headers = upstream.headers().clone();
@@ -452,6 +455,7 @@ async fn relay_stream(
         decoder: Option<decompress::Decoder>,
         state: Arc<ProxyState>,
         what: String,
+        breaker: Option<Breaker>,
         failed: bool,
     }
     impl Relay {
@@ -465,7 +469,8 @@ async fn relay_stream(
                 r.end(StreamOutcome::UpstreamError).await;
             }
             self.failed = true;
-            std::io::Error::other(e.to_string())
+            // The client gets every byte relayed so far, then the break.
+            interrupt(self.breaker.as_ref(), std::io::Error::other(e.to_string())).await
         }
     }
     let relay = Relay {
@@ -474,6 +479,7 @@ async fn relay_stream(
         decoder,
         state,
         what,
+        breaker,
         failed: false,
     };
     let body = futures_util::stream::unfold(relay, |mut relay| async move {
