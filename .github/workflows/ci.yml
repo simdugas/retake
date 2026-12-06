@@ -12,39 +12,49 @@ env:
 
 jobs:
   test:
-    name: ${{ matrix.os }}
+    name: ${{ matrix.os }}, Rust ${{ matrix.rust }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
+        # The MSRV (`rust-version` in Cargo.toml) and the latest stable (ADR 0013 item 4).
+        # Keep the first entry equal to `rust-version`.
+        rust: ["1.88", stable]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # Installs stable Rust with rustfmt and clippy, and caches ~/.cargo and target/
+      # Installs Rust with rustfmt and clippy, and caches ~/.cargo and target/
       # (Swatinem/rust-cache) keyed on the OS, toolchain and Cargo.lock.
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
-          toolchain: stable
+          toolchain: ${{ matrix.rust }}
           components: rustfmt, clippy
 
+      - name: MSRV matches Cargo.toml
+        if: matrix.rust != 'stable'
+        run: grep -qx 'rust-version = "${{ matrix.rust }}"' Cargo.toml
+
+      # Lints and formatting change between Rust versions; they are checked on stable only.
       - name: Format
+        if: matrix.rust == 'stable'
         run: cargo fmt --check
 
       - name: Clippy
+        if: matrix.rust == 'stable'
         run: cargo clippy --all-targets -- -D warnings
 
       # Includes tests/refund_example.rs, which replays the committed refund take
       # with no API key and no network.
       - name: Test
-        run: cargo test
+        run: cargo test --locked
 
       # Static check of the committed example takes (ADR 0010 item 6): schema, footer,
       # guard and redaction re-scan with the current patterns. No API key, no network.
       - name: Check example takes
-        run: cargo run --quiet -- check --takes-dir examples
+        run: cargo run --locked --quiet -- check --takes-dir examples
 
   pytest-plugin:
     name: pytest-retake (${{ matrix.os }}, Python ${{ matrix.python }})
