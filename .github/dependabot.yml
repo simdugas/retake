@@ -27,6 +27,10 @@ updates:
 
   # pytest-retake's development lock (uv.lock). python/retake-cli has no lock file or
   # Python dependencies of its own; its contents follow the cargo updates.
+  # Updates to pytest, anthropic and httpx fail while the project supports Python 3.9:
+  # Dependabot pins one newest version for every Python, and those need 3.10 or later,
+  # so uv finds no solution for 3.9. Refresh them by hand with `uv lock --upgrade`
+  # (CONTRIBUTING.md).
   - package-ecosystem: uv
     directory: /python/pytest-retake
     schedule:

@@ -42,7 +42,9 @@ uv run pytest
 
 CI runs the same checks on Linux and macOS, on the minimum supported Rust version and on the
 latest stable (formatting and clippy on stable only). In `python/pytest-retake`, uv builds
-the `retake-cli` dependency from the working tree; see the plugin's README.
+the `retake-cli` dependency from the working tree; see the plugin's README. Dependabot
+cannot update `pytest`, `anthropic` or `httpx` there (see `.github/dependabot.yml`), so
+refresh the lock by hand with `uv lock --upgrade` in `python/pytest-retake`.
 
 The guide is built with [mdBook](https://rust-lang.github.io/mdBook/); CI also checks its
 links with [lychee](https://lychee.cli.rs/):
