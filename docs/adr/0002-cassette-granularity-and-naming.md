@@ -53,7 +53,7 @@ which test sent a request.
 
 8. **`_resource.take` collects `resource` records from discarded or refused recordings**
    (ADR 0003). It is a normal take file containing only a header and `resource` records. It
-   **accumulates across runs** as a cleanup worklist; `retake cleanup` removes entries once
+   **accumulates across runs** as a reap worklist; `retake reap` removes entries once
    their resources are deleted. `retake init` adds it to `.gitignore`, since it describes
    the recording account's state, not test behaviour.
 

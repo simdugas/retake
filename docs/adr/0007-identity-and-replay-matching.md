@@ -113,7 +113,7 @@ Several earlier decisions constrain this:
 
 17. **`resource` records are informational during replay.** Nothing is created on the
     provider; replay serves the recorded responses with their recorded IDs, and
-    `retake cleanup` ignores replay runs.
+    `retake reap` ignores replay runs.
 
 ## Alternatives considered
 

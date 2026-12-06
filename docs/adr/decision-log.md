@@ -274,3 +274,4 @@ All matcher decisions captured in ADR 0008.
 | BC5 | Base64 in streamed events | Withheld unless opted in, then blobs, as in other responses | Accepted → ADR 0009 #9 |
 | BC6 | Media rule ranges | Any type in the written range matches (`image/*` covers png and jpeg) | Accepted |
 | BC7 | `.gitattributes` for blobs | `retake init` marks `_blobs/` files as binary | Accepted → ADR 0009 #4 |
+| R1 | Command deleting leftover provider resources | `retake reap` (was `retake cleanup`), kept distinct from `retake clean`, which only deletes local files; `clean --all` / `--provider` rejected | Accepted → ADR 0002, 0003, 0007 |
