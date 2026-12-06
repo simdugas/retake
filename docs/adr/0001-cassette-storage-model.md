@@ -47,8 +47,9 @@ Several forces pull against each other:
      it: since takes are only renamed from `.partial` after the footer is written (ADR
      0003), a missing footer means damage, a hand edit, a bad merge or another writer.
    - `resource`: a server-side resource the recording created (file, stored response,
-     session, batch, ...), with its provider, kind, ID and the exchange that created it,
-     and whether a later exchange in the recording deleted it (see ADR 0003)
+     session, batch, ...), with its provider, kind, ID, the exchange involved and an
+     `action`: `created`, or `deleted` when a later exchange deleted it (a second record,
+     since takes are append-only; see ADR 0003)
 
    Records belonging to the same exchange share an exchange index.
 5. **Human readability is provided by `retake diff`**, which compares cassettes by meaning,
