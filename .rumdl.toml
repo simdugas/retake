@@ -53,7 +53,3 @@ style = "backtick"
 # mdBook's SUMMARY.md uses `# Part title` headings to split the table of contents into
 # parts, so it has several level-1 headings by design.
 "docs/guide/src/SUMMARY.md" = ["MD025"]
-# Rows F1 and F2 of the decision log follow a sentence instead of the table above them,
-# so they render as a paragraph, not as table rows. Fixing that moves ADR content, which
-# a formatting change must not do; remove this entry once the rows are fixed.
-"docs/adr/decision-log.md" = ["MD013", "MD075"]
