@@ -85,7 +85,11 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
+      # pytest-retake depends on retake-cli, built here from the working tree by maturin
+      # (uv source in pyproject.toml); a debug build reuses the `cargo build` above.
       - name: Install
+        env:
+          MATURIN_PEP517_ARGS: --profile dev
         run: uv sync --locked
 
       - name: Lint

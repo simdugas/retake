@@ -6,7 +6,9 @@ readme = "README.md"
 license = "MIT OR Apache-2.0"
 license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 requires-python = ">=3.9"
-dependencies = ["pytest>=7.0"]
+# retake-cli bundles the `retake` binary, so installing the plugin needs no Rust. It shares
+# this package's version and is released with it (ADR 0013 items 1 and 3).
+dependencies = ["pytest>=7.0", "retake-cli==0.1.0"]
 classifiers = [
     "Framework :: Pytest",
     "Topic :: Software Development :: Testing",
@@ -25,6 +27,12 @@ dev = [
     "pytest>=8",
     "ruff>=0.6",
 ]
+
+# Development: retake-cli is built from this repository (maturin compiles the crate at the
+# root) instead of being fetched from PyPI. Published packages do not carry this; they
+# depend on retake-cli from PyPI.
+[tool.uv.sources]
+retake-cli = { path = "../retake-cli" }
 
 [build-system]
 requires = ["hatchling>=1.27"]
