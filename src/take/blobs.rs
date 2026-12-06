@@ -153,6 +153,19 @@ impl BlobDir {
             .map_or_else(|| BlobDir::of_takes_dir(parent), BlobDir::of_takes_dir)
     }
 
+    /// For a take found under `root` (e.g. by `retake check --takes-dir root`, which may
+    /// span several takes directories): the `_blobs/` of the take's own takes directory,
+    /// i.e. the nearest ancestor of the take's directory, up to `root`, holding `_blobs/`;
+    /// else `root`'s.
+    pub fn within(root: &Path, take: &Path) -> BlobDir {
+        take.parent()
+            .into_iter()
+            .flat_map(Path::ancestors)
+            .take_while(|a| a.starts_with(root))
+            .find(|a| a.join(DIR).is_dir())
+            .map_or_else(|| BlobDir::of_takes_dir(root), BlobDir::of_takes_dir)
+    }
+
     pub fn path(&self, r: &BlobRef) -> PathBuf {
         self.dir.join(r.file_name())
     }
@@ -257,5 +270,28 @@ mod tests {
 
         let take = dir.path().join("sub/dir/x.take");
         assert_eq!(BlobDir::near(&take), blobs);
+    }
+
+    #[test]
+    fn within_finds_the_takes_directory_of_a_take() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("examples");
+        let nested = root.join("docs/takes");
+        std::fs::create_dir_all(nested.join(DIR)).unwrap();
+        std::fs::create_dir_all(root.join("refund")).unwrap();
+        // A take in a nested takes directory uses that directory's `_blobs/`.
+        let take = nested.join("test_a.py/test_b.take");
+        assert_eq!(
+            BlobDir::within(&root, &take),
+            BlobDir::of_takes_dir(&nested)
+        );
+        assert_eq!(
+            BlobDir::within(&root, &nested.join("_session.take")),
+            BlobDir::of_takes_dir(&nested)
+        );
+        // Without one up to the root, the root's, even if a `_blobs/` exists above it.
+        std::fs::create_dir_all(dir.path().join(DIR)).unwrap();
+        let take = root.join("refund/_main.take");
+        assert_eq!(BlobDir::within(&root, &take), BlobDir::of_takes_dir(&root));
     }
 }

@@ -8,7 +8,10 @@ running tests or calling any API, so it needs no API key. For each take it check
 - every line is JSON and matches the take schema of its format, and the format and
   record types are ones this Retake reads;
 - the rules across lines hold and the take has a footer;
-- every blob it refers to exists in `_blobs/` and matches its hash (see [Blobs](binary-content.md#blobs));
+- every blob it refers to exists in the `_blobs/` of its own takes directory and matches
+  its hash (see [Blobs](binary-content.md#blobs)). That is the nearest `_blobs/` between
+  the take and the directory checked, else the checked directory's, so a directory that
+  holds several takes directories can be checked at once;
 - the guard passes with the current `retake.toml` (see [The guard](normalization.md#the-guard));
 - the redaction scan with the current patterns finds no secret, which catches hand edits
   and patterns added after the take was recorded. A secret found is reported by line and

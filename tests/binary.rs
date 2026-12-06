@@ -384,6 +384,43 @@ async fn images_go_to_one_blob_verified_on_load_and_cleaned() {
     assert_eq!(out.status.code(), Some(0), "{err}");
 }
 
+/// `retake check` on a directory holding several takes directories finds each take's
+/// blobs in the `_blobs/` of its own takes directory.
+#[tokio::test(flavor = "multi_thread")]
+async fn check_finds_blobs_of_nested_takes_directories() {
+    let (dir, _) = setup();
+    let d = dir.path();
+    let parent = d.join("examples");
+    let server = ok_upstream().await;
+    let mut blobs = Vec::new();
+    for (name, fill) in [("a/takes", 1), ("b", 2)] {
+        let takes = parent.join(name);
+        let script = image_turns(d, &png(fill));
+        let (out, err) = record(
+            &takes,
+            &server.uri(),
+            &["--allow-unscanned", "image/*"],
+            &script,
+        );
+        assert_eq!(out.status.code(), Some(0), "{err}");
+        blobs.extend(blob_files(&takes));
+    }
+    assert_eq!(blobs.len(), 2, "{blobs:?}");
+    assert!(!parent.join("_blobs").exists());
+    let (out, text) = check(&parent);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(text.contains("2 take(s)"), "{text}");
+
+    // A missing blob is still reported, under its own takes directory.
+    std::fs::remove_file(&blobs[1]).unwrap();
+    let (out, text) = check(&parent);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains("b/_main.take") && text.contains(&*blobs[1].to_string_lossy()),
+        "{text}"
+    );
+}
+
 /// ADR 0009 item 6: without the opt-in, only the hash reaches the disk.
 #[tokio::test(flavor = "multi_thread")]
 async fn images_not_opted_in_stay_hash_only() {

@@ -106,9 +106,8 @@ pub fn run(dir: &Path, policy: &Arc<Policy>, fail_on_stale: bool) -> anyhow::Res
     let partials = list(PARTIAL_SUFFIX)?;
 
     let mut findings = Vec::new();
-    let blobs = BlobDir::of_takes_dir(dir);
     for take in &takes {
-        check_take(take, policy, &blobs, &mut findings);
+        check_take(take, policy, &BlobDir::within(dir, take), &mut findings);
     }
     for partial in &partials {
         findings.push(Finding {
