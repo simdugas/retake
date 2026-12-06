@@ -1,0 +1,344 @@
+//! `retake reap` (ADR 0003 item 9, decision R1): deletes the server-side resources that
+//! recordings created and left behind, with the user's own credentials.
+//!
+//! The worklist is every resource that a `resource` record says was created and none
+//! says was deleted or reaped, across the committed takes under the takes directory and
+//! `_resource.take` ([`crate::resource`]). Only IDs found in those records are ever
+//! deleted. A resource the provider no longer has (404) counts as reaped. A message
+//! batch still processing refuses deletion: reap cancels it and tries once more; if it
+//! is still cancelling, it stays on the worklist for the next `retake reap`.
+//!
+//! Afterwards `_resource.take` keeps only what is still outstanding, plus `reaped` marks
+//! for resources deleted here that a committed take names, so they are not listed again
+//! until that take is re-recorded. `retake clean`, by contrast, only deletes local files.
+
+use crate::resource::{self, Action, Endpoint, ResourceRecord};
+use std::collections::BTreeSet;
+use std::io::{BufRead, Write};
+use std::path::Path;
+use std::time::Duration;
+
+/// The `anthropic-version` header reap sends.
+pub const ANTHROPIC_VERSION: &str = "2023-06-01";
+
+type Key = (String, String, String);
+
+fn key(r: &ResourceRecord) -> Key {
+    (r.provider.clone(), r.kind.clone(), r.id.clone())
+}
+
+/// What reap found under a takes directory.
+#[derive(Debug, Clone, Default)]
+pub struct Plan {
+    /// Outstanding resources, in order of first creation.
+    pub outstanding: Vec<Entry>,
+    /// `_resource.take` as read.
+    worklist: Vec<ResourceRecord>,
+    /// Resources a committed take created.
+    committed: BTreeSet<Key>,
+    /// Takes whose resource records could not be read.
+    pub warnings: Vec<String>,
+}
+
+/// One outstanding resource.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub record: ResourceRecord,
+    /// Listed in `_resource.take` rather than in a committed take.
+    pub in_worklist: bool,
+}
+
+impl Entry {
+    pub fn describe(&self) -> String {
+        let r = &self.record;
+        let mut place = Vec::new();
+        if self.in_worklist {
+            place.push(resource::RESOURCE_TAKE.to_owned());
+        }
+        if let Some(take) = &r.take {
+            place.push(format!("from {take}"));
+        }
+        if let Some(n) = r.exchange {
+            place.push(format!("exchange {n}"));
+        }
+        format!("{} {} ({})", r.kind, r.id, place.join(", "))
+    }
+}
+
+/// Reads the resource records under `dir`.
+pub fn plan(dir: &Path) -> anyhow::Result<Plan> {
+    let mut plan = Plan::default();
+    let worklist_path = dir.join(resource::RESOURCE_TAKE);
+    let mut takes = crate::leftovers::files_ending(dir, ".take")
+        .map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))?;
+    takes.retain(|p| p != &worklist_path);
+    let mut committed = Vec::new();
+    for take in &takes {
+        match resource::read(take) {
+            Ok((test_id, records)) => {
+                let label = resource::label(take, dir);
+                committed.extend(records.into_iter().map(|mut r| {
+                    r.take = Some(label.clone());
+                    r.test_id = test_id.clone();
+                    r
+                }));
+            }
+            Err(e) => plan.warnings.push(format!("{e:#}")),
+        }
+    }
+    if worklist_path.exists() {
+        plan.worklist = resource::read(&worklist_path)?.1;
+    }
+    plan.committed = committed
+        .iter()
+        .filter(|r| r.action == Action::Created)
+        .map(key)
+        .collect();
+    // Committed takes come first, so a resource both name is listed from its take.
+    plan.outstanding = resource::outstanding(committed.iter().chain(&plan.worklist))
+        .into_iter()
+        .map(|record| Entry {
+            in_worklist: !plan.committed.contains(&key(&record)),
+            record,
+        })
+        .collect();
+    Ok(plan)
+}
+
+/// What deleting one resource did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reaped {
+    Deleted,
+    /// The provider answered 404.
+    AlreadyGone,
+    /// Cancelled, but not deletable yet; still outstanding.
+    Pending(String),
+    /// Still outstanding.
+    Failed(String),
+}
+
+impl Reaped {
+    fn settled(&self) -> bool {
+        matches!(self, Reaped::Deleted | Reaped::AlreadyGone)
+    }
+}
+
+/// Where and how reap talks to the provider.
+pub struct Client {
+    http: reqwest::Client,
+    /// Anthropic base URL, without a trailing `/`.
+    pub anthropic: String,
+    api_key: Option<String>,
+}
+
+impl Client {
+    pub fn new(anthropic: String, api_key: Option<String>) -> anyhow::Result<Client> {
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(60))
+            .build()
+            .map_err(|e| anyhow::anyhow!("cannot build HTTP client: {e}"))?;
+        Ok(Client {
+            http,
+            anthropic,
+            api_key,
+        })
+    }
+
+    async fn send(&self, (method, path): (&str, &str), id: &str) -> Result<u16, String> {
+        let url = format!("{}{}", self.anthropic, resource::fill(path, id));
+        let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
+        let key = self.api_key.as_deref().unwrap_or_default();
+        let resp = self
+            .http
+            .request(method, &url)
+            .header("x-api-key", key)
+            .header("anthropic-version", ANTHROPIC_VERSION)
+            .send()
+            .await
+            .map_err(|e| format!("{e}"))?;
+        Ok(resp.status().as_u16())
+    }
+
+    /// Deletes one resource of endpoint `e`, cancelling it first if it needs that.
+    pub async fn reap(&self, e: &Endpoint, id: &str) -> Reaped {
+        let status = match self.send(e.delete, id).await {
+            Ok(s) => s,
+            Err(why) => return Reaped::Failed(why),
+        };
+        match (status, e.cancel) {
+            (200..=299, _) => Reaped::Deleted,
+            (404, _) => Reaped::AlreadyGone,
+            (400..=499, Some(cancel)) if status != 401 && status != 403 => {
+                match self.send(cancel, id).await {
+                    Ok(200..=299) => {}
+                    Ok(404) => return Reaped::AlreadyGone,
+                    Ok(s) => return Reaped::Failed(format!("delete: {status}, cancel: {s}")),
+                    Err(why) => return Reaped::Failed(why),
+                }
+                match self.send(e.delete, id).await {
+                    Ok(200..=299) => Reaped::Deleted,
+                    Ok(404) => Reaped::AlreadyGone,
+                    Ok(_) => Reaped::Pending(
+                        "cancelled; it can be deleted once it has ended, by running \
+                         `retake reap` again"
+                            .into(),
+                    ),
+                    Err(why) => Reaped::Failed(why),
+                }
+            }
+            (s, _) => Reaped::Failed(format!("the provider answered {s}")),
+        }
+    }
+}
+
+/// An ID reap is willing to put in a URL path.
+fn safe_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// The options of one `retake reap` run.
+pub struct Options {
+    pub dry_run: bool,
+    pub assume_yes: bool,
+    pub interactive: bool,
+}
+
+/// `retake reap`. Returns the exit code: 1 when a deletion failed.
+pub async fn run(
+    dir: &Path,
+    client: &Client,
+    options: &Options,
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+) -> anyhow::Result<i32> {
+    let plan = plan(dir)?;
+    for w in &plan.warnings {
+        writeln!(out, "retake: warning: {w}")?;
+    }
+    if plan.outstanding.is_empty() {
+        writeln!(out, "retake: no outstanding resources in {}", dir.display())?;
+        if !options.dry_run {
+            compact(dir, &plan, &BTreeSet::new())?;
+        }
+        return Ok(0);
+    }
+    writeln!(
+        out,
+        "retake: {} outstanding resource(s) in {}:",
+        plan.outstanding.len(),
+        dir.display()
+    )?;
+    for entry in &plan.outstanding {
+        writeln!(out, "retake:   {}", entry.describe())?;
+    }
+    if options.dry_run {
+        writeln!(out, "retake: dry run; nothing deleted")?;
+        return Ok(0);
+    }
+    if client.api_key.as_deref().is_none_or(str::is_empty) {
+        anyhow::bail!("ANTHROPIC_API_KEY is not set; reap deletes with your own API key");
+    }
+    match crate::guard::decide(true, options.assume_yes, options.interactive) {
+        crate::guard::Decision::Proceed => {}
+        crate::guard::Decision::Refuse => anyhow::bail!(
+            "refusing to delete provider resources in a non-interactive run; pass --yes or \
+             set RETAKE_ASSUME_YES=1 to allow it"
+        ),
+        crate::guard::Decision::Ask => {
+            let prompt = format!(
+                "retake: delete these {} resource(s) via {}? [y/N] ",
+                plan.outstanding.len(),
+                client.anthropic
+            );
+            if !crate::guard::confirm(&prompt, input, out)? {
+                writeln!(out, "retake: nothing deleted")?;
+                return Ok(0);
+            }
+        }
+    }
+    let mut settled = BTreeSet::new();
+    let mut failed = 0;
+    for entry in &plan.outstanding {
+        let r = &entry.record;
+        let what = format!("{} {}", r.kind, r.id);
+        let result = match resource::endpoint(&r.provider, &r.kind) {
+            None => Reaped::Failed(format!("Retake cannot delete {} {}", r.provider, r.kind)),
+            Some(_) if !safe_id(&r.id) => Reaped::Failed("not a valid ID".into()),
+            Some(e) => client.reap(e, &r.id).await,
+        };
+        match &result {
+            Reaped::Deleted => writeln!(out, "retake: deleted {what}")?,
+            Reaped::AlreadyGone => writeln!(out, "retake: {what} was already deleted (404)")?,
+            Reaped::Pending(why) => writeln!(out, "retake: {what}: {why}")?,
+            Reaped::Failed(why) => {
+                failed += 1;
+                writeln!(out, "retake: could not delete {what}: {why}")?
+            }
+        }
+        if result.settled() {
+            settled.insert(key(r));
+        }
+    }
+    compact(dir, &plan, &settled)?;
+    writeln!(
+        out,
+        "retake: reaped {} of {} resource(s)",
+        settled.len(),
+        plan.outstanding.len()
+    )?;
+    Ok(i32::from(failed > 0))
+}
+
+/// Rewrites `_resource.take`: what is still outstanding, deletions that settle a
+/// committed take's resource, and `reaped` marks for the resources of committed takes
+/// deleted now.
+fn compact(dir: &Path, plan: &Plan, settled: &BTreeSet<Key>) -> anyhow::Result<()> {
+    let file = dir.join(resource::RESOURCE_TAKE);
+    if plan.worklist.is_empty() && settled.iter().all(|k| !plan.committed.contains(k)) {
+        return Ok(());
+    }
+    let still: BTreeSet<Key> = plan
+        .outstanding
+        .iter()
+        .map(|e| key(&e.record))
+        .filter(|k| !settled.contains(k))
+        .collect();
+    let mut kept: Vec<ResourceRecord> = plan
+        .worklist
+        .iter()
+        .filter(|r| match r.action {
+            Action::Created => still.contains(&key(r)),
+            Action::Deleted | Action::Reaped => plan.committed.contains(&key(r)),
+        })
+        .cloned()
+        .collect();
+    for entry in &plan.outstanding {
+        let r = &entry.record;
+        if settled.contains(&key(r)) && plan.committed.contains(&key(r)) {
+            kept.push(ResourceRecord {
+                exchange: None,
+                action: Action::Reaped,
+                ..r.clone()
+            });
+        }
+    }
+    resource::rewrite(&file, &kept)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_must_be_one_plain_path_segment() {
+        assert!(safe_id("file_011CNha8iCJcU1wXNR6q4V8w"));
+        assert!(safe_id("msgbatch-01"));
+        for bad in ["", "../x", "a/b", "a?b", "a b", "[REDACTED_1]"] {
+            assert!(!safe_id(bad), "{bad}");
+        }
+    }
+}

@@ -104,6 +104,7 @@ pub async fn run(cli: Cli, backends: fn(Arc<Policy>, &Path) -> Backends) -> i32 
             i32::from(outcome.failed)
         }),
         Command::Init(args) => init(&args.takes.takes_dir),
+        Command::Reap(args) => reap(&args).await,
     };
     result.unwrap_or_else(|e| {
         eprintln!("retake: {e:#}");
@@ -156,6 +157,27 @@ fn ls(args: &crate::cli::LsArgs) -> anyhow::Result<i32> {
         eprintln!("retake: {unreadable} take(s) could not be read; `retake check` says more");
     }
     Ok(i32::from(unreadable > 0))
+}
+
+/// `retake reap` (ADR 0003 item 9): the destination and credentials of `retake record`.
+async fn reap(args: &crate::cli::ReapArgs) -> anyhow::Result<i32> {
+    let inherited = std::env::var("ANTHROPIC_BASE_URL").ok();
+    let destination =
+        record_destination(args.record_anthropic_url.as_deref(), inherited.as_deref());
+    let client = crate::reap::Client::new(destination, std::env::var("ANTHROPIC_API_KEY").ok())?;
+    let options = crate::reap::Options {
+        dry_run: args.dry_run,
+        assume_yes: args.yes,
+        interactive: interactive(),
+    };
+    crate::reap::run(
+        &args.takes.takes_dir,
+        &client,
+        &options,
+        &mut std::io::stdin().lock(),
+        &mut std::io::stderr(),
+    )
+    .await
 }
 
 /// `retake init` (ADR 0003 item 5).

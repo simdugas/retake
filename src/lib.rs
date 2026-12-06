@@ -39,6 +39,7 @@ pub mod ls;
 pub mod matcher;
 pub mod naming;
 pub mod proxy;
+pub mod reap;
 pub mod redact;
 pub mod resource;
 pub mod schema;
