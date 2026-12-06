@@ -47,6 +47,12 @@ pub enum Command {
     /// their meaning. Every take this Retake reads is in format 1, the only format so
     /// far, so there is nothing to rewrite yet.
     Upgrade(UpgradeArgs),
+    /// Delete the server-side resources (uploaded files, message batches) that
+    /// recordings created and did not delete, as listed by `resource` records in the
+    /// committed takes and in `_resource.take`, using your own ANTHROPIC_API_KEY. Lists
+    /// them and asks first; never deletes anything not named by such a record. Unlike
+    /// `retake clean`, it acts on the provider account, not on local files.
+    Reap(ReapArgs),
     /// Set up a project for Retake: add `*.take.partial` and `_resource.take` to
     /// `.gitignore` and mark the
     /// takes directory's `_blobs/` files as binary in `.gitattributes`, both in the current
@@ -58,6 +64,32 @@ pub enum Command {
 pub struct InitArgs {
     #[command(flatten)]
     pub takes: TakesDirArg,
+}
+
+#[derive(Debug, Args)]
+pub struct ReapArgs {
+    #[command(flatten)]
+    pub takes: TakesDirArg,
+
+    /// List the outstanding resources without deleting anything.
+    #[arg(long, short = 'n')]
+    pub dry_run: bool,
+
+    /// Delete without asking (required when not on a TTY). `RETAKE_ASSUME_YES` accepts
+    /// `1`/`true`/`yes`/`on`.
+    #[arg(
+        long,
+        short = 'y',
+        env = "RETAKE_ASSUME_YES",
+        action = clap::ArgAction::SetTrue,
+        value_parser = clap::builder::FalseyValueParser::new()
+    )]
+    pub yes: bool,
+
+    /// Where to send Anthropic deletions, as for `retake record`: this flag, else your
+    /// ANTHROPIC_BASE_URL, else https://api.anthropic.com.
+    #[arg(long, env = "RETAKE_RECORD_ANTHROPIC_URL", value_name = "URL")]
+    pub record_anthropic_url: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -404,6 +436,17 @@ mod tests {
             Command::Upgrade(_)
         ));
         assert!(Cli::try_parse_from(["retake", "ls", "--fail-on-stale"]).is_err());
+    }
+
+    #[test]
+    fn parses_reap() {
+        let cli = Cli::try_parse_from(["retake", "reap", "--dry-run", "--yes"]).unwrap();
+        let Command::Reap(args) = cli.command else {
+            panic!("expected reap")
+        };
+        assert!(args.dry_run && args.yes);
+        assert_eq!(args.takes.takes_dir, Path::new("tests/takes"));
+        assert!(Cli::try_parse_from(["retake", "reap", "--", "x"]).is_err());
     }
 
     #[test]
