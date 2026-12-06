@@ -1,0 +1,39 @@
+# Weekly, grouped dependency updates. The cooldown keeps versions younger than a week (or
+# longer for major releases) out of proposals, so a bad or compromised release has time
+# to be noticed and yanked first. CI's MSRV job (Rust 1.88) rejects updates that need a
+# newer Rust.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+    groups:
+      cargo:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  # pytest-retake's development lock (uv.lock). python/retake-cli has no lock file or
+  # Python dependencies of its own; its contents follow the cargo updates.
+  - package-ecosystem: uv
+    directory: /python/pytest-retake
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+    groups:
+      python:
+        patterns: ["*"]
