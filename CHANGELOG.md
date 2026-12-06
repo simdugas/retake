@@ -1,0 +1,45 @@
+# Changelog
+
+All notable changes to this project are documented in this file. The format is based on
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html) (before 1.0, minor releases may
+contain breaking changes; see [ADR 0011](docs/adr/0011-format-versioning.md) for the take
+format's own versioning). Retake and `pytest-retake` share version numbers.
+
+## [Unreleased]
+
+The first release, 0.1.0, is in preparation.
+
+### Added
+
+- `retake record` and `retake replay`: a local proxy that records real Anthropic Messages
+  API exchanges into JSONL take files and replays them deterministically, for any language
+  or SDK that honours `ANTHROPIC_BASE_URL`.
+- Streaming: server-sent events recorded with their timing and replayed with `--pacing`
+  (`instant`, `realtime` or a speed factor).
+- Error handling while recording: account errors refuse the recording; transient errors
+  (429, any 5xx, cut-off streams, failed connections) are dropped when retried successfully;
+  `--allow-errors`.
+- The control protocol and `pytest-retake`: one take per test, test outcomes (`passed`,
+  `failed`, `skipped`), `_session.take` for work outside tests, `--keep-failed` and
+  `--allow-failed`.
+- `_session.take` dependents: end-of-run finalization, `retake finalize`, `retake clean`
+  and `retake init`.
+- Redaction before anything reaches disk: built-in patterns for common API keys and private
+  keys, user patterns in `retake.toml`, secrets split across stream events, a final scan,
+  and withholding of content Retake cannot scan unless `--allow-unscanned`.
+- Normalization rules in `retake.toml` (`[match]`): selectors, built-ins for UUIDs,
+  timestamps and temporary paths, numbered placeholders, a guard against over-broad rules,
+  and per-rule match counts; `retake replay --verbose`.
+- Binary content: content-addressed blobs in `_blobs/`, relaxed media matching rules,
+  decoded and redacted text inside base64, decompression of gzip, br and zstd responses,
+  and multipart uploads.
+- `retake check` (static validation of committed takes), `retake ls`, `retake upgrade`,
+  staleness warnings and `--fail-on-stale`.
+- JSON Schemas for takes, `retake.toml` and the `--json` output of `check` and `ls`.
+- Resource tracking for Anthropic files and message batches, `_resource.take`, and
+  `retake reap` to delete resources recordings left behind.
+- Examples: a tool-using refund agent, its streaming variant, and a pytest suite, each with
+  recorded takes.
+
+[Unreleased]: https://github.com/simdugas/retake/commits/main
