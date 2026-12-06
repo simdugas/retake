@@ -26,6 +26,7 @@ pub mod check;
 pub mod child;
 pub mod cli;
 pub mod config;
+pub mod connection;
 pub mod control;
 pub mod decompress;
 pub mod dependents;
