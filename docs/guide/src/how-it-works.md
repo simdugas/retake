@@ -42,3 +42,6 @@ runner, a script, or a binary.
 The exit code is the wrapped command's, or non-zero when the command succeeded but
 Retake's part of the run failed (including a test whose take Retake refused or could not
 replay).
+A command that cannot be started at all (not found, or not executable) exits 127 or 126,
+as in a shell; it made no requests, so `retake record` writes no take, leaves no
+`.partial`, and leaves an existing take unchanged.

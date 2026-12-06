@@ -297,7 +297,30 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
     ));
 
     eprintln!("retake: Recording Anthropic traffic via {destination}");
-    let code = run_command(&state, &args.common.command, &[]).await?;
+    let code = match run_command(&state, &args.common.command, &[]).await? {
+        child::Exit::Exited(code) => code,
+        // The command never ran, so it made no requests: there is nothing to record,
+        // and the previous takes must stay as they are. Only the `.partial` goes.
+        child::Exit::NotStarted(code) => {
+            let discarded = match writer.lock().ok().and_then(|mut w| w.take()) {
+                Some(w) => tokio::task::spawn_blocking(move || w.discard())
+                    .await
+                    .map_err(|e| anyhow::anyhow!("take writer panicked: {e}"))
+                    .and_then(|r| r),
+                None => Ok(()),
+            };
+            let kept = if path.exists() {
+                format!("{} was left unchanged", path.display())
+            } else {
+                "no take was written".to_owned()
+            };
+            eprintln!("retake: nothing recorded: the command could not be started; {kept}");
+            if let Err(e) = discarded {
+                eprintln!("retake: could not remove {}.partial: {e:#}", path.display());
+            }
+            return Ok(code);
+        }
+    };
     let run = finish_run(&takes, code, args.common.fail_on_late_requests).await;
     let plugin = takes.plugin_active();
 
@@ -455,7 +478,13 @@ async fn replay(args: ReplayArgs, setup: Setup) -> anyhow::Result<i32> {
     if std::env::var_os("ANTHROPIC_API_KEY").is_none() {
         env.push(("ANTHROPIC_API_KEY", REPLAY_PLACEHOLDER_KEY.to_owned()));
     }
-    let code = run_command(&state, &args.common.command, &env).await?;
+    let code = match run_command(&state, &args.common.command, &env).await? {
+        child::Exit::Exited(code) => code,
+        child::Exit::NotStarted(code) => {
+            eprintln!("retake: nothing replayed: the command could not be started");
+            return Ok(code);
+        }
+    };
     let run = finish_run(&takes, code, args.common.fail_on_late_requests).await;
     let plugin = takes.plugin_active();
 
@@ -605,7 +634,7 @@ async fn run_command(
     state: &Arc<ProxyState>,
     command: &[std::ffi::OsString],
     extra_env: &[(&str, String)],
-) -> anyhow::Result<i32> {
+) -> anyhow::Result<child::Exit> {
     let proxy = Proxy::start(Arc::clone(state)).await?;
     // ADR 0006 item 2: what a test-runner plugin needs to reach the control endpoints.
     let mut env = vec![
@@ -614,9 +643,9 @@ async fn run_command(
         ("RETAKE_TOKEN", state.takes.token.clone()),
     ];
     env.extend(extra_env.iter().cloned());
-    let code = child::run(command, &env).await;
+    let exit = child::run(command, &env).await;
     proxy.stop().await;
-    code
+    exit
 }
 
 /// The command's exit code, or 1 if it succeeded but Retake's part failed.

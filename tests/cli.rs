@@ -393,6 +393,80 @@ async fn exit_codes_propagate_and_failed_runs_are_kept() {
     assert_eq!(out.status.code(), Some(127));
 }
 
+/// A command that cannot be started made no requests: `record` writes no take, leaves no
+/// `.partial` and keeps an existing take as it was; `replay` reports nothing replayed.
+/// Both exit with the shell's code for it (127 not found, 126 not executable).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_that_cannot_start_records_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    let files = |dir: &Path| -> Vec<String> {
+        let mut out: Vec<String> = std::fs::read_dir(dir)
+            .map(|e| {
+                e.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.sort();
+        out
+    };
+
+    let out = run(retake()
+        .args(["record", "--takes-dir"])
+        .arg(&takes)
+        .args(["--", "retake-no-such-command"]));
+    assert_eq!(out.status.code(), Some(127));
+    assert!(stderr(&out).contains("cannot run retake-no-such-command"));
+    assert!(
+        stderr(&out).contains("nothing recorded"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!stderr(&out).contains("recorded 0 exchange(s)"));
+    assert_eq!(files(&takes), Vec::<String>::new(), "no take, no .partial");
+
+    // An existing take is neither replaced nor damaged, even with --yes.
+    record_one(&takes, dir.path()).await;
+    let before = std::fs::read(takes.join("_main.take")).unwrap();
+    let not_executable = dir.path().join("not-executable.sh");
+    std::fs::write(&not_executable, "#!/bin/sh\n").unwrap();
+    for (command, code) in [
+        (Path::new("retake-no-such-command"), 127),
+        (not_executable.as_path(), 126),
+    ] {
+        let out = run(retake()
+            .args(["record", "--yes", "--takes-dir"])
+            .arg(&takes)
+            .arg("--")
+            .arg(command));
+        assert_eq!(out.status.code(), Some(code), "{}", stderr(&out));
+        assert!(
+            stderr(&out).contains("was left unchanged"),
+            "{}",
+            stderr(&out)
+        );
+        assert_eq!(std::fs::read(takes.join("_main.take")).unwrap(), before);
+        assert_eq!(files(&takes), ["_main.take"]);
+
+        let out = run(retake()
+            .args(["replay", "--takes-dir"])
+            .arg(&takes)
+            .arg("--")
+            .arg(command));
+        assert_eq!(out.status.code(), Some(code), "{}", stderr(&out));
+        assert!(
+            stderr(&out).contains("nothing replayed"),
+            "{}",
+            stderr(&out)
+        );
+        assert!(
+            !stderr(&out).contains("never requested"),
+            "{}",
+            stderr(&out)
+        );
+    }
+}
+
 #[test]
 fn replay_warns_about_a_take_whose_run_did_not_finish() {
     // A shared take completed by `retake finalize` after a crash (ADR 0002 item 6).

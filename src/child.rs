@@ -8,8 +8,27 @@ pub const NOT_FOUND: i32 = 127;
 /// Exit code reported when the command exists but cannot be executed.
 pub const NOT_EXECUTABLE: i32 = 126;
 
-/// Runs `command` with extra environment variables, inheriting stdio, and returns its
-/// exit code.
+/// How the wrapped command ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    /// It ran and exited with this code.
+    Exited(i32),
+    /// It could not be started at all (not found: [`NOT_FOUND`], or not executable:
+    /// [`NOT_EXECUTABLE`]); the error was printed. It made no requests.
+    NotStarted(i32),
+}
+
+impl Exit {
+    /// The exit code to report, by shell convention for a command that did not start.
+    pub fn code(self) -> i32 {
+        match self {
+            Exit::Exited(c) | Exit::NotStarted(c) => c,
+        }
+    }
+}
+
+/// Runs `command` with extra environment variables, inheriting stdio, and returns how
+/// it ended.
 ///
 /// Signals (Unix):
 /// - `SIGTERM` and `SIGHUP` sent to `retake` are forwarded to the command.
@@ -20,7 +39,7 @@ pub const NOT_EXECUTABLE: i32 = 126;
 ///   itself does not die on it; it keeps waiting for the command to exit.
 ///
 /// A command killed by a signal is reported as `128 + signal number`.
-pub async fn run(command: &[OsString], env: &[(&str, String)]) -> anyhow::Result<i32> {
+pub async fn run(command: &[OsString], env: &[(&str, String)]) -> anyhow::Result<Exit> {
     let (program, args) = command
         .split_first()
         .ok_or_else(|| anyhow::anyhow!("no command given"))?;
@@ -48,14 +67,14 @@ pub async fn run(command: &[OsString], env: &[(&str, String)]) -> anyhow::Result
                 _ => return Err(e.into()),
             };
             eprintln!("retake: cannot run {}: {e}", program.to_string_lossy());
-            return Ok(code);
+            return Ok(Exit::NotStarted(code));
         }
     };
 
     loop {
         #[cfg(unix)]
         tokio::select! {
-            status = child.wait() => return Ok(exit_code(status?)),
+            status = child.wait() => return Ok(Exit::Exited(exit_code(status?))),
             sig = signals.next() => {
                 if let (Some(sig), Some(pid)) = (sig, child.id()) {
                     unix::forward(pid, sig);
@@ -64,7 +83,7 @@ pub async fn run(command: &[OsString], env: &[(&str, String)]) -> anyhow::Result
         }
         #[cfg(not(unix))]
         tokio::select! {
-            status = child.wait() => return Ok(exit_code(status?)),
+            status = child.wait() => return Ok(Exit::Exited(exit_code(status?))),
             _ = &mut ctrl_c => {
                 // Windows delivers Ctrl-C to every process on the console; keep waiting.
                 ctrl_c.set(tokio::signal::ctrl_c());
@@ -152,27 +171,37 @@ mod tests {
 
     #[tokio::test]
     async fn propagates_exit_codes() {
-        assert_eq!(run(&sh("exit 0"), &[]).await.unwrap(), 0);
-        assert_eq!(run(&sh("exit 7"), &[]).await.unwrap(), 7);
+        assert_eq!(run(&sh("exit 0"), &[]).await.unwrap(), Exit::Exited(0));
+        assert_eq!(run(&sh("exit 7"), &[]).await.unwrap(), Exit::Exited(7));
+        // A command that runs but is not found by the shell is not "not started".
+        assert_eq!(
+            run(&sh("exec retake-no-such-command-xyz"), &[])
+                .await
+                .unwrap(),
+            Exit::Exited(NOT_FOUND)
+        );
     }
 
     #[tokio::test]
     async fn reports_signal_deaths_as_128_plus_signal() {
-        assert_eq!(run(&sh("kill -KILL $$"), &[]).await.unwrap(), 128 + 9);
+        assert_eq!(
+            run(&sh("kill -KILL $$"), &[]).await.unwrap(),
+            Exit::Exited(128 + 9)
+        );
     }
 
     #[tokio::test]
-    async fn missing_command_is_127() {
+    async fn missing_command_is_127_and_not_started() {
         let cmd = vec![OsString::from("retake-no-such-command-xyz")];
-        assert_eq!(run(&cmd, &[]).await.unwrap(), NOT_FOUND);
+        assert_eq!(run(&cmd, &[]).await.unwrap(), Exit::NotStarted(NOT_FOUND));
     }
 
     #[tokio::test]
     async fn passes_environment() {
         let env = [("RETAKE_TEST_VALUE", "hello".to_owned())];
-        let code = run(&sh(r#"test "$RETAKE_TEST_VALUE" = hello"#), &env)
+        let exit = run(&sh(r#"test "$RETAKE_TEST_VALUE" = hello"#), &env)
             .await
             .unwrap();
-        assert_eq!(code, 0);
+        assert_eq!(exit, Exit::Exited(0));
     }
 }
