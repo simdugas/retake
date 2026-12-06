@@ -32,9 +32,9 @@ statically linked (musl) and run on any distribution.
 
 ## Homebrew
 
-```sh
-brew install simdugas/tap/retake
-```
+Each GitHub Release has a Homebrew formula, `retake.rb`, among its files. There is no
+Homebrew tap yet, so `brew install retake` does not find it; you can add the formula to a
+tap of your own (`brew tap-new`), or use the shell installer above.
 
 ## From crates.io
 
