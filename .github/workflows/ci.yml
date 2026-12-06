@@ -101,6 +101,32 @@ jobs:
       - name: Test
         run: uv run pytest
 
+  # Dependency policy (deny.toml): RustSec advisories (including unmaintained crates and
+  # yanked versions), the licence allow-list, wildcard versions and crates.io as the only
+  # source. Uses a checksum-verified cargo-deny release.
+  cargo-deny:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install cargo-deny
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          archive=cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz
+          curl --proto '=https' --tlsv1.2 -fsSLO "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/$archive"
+          echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  $archive" | shasum -a 256 -c -
+          mkdir -p bin
+          tar -xzf "$archive" -C bin --strip-components=1 cargo-deny-0.22.3-x86_64-unknown-linux-musl/cargo-deny
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: cargo deny check
+        run: cargo deny --locked check
+
   # Builds the mdBook guide (docs/guide) and checks its links offline, including
   # #fragments: the built HTML, and the Markdown as GitHub shows it. Deploys nothing.
   guide:

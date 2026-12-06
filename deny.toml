@@ -1,0 +1,45 @@
+# cargo-deny (https://embarkstudios.github.io/cargo-deny/): advisories, licences, bans and
+# sources for the dependency graph. CI runs `cargo deny --locked check`.
+
+[graph]
+all-features = true
+
+[advisories]
+# RustSec advisories for vulnerabilities and unsound code are errors (the default);
+# unmaintained crates too, direct or transitive, and yanked versions in Cargo.lock.
+unmaintained = "all"
+yanked = "deny"
+ignore = []
+
+[licenses]
+# The licences the dependency graph uses today. A new one needs a deliberate decision.
+# r-efi is `MIT OR Apache-2.0 OR LGPL-2.1-or-later`; MIT satisfies it, so LGPL is not
+# allowed here.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Our own path dependencies (none today) would not be wildcards.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
