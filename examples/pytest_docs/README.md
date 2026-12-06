@@ -20,9 +20,6 @@ Every command below runs from the repository root, with `retake`
 [installed](../../docs/guide/src/installation.md), and passes
 `--config examples/pytest_docs/retake.toml` so that this example's redaction pattern and
 matching rules apply (Retake otherwise reads `retake.toml` from the current directory).
-`--with ./python/pytest-retake` takes the plugin from the clone and builds its
-`retake-cli` dependency from source; in your own project, `pip install pytest-retake`
-installs both.
 
 ## Replay
 
@@ -32,7 +29,7 @@ No API key, no network. Use the model the takes were recorded with:
 env -u ANTHROPIC_API_KEY ANTHROPIC_MODEL=claude-haiku-5-5 \
   retake replay --config examples/pytest_docs/retake.toml \
   --takes-dir examples/pytest_docs/takes \
-  -- uv run --with anthropic --with pytest --with ./python/pytest-retake \
+  -- uv run --with anthropic --with pytest --with pytest-retake \
   pytest examples/pytest_docs
 ```
 
@@ -52,7 +49,7 @@ whole suite must run (no `-k`): see
 ANTHROPIC_API_KEY=... ANTHROPIC_MODEL=claude-haiku-5-5 \
   retake record --config examples/pytest_docs/retake.toml \
   --allow-unscanned application/pdf --takes-dir examples/pytest_docs/takes \
-  -- uv run --with anthropic --with pytest --with ./python/pytest-retake \
+  -- uv run --with anthropic --with pytest --with pytest-retake \
   pytest examples/pytest_docs
 ```
 

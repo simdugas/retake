@@ -12,15 +12,13 @@ command (see [Installation](installation.md)); then wrap your usual pytest comma
 `retake replay -- pytest tests/`.
 
 To try the example, record it (real, billed API calls) from the root of a clone of the
-repository. `uv run --with` installs `anthropic`, `pytest` and the plugin into a temporary
-environment; `--with ./python/pytest-retake` takes the plugin from the clone and builds its
-`retake-cli` dependency from source, which takes a minute or two the first time. Any
-environment with those three works the same way:
+repository. `uv run --with` installs `anthropic`, `pytest` and the plugin from PyPI into a
+temporary environment; any environment with those three works the same way:
 
 ```sh
 ANTHROPIC_API_KEY=... ANTHROPIC_MODEL=claude-haiku-5-5 \
   retake record --takes-dir examples/pytest_refund/takes \
-  -- uv run --with anthropic --with pytest --with ./python/pytest-retake \
+  -- uv run --with anthropic --with pytest --with pytest-retake \
   pytest examples/pytest_refund
 ```
 
@@ -40,7 +38,7 @@ network, with the same model:
 ```sh
 env -u ANTHROPIC_API_KEY ANTHROPIC_MODEL=claude-haiku-5-5 \
   retake replay --takes-dir examples/pytest_refund/takes \
-  -- uv run --with anthropic --with pytest --with ./python/pytest-retake \
+  -- uv run --with anthropic --with pytest --with pytest-retake \
   pytest examples/pytest_refund
 ```
 

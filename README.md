@@ -69,16 +69,13 @@ ANTHROPIC_API_KEY=... ANTHROPIC_MODEL=claude-haiku-5-5 \
 ```
 
 **pytest:** with the [`pytest-retake`](python/pytest-retake) plugin, each test case gets
-its own take. In your own project, `pip install pytest-retake` installs the plugin and
-the `retake` command. To replay the example suite in
-[`examples/pytest_refund`](examples/pytest_refund) (`--with ./python/pytest-retake` uses
-the plugin from the clone and builds its `retake-cli` dependency from source, which takes
-a minute or two the first time):
+its own take. `pip install pytest-retake` installs the plugin and the `retake` command.
+Replay the example suite in [`examples/pytest_refund`](examples/pytest_refund):
 
 ```sh
 env -u ANTHROPIC_API_KEY ANTHROPIC_MODEL=claude-haiku-5-5 \
   retake replay --takes-dir examples/pytest_refund/takes \
-  -- uv run --with anthropic --with pytest --with ./python/pytest-retake \
+  -- uv run --with anthropic --with pytest --with pytest-retake \
   pytest examples/pytest_refund
 ```
 
