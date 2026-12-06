@@ -24,8 +24,8 @@
 //! only: an ID quoted inside a prompt counts too, since replaying the test sends the same
 //! text, while values that merely look alike (numbers, words, short codes) never count.
 //!
-//! `resource` records (ADR 0003 item 9) will add the IDs they name; they are not
-//! recorded yet (see [`session_ids`]).
+//! The IDs named by `_session.take`'s `resource` records (ADR 0003 item 9) count too,
+//! whatever their shape.
 
 use crate::control::SESSION_TAKE;
 use crate::exchange::ResponseBody;
@@ -84,8 +84,8 @@ pub fn session_ids(take: &Take) -> BTreeSet<String> {
             ResponseBody::Withheld(_) => {}
         }
     }
-    // Hook: once takes carry `resource` records (ADR 0003 item 9), the IDs they name
-    // belong here too, whatever their shape.
+    // ADR 0007 item 12: resource IDs count whatever their shape.
+    ids.extend(take.resources.iter().map(|r| r.id.clone()));
     ids
 }
 
@@ -197,7 +197,11 @@ fn takes(dir: &Path, out: &mut Vec<PathBuf>) -> anyhow::Result<()> {
         let path = entry.path();
         if entry.file_type()?.is_dir() {
             takes(&path, out)?;
-        } else if path.extension().is_some_and(|e| e == "take") {
+        } else if path.extension().is_some_and(|e| e == "take")
+            && path
+                .file_name()
+                .is_some_and(|n| n != crate::resource::RESOURCE_TAKE)
+        {
             out.push(path);
         }
     }
@@ -270,6 +274,22 @@ mod tests {
                 "msg_01XFDUDYJgAACzvnptvVoYEL",
                 "toolu_01A09q90qw90lq917835lq9"
             ]
+        );
+    }
+
+    #[test]
+    fn resource_ids_count_whatever_their_shape() {
+        let text = r#"{"type":"header","format":1,"test_id":"_session","recorded_at":"2026-12-04T10:00:00.000Z"}
+{"type":"request","exchange":0,"provider":"anthropic","method":"POST","path":"/v1/files","headers":[]}
+{"type":"response","exchange":0,"status":200,"headers":[],"body_text":"uploaded"}
+{"type":"resource","exchange":0,"provider":"anthropic","kind":"file","id":"file_short","action":"created"}
+{"type":"footer","run_exit":0}
+"#;
+        let take = crate::take::jsonl::parse_bytes(text.as_bytes(), None).unwrap();
+        assert!(!is_id_like("file_short"));
+        assert_eq!(
+            session_ids(&take).into_iter().collect::<Vec<_>>(),
+            ["file_short"]
         );
     }
 

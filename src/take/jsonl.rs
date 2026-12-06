@@ -45,6 +45,13 @@
 //! {"type":"dropped","exchange":1,"retried_by":2}
 //! ```
 //!
+//! A server-side resource an exchange created or deleted (ADR 0003 item 9) gets a
+//! `resource` record after that exchange's records ([`crate::resource`]):
+//!
+//! ```text
+//! {"type":"resource","exchange":2,"provider":"anthropic","kind":"file","id":"file_011CNha8iCJcU1wXNR6q4V8w","action":"created"}
+//! ```
+//!
 //! Bodies that parse as JSON are stored as JSON values (`body`), so key order and
 //! whitespace are not preserved but values are, numbers included (serde_json's
 //! `arbitrary_precision` keeps their original text). Other UTF-8 bodies are stored as
@@ -77,6 +84,7 @@ use crate::exchange::{
 use crate::redact::Placeholders;
 use crate::redact::body::{BodyForm, MediaRange, UnscannedPart, Withheld};
 use crate::redact::policy::Policy;
+use crate::resource::{Action, Detected, ResourceRecord};
 use anyhow::{Context, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -154,6 +162,9 @@ enum Record {
         exchange: usize,
         retried_by: usize,
     },
+    /// A server-side resource an exchange created or deleted (ADR 0001 item 4,
+    /// [`crate::resource`]).
+    Resource(ResourceRecord),
     Footer {
         /// Absent in per-test takes; `null` when the run did not finish.
         #[serde(
@@ -459,6 +470,9 @@ pub struct JsonlTakeStore {
     /// `_blobs/` of the takes directory (ADR 0009 item 4); `None` finds it next to each
     /// take ([`BlobDir::near`]).
     blobs: Option<BlobDir>,
+    /// `_resource.take` of the takes directory (ADR 0002 item 8); `None` keeps no
+    /// worklist.
+    resource_take: Option<PathBuf>,
 }
 
 impl Default for JsonlTakeStore {
@@ -473,12 +487,16 @@ impl JsonlTakeStore {
         JsonlTakeStore {
             policy,
             blobs: None,
+            resource_take: None,
         }
     }
 
-    /// Blobs go to `<takes_dir>/_blobs` (ADR 0009 item 4).
+    /// Blobs go to `<takes_dir>/_blobs` (ADR 0009 item 4), and the resources of
+    /// recordings that do not become takes to `<takes_dir>/_resource.take` (ADR 0002
+    /// item 8).
     pub fn with_takes_dir(mut self, takes_dir: &Path) -> JsonlTakeStore {
         self.blobs = Some(BlobDir::of_takes_dir(takes_dir));
+        self.resource_take = Some(takes_dir.join(crate::resource::RESOURCE_TAKE));
         self
     }
 
@@ -591,6 +609,12 @@ impl JsonlTakeStore {
             placeholders: Arc::new(Mutex::new(Placeholders::default())),
             unscanned: Vec::new(),
             blobs: self.blob_dir(path),
+            resource_take: self.resource_take.clone(),
+            test_id: header
+                .test_id
+                .clone()
+                .unwrap_or_else(|| MAIN_TEST_ID.to_owned()),
+            resources: Vec::new(),
         };
         let allow = self
             .policy
@@ -619,14 +643,17 @@ pub struct JsonlTakeWriter {
     unscanned: Vec<StoredUnscanned>,
     /// Where parts stored unscanned go (ADR 0009 item 4).
     blobs: BlobDir,
+    /// Where this recording's resources go if it does not become a take.
+    resource_take: Option<PathBuf>,
+    test_id: String,
+    /// `resource` records written so far.
+    resources: Vec<ResourceRecord>,
 }
 
 impl JsonlTakeWriter {
     fn write_line(&mut self, record: &Record) -> anyhow::Result<()> {
         // Serialize first so a failure never leaves half a line behind.
-        let mut line = serde_json::to_vec(record)?;
-        check_schema(record)?;
-        line.push(b'\n');
+        let line = record_line(record)?;
         self.out.write_all(&line)?;
         Ok(())
     }
@@ -675,6 +702,27 @@ impl JsonlTakeWriter {
             headers: stored.headers,
             body: StoredBody::from_form(stored.body),
         })
+    }
+
+    /// ADR 0003 item 9: a recording that does not become a take first hands its
+    /// resources to `_resource.take`.
+    fn stash_resources(&self) -> anyhow::Result<()> {
+        let Some(file) = &self.resource_take else {
+            return Ok(());
+        };
+        let dir = file.parent().unwrap_or(Path::new(""));
+        let take = crate::resource::label(&self.path, dir);
+        let records: Vec<ResourceRecord> = crate::resource::net(&self.resources)
+            .into_iter()
+            .map(|mut r| {
+                r.take = Some(take.clone());
+                r.test_id = Some(self.test_id.clone());
+                r
+            })
+            .collect();
+        crate::resource::stash(file, &records)
+            .map(|_| ())
+            .with_context(|| format!("cannot save its resources to {}", file.display()))
     }
 
     fn response_headers(&self, headers: &Headers) -> Headers {
@@ -816,14 +864,55 @@ impl TakeWriter for JsonlTakeWriter {
         Ok(())
     }
 
+    fn resource(
+        &mut self,
+        exchange: ExchangeId,
+        found: &Detected,
+    ) -> anyhow::Result<Option<ResourceRecord>> {
+        anyhow::ensure!(
+            exchange.0 < self.next_exchange && !self.open_streams.contains(&exchange.0),
+            "exchange {} is not a completed exchange",
+            exchange.0
+        );
+        // Redacted like everything else (ADR 0005); an ID never looks like a secret.
+        let id = {
+            let policy = Arc::clone(&self.policy);
+            policy.text(&found.id, &mut self.placeholders())
+        };
+        let record = ResourceRecord {
+            exchange: Some(exchange.0),
+            provider: found.provider.prefix().to_owned(),
+            kind: found.kind.to_owned(),
+            id,
+            action: found.action,
+            take: None,
+            test_id: None,
+        };
+        self.write_line(&Record::Resource(record.clone()))?;
+        self.out.flush()?;
+        self.resources.push(record.clone());
+        let dir = self.resource_take.as_deref().and_then(Path::parent);
+        Ok(Some(ResourceRecord {
+            take: Some(crate::resource::label(
+                &self.path,
+                dir.unwrap_or(Path::new("")),
+            )),
+            test_id: Some(self.test_id.clone()),
+            ..record
+        }))
+    }
+
     fn discard(self: Box<Self>) -> anyhow::Result<()> {
+        let stashed = self.stash_resources();
         let JsonlTakeWriter { partial, out, .. } = *self;
         drop(out);
         std::fs::remove_file(&partial)
-            .with_context(|| format!("cannot remove {}", partial.display()))
+            .with_context(|| format!("cannot remove {}", partial.display()))?;
+        stashed
     }
 
     fn keep(mut self: Box<Self>) -> anyhow::Result<Leftover> {
+        self.stash_resources()?;
         self.out.flush()?;
         self.out.get_ref().sync_all()?;
         let findings = self.final_scan()?;
@@ -861,7 +950,9 @@ impl TakeWriter for JsonlTakeWriter {
         // `.partial` holding it is removed and the previous take stays.
         let findings = self.final_scan()?;
         if !findings.is_empty() {
+            let stashed = self.stash_resources();
             let _ = std::fs::remove_file(&self.partial);
+            stashed?;
             bail!(
                 "the final secret scan found {} match(es) the redaction missed ({}); the \
                  recording was discarded and the previous take kept",
@@ -872,6 +963,7 @@ impl TakeWriter for JsonlTakeWriter {
         Ok(Sealed {
             partial: self.partial.clone(),
             path: self.path.clone(),
+            resource_take: self.resource_take.clone(),
         })
     }
 }
@@ -897,6 +989,24 @@ fn header_record(header: &TakeHeader, allow_unscanned: Vec<String>) -> anyhow::R
         retake_version: Some(super::format::RETAKE_VERSION.to_owned()),
         allow_unscanned,
     })
+}
+
+/// The header record of `header` as a line, for files written outside a
+/// [`JsonlTakeWriter`] (`_resource.take`).
+pub fn header_line(header: &TakeHeader) -> anyhow::Result<Vec<u8>> {
+    record_line(&header_record(header, Vec::new())?)
+}
+
+/// A `resource` record as a line.
+pub fn resource_line(record: &ResourceRecord) -> anyhow::Result<Vec<u8>> {
+    record_line(&Record::Resource(record.clone()))
+}
+
+fn record_line(record: &Record) -> anyhow::Result<Vec<u8>> {
+    let mut line = serde_json::to_vec(record)?;
+    check_schema(record)?;
+    line.push(b'\n');
+    Ok(line)
 }
 
 /// Debug builds check every record written against `schema/take-v1.schema.json` (ADR
@@ -945,6 +1055,7 @@ fn parse(mut reader: impl BufRead, blobs: Option<&BlobDir>) -> anyhow::Result<Ta
     let mut requests: BTreeMap<usize, Request> = BTreeMap::new();
     let mut responses: BTreeMap<usize, PendingResponse> = BTreeMap::new();
     let mut dropped: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut resources = Vec::new();
     let mut footer = None;
     let mut allow_unscanned = Vec::new();
     let mut format = FORMAT_VERSION;
@@ -1101,6 +1212,20 @@ fn parse(mut reader: impl BufRead, blobs: Option<&BlobDir>) -> anyhow::Result<Ta
                     "line {number}: exchange {exchange} dropped twice"
                 );
             }
+            Record::Resource(r) => {
+                // Copied into `_resource.take` (`take` set): the exchange is in that
+                // take. Reaped marks name none.
+                match (r.action, r.exchange, &r.take) {
+                    (Action::Reaped, _, _) | (_, Some(_), Some(_)) => {}
+                    (_, Some(exchange), None) => anyhow::ensure!(
+                        responses.contains_key(&exchange),
+                        "line {number}: resource record names exchange {exchange}, which \
+                         has no response before it"
+                    ),
+                    (_, None, _) => bail!("line {number}: resource record without an exchange"),
+                }
+                resources.push(r);
+            }
             Record::Footer {
                 run_exit,
                 outcome,
@@ -1175,6 +1300,7 @@ fn parse(mut reader: impl BufRead, blobs: Option<&BlobDir>) -> anyhow::Result<Ta
         footer,
         unfinished_streams,
         dropped_exchanges,
+        resources,
     })
 }
 
@@ -1818,15 +1944,15 @@ mod tests {
         assert_eq!(take.exchanges.len(), 1);
 
         let unknown = format!(
-            "{OLD_HEADER}\n{{\"type\":\"resource\",\"exchange\":0}}\n{{\"type\":\"footer\",\"run_exit\":0}}\n"
+            "{OLD_HEADER}\n{{\"type\":\"lease\",\"exchange\":0}}\n{{\"type\":\"footer\",\"run_exit\":0}}\n"
         );
         let err = format!("{:#}", parse(unknown.as_bytes(), None).unwrap_err());
         assert!(
-            err.contains("line 2: unknown record type \"resource\""),
+            err.contains("line 2: unknown record type \"lease\""),
             "{err}"
         );
         // Even as an unterminated last line, an unknown type is refused, not dropped.
-        let cut = format!("{OLD_HEADER}\n{{\"type\":\"resource\"}}");
+        let cut = format!("{OLD_HEADER}\n{{\"type\":\"lease\"}}");
         assert!(parse(cut.as_bytes(), None).is_err());
     }
 
@@ -2076,6 +2202,89 @@ mod tests {
         w.discard().unwrap();
         assert!(!with_suffix(&path, ".partial").exists());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+    }
+
+    fn detected(id: &str, action: Action) -> Detected {
+        Detected {
+            provider: Provider::Anthropic,
+            kind: "file",
+            id: id.into(),
+            action,
+        }
+    }
+
+    #[test]
+    fn resource_records_follow_their_exchange_and_are_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t/x.take");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let store = JsonlTakeStore::default().with_takes_dir(dir.path());
+        let mut w = store.create(&path, &header(SystemTime::now())).unwrap();
+        let first = w.append(&exchange(0)).unwrap();
+        assert!(
+            w.resource(ExchangeId(1), &detected("file_a", Action::Created))
+                .is_err()
+        );
+        let r = w
+            .resource(first, &detected("file_a", Action::Created))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            r.take.as_deref(),
+            Some("t/x.take"),
+            "labelled for the summary"
+        );
+        w.finish(&TakeFooter::run_exit(0)).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let line: Value = serde_json::from_str(text.lines().nth(3).unwrap()).unwrap();
+        assert_eq!(
+            line,
+            serde_json::json!({"type": "resource", "exchange": 0, "provider": "anthropic",
+                "kind": "file", "id": "file_a", "action": "created"})
+        );
+        let take = store.load(&path).unwrap();
+        assert_eq!(take.resources.len(), 1);
+        assert_eq!(take.exchanges.len(), 1);
+        assert!(!dir.path().join(crate::resource::RESOURCE_TAKE).exists());
+
+        let head = r#"{"type":"header","format":1,"test_id":"_main","recorded_at":"2026-12-04T10:00:00.000Z"}"#;
+        let early = r#"{"type":"resource","exchange":0,"provider":"anthropic","kind":"file","id":"f","action":"created"}"#;
+        let bare = r#"{"type":"resource","provider":"anthropic","kind":"file","id":"f","action":"deleted"}"#;
+        for bad in [early, bare] {
+            let text = format!("{head}\n{bad}\n");
+            assert!(parse(text.as_bytes(), None).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn discarded_and_refused_recordings_hand_their_resources_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JsonlTakeStore::default().with_takes_dir(dir.path());
+        let worklist = dir.path().join(crate::resource::RESOURCE_TAKE);
+        let take = |name: &str, id: &str, deleted: bool| {
+            let mut w = store
+                .create(&dir.path().join(name), &header(SystemTime::now()))
+                .unwrap();
+            let e = w.append(&exchange(0)).unwrap();
+            w.resource(e, &detected(id, Action::Created)).unwrap();
+            if deleted {
+                let e = w.append(&exchange(1)).unwrap();
+                w.resource(e, &detected(id, Action::Deleted)).unwrap();
+            }
+            w
+        };
+        take("a.take", "file_a", false).discard().unwrap();
+        take("b.take", "file_b", true).discard().unwrap();
+        take("c.take", "file_c", false).keep().unwrap();
+        let (_, stashed) = crate::resource::read(&worklist).unwrap();
+        let got: Vec<(&str, Option<&str>)> = stashed
+            .iter()
+            .map(|r| (r.id.as_str(), r.take.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            [("file_a", Some("a.take")), ("file_c", Some("c.take"))]
+        );
     }
 
     #[test]

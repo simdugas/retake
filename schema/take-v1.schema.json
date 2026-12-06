@@ -8,7 +8,7 @@
   "properties": {
     "type": {
       "description": "The record type. Any other value refuses the take: a new record type always comes with a new format version.",
-      "enum": ["header", "request", "response", "event", "stream_end", "dropped", "footer"]
+      "enum": ["header", "request", "response", "event", "stream_end", "dropped", "resource", "footer"]
     }
   },
   "allOf": [
@@ -18,6 +18,7 @@
     { "if": { "properties": { "type": { "const": "event" } } }, "then": { "$ref": "#/$defs/event" } },
     { "if": { "properties": { "type": { "const": "stream_end" } } }, "then": { "$ref": "#/$defs/stream_end" } },
     { "if": { "properties": { "type": { "const": "dropped" } } }, "then": { "$ref": "#/$defs/dropped" } },
+    { "if": { "properties": { "type": { "const": "resource" } } }, "then": { "$ref": "#/$defs/resource" } },
     { "if": { "properties": { "type": { "const": "footer" } } }, "then": { "$ref": "#/$defs/footer" } }
   ],
   "$defs": {
@@ -236,6 +237,31 @@
         "exchange": { "$ref": "#/$defs/exchange" },
         "retried_by": { "description": "The exchange that retried it successfully.", "type": "integer", "minimum": 0 }
       }
+    },
+    "resource": {
+      "description": "A server-side resource (file, message batch, ...) that an exchange of the recording created or deleted (ADR 0001 item 4, ADR 0003 item 9), written after that exchange's records. Informational during replay (ADR 0007 item 17). In _resource.take, records copied from other takes also carry take and test_id, and retake reap marks resources it deleted that a committed take names with action reaped.",
+      "required": ["provider", "kind", "id", "action"],
+      "properties": {
+        "exchange": {
+          "description": "The exchange that created or deleted it: in this take, or in the take named by take. Required unless action is reaped.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "provider": { "description": "The provider's route prefix, e.g. anthropic.", "type": "string", "minLength": 1 },
+        "kind": { "description": "The resource kind, e.g. file or message_batch.", "type": "string", "minLength": 1 },
+        "id": { "description": "The provider's ID for the resource.", "type": "string", "minLength": 1 },
+        "action": {
+          "description": "created or deleted by the exchange; reaped: deleted by retake reap (only in _resource.take).",
+          "enum": ["created", "deleted", "reaped"]
+        },
+        "take": {
+          "description": "In _resource.take: the take the record was copied from, relative to the takes directory, with / separators.",
+          "type": "string"
+        },
+        "test_id": { "description": "In _resource.take: that take's test ID.", "type": "string" }
+      },
+      "if": { "properties": { "action": { "enum": ["created", "deleted"] } } },
+      "then": { "required": ["exchange"] }
     },
     "footer": {
       "description": "The last line of a finished take (ADR 0001 item 4). A take without one is incomplete and is not replayed. Shared takes (_main, _session) carry run_exit; per-test takes carry outcome.",

@@ -93,7 +93,7 @@ fn check_reports_broken_takes() {
     );
     // A status that is not a number, an unknown record type, no footer.
     let broken = good.replace("\"status\":200", "\"status\":\"200\"")
-        + "{\"type\":\"resource\",\"exchange\":0}\n";
+        + "{\"type\":\"lease\",\"exchange\":0}\n";
     write(&takes, "a/broken.take", &broken);
     write(&takes, "a/broken.take.partial", "");
     // A secret the current patterns catch, in an otherwise fine take.
@@ -114,7 +114,7 @@ fn check_reports_broken_takes() {
     let text = stdout(&out);
     for expected in [
         "/a/broken.take:3: error: schema: /status: \"200\" is not of type \"integer\"",
-        "/a/broken.take:4: error: format: unknown record type \"resource\"",
+        "/a/broken.take:4: error: format: unknown record type \"lease\"",
         "/a/broken.take.partial: warning: partial:",
         "/b/leak.take:3: error: secret: the current redaction patterns match (anthropic-api-key)",
         "/c/newer.take:1: error: format: recorded with format 2 by Retake 9.0.0",

@@ -103,6 +103,9 @@ pub struct ProxyState {
     pub takes: Arc<Takes>,
     /// Redaction and header allow-lists (ADR 0005).
     pub policy: Arc<Policy>,
+    /// `resource` records written while recording, for the run summary (ADR 0003
+    /// item 9), each naming its take.
+    pub resources: std::sync::Mutex<Vec<crate::resource::ResourceRecord>>,
 }
 
 impl ProxyState {
@@ -113,6 +116,7 @@ impl ProxyState {
             abandoned: AtomicBool::new(false),
             takes,
             policy,
+            resources: std::sync::Mutex::new(Vec::new()),
         }
     }
 }
@@ -538,7 +542,33 @@ async fn append(ctx: &RecordContext, exchange: Exchange) {
     let what = format!("{} {}", exchange.request.method, exchange.request.path);
     let status = exchange.response.status;
     let key = ctx.retry_key(&exchange.request);
-    match with_writer(&ctx.writer, move |w| w.append(&exchange)).await {
+    // ADR 0003 item 9: a resource it created or deleted is recorded right after it.
+    let found = crate::resource::detect(&exchange);
+    let appended = with_writer(&ctx.writer, move |w| {
+        let id = w.append(&exchange)?;
+        Ok((
+            id,
+            found
+                .map(|f| w.resource(id, &f))
+                .transpose()
+                .map(Option::flatten),
+        ))
+    })
+    .await;
+    let appended = appended.map(|(id, resource)| {
+        match resource {
+            Ok(Some(record)) => ctx
+                .state
+                .resources
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(record),
+            Ok(None) => {}
+            Err(e) => report_write_error(&ctx.state, &format!("{what} (resource record)"), &e),
+        }
+        id
+    });
+    match appended {
         Ok(id) => {
             bump(&counters.recorded);
             if let Some(key) = key {

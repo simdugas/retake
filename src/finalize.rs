@@ -47,9 +47,13 @@ fn display(path: &Path) -> String {
 /// The end-of-run step: renames (and removes) every pending take if `_session.take` and
 /// every dependent are among them, otherwise touches nothing and fails. `why` says, for
 /// a take that is not pending, what happened to its test in this run.
+///
+/// `resource_take` (ADR 0002 item 8) receives the resources of the recordings that are
+/// refused, and of takes removed.
 pub fn end_of_run(
     dependents: &[Dependent],
     pending: &[Pending],
+    resource_take: Option<&Path>,
     why: impl Fn(&Path) -> String,
 ) -> Outcome {
     let mut out = Outcome::default();
@@ -88,18 +92,36 @@ pub fn end_of_run(
         }
         out.lines
             .push("the new recordings stay as .partial files; `retake clean` removes them".into());
+        // ADR 0003 item 9: refused recordings hand their resources to `_resource.take`.
+        if let Some(file) = resource_take {
+            for p in pending {
+                if let Step::Rename(sealed) = &p.step
+                    && let Err(e) = crate::resource::stash_take(&sealed.partial, file)
+                {
+                    out.lines.push(format!(
+                        "could not save the resources of {}: {e:#}",
+                        display(&p.name)
+                    ));
+                }
+            }
+        }
         return out;
     }
     let mut done = 0;
     for p in pending {
         let result = match &p.step {
             Step::Rename(sealed) => sealed.commit(),
-            Step::Remove(path) => match std::fs::remove_file(path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    Err(anyhow::anyhow!("cannot remove {}: {e}", path.display()))
+            Step::Remove(path) => {
+                let stashed = resource_take.map_or(Ok(0), |file| {
+                    crate::resource::stash_superseded(path, None, file)
+                });
+                match std::fs::remove_file(path) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        Err(anyhow::anyhow!("cannot remove {}: {e}", path.display()))
+                    }
+                    _ => stashed.map(|_| ()),
                 }
-                _ => Ok(()),
-            },
+            }
         };
         match result {
             Ok(()) => done += 1,
@@ -184,6 +206,7 @@ pub fn from_disk(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Outcome> {
                 step: Step::Rename(Sealed {
                     path: dir.join(&name),
                     partial,
+                    resource_take: Some(dir.join(crate::resource::RESOURCE_TAKE)),
                 }),
                 name,
             }),
@@ -194,7 +217,8 @@ pub fn from_disk(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Outcome> {
             .map(|r| format!(".partial {r}"))
             .unwrap_or_else(|| "no .partial left by the run".to_owned())
     };
-    let result = end_of_run(&found.dependents, &pending, why);
+    let resource_take = dir.join(crate::resource::RESOURCE_TAKE);
+    let result = end_of_run(&found.dependents, &pending, Some(&resource_take), why);
     out.lines.extend(result.lines);
     out.failed = result.failed;
     if !out.failed {
@@ -228,7 +252,11 @@ mod tests {
         std::fs::write(&path, format!("old {name}")).unwrap();
         Pending {
             name: name.into(),
-            step: Step::Rename(Sealed { partial, path }),
+            step: Step::Rename(Sealed {
+                partial,
+                path,
+                resource_take: None,
+            }),
         }
     }
 
@@ -238,7 +266,7 @@ mod tests {
         let d = dir.path();
         let deps = [dependent("test_a"), dependent("test_b")];
         let mut pending = vec![sealed(d, SESSION_TAKE), sealed(d, "t.py/test_a.take")];
-        let out = end_of_run(&deps, &pending, |_| "not run".into());
+        let out = end_of_run(&deps, &pending, None, |_| "not run".into());
         assert!(out.failed);
         let text = out.lines.join("\n");
         assert!(
@@ -253,7 +281,7 @@ mod tests {
 
         // Without the session, nothing either.
         let only_tests = [sealed(d, "t.py/test_a.take"), sealed(d, "t.py/test_b.take")];
-        let out = end_of_run(&deps, &only_tests, |_| "refused".into());
+        let out = end_of_run(&deps, &only_tests, None, |_| "refused".into());
         assert!(out.failed);
         assert!(out.lines[1].contains("_session.take was not re-recorded: refused"));
 
@@ -263,7 +291,7 @@ mod tests {
             name: "t.py/gone.take".into(),
             step: Step::Remove(d.join("t.py/gone.take")),
         });
-        let out = end_of_run(&deps, &pending, |_| unreachable!());
+        let out = end_of_run(&deps, &pending, None, |_| unreachable!());
         assert!(!out.failed, "{:?}", out.lines);
         assert!(
             out.lines[0].starts_with("finalized 4 take(s)"),

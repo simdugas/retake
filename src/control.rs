@@ -674,6 +674,12 @@ impl Takes {
                             false,
                         )
                     } else {
+                        let resource_take = self.dir.join(crate::resource::RESOURCE_TAKE);
+                        if let Err(e) =
+                            crate::resource::stash_superseded(&path, None, &resource_take)
+                        {
+                            failures.push(format!("{e:#}"));
+                        }
                         match std::fs::remove_file(&path) {
                             Ok(()) => ("no requests; previous take removed".into(), false),
                             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -874,7 +880,9 @@ impl Takes {
                         .map_or("not run".to_owned(), |s| (*s).to_owned())
                 }
             };
-            let outcome = crate::finalize::end_of_run(dependents, &pending, why);
+            let resource_take = self.dir.join(crate::resource::RESOURCE_TAKE);
+            let outcome =
+                crate::finalize::end_of_run(dependents, &pending, Some(&resource_take), why);
             report.lines.extend(outcome.lines);
             report.failed |= outcome.failed;
         }
@@ -939,9 +947,13 @@ impl Takes {
                     })
                 } else if exchanges == 0 {
                     // ADR 0006 item 15: replaced on every recording run, here by nothing.
+                    let resource_take = self.dir.join(crate::resource::RESOURCE_TAKE);
                     writer
                         .discard()
-                        .and_then(|()| match std::fs::remove_file(&path) {
+                        .and_then(|()| {
+                            crate::resource::stash_superseded(&path, None, &resource_take)
+                        })
+                        .and_then(|_| match std::fs::remove_file(&path) {
                             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
                             _ => Ok(()),
                         })

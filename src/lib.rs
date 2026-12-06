@@ -12,6 +12,8 @@
 //!   streamed responses.
 //! - [`exchange`]: the data passed between the proxy, the take store and the matcher.
 //! - [`decompress`] (ADR 0009 item 10): decoding compressed responses while recording.
+//! - [`resource`] (ADR 0003 item 9): server-side resources created while recording,
+//!   `_resource.take`; [`reap`]: `retake reap`.
 //! - [`errors`] (ADR 0003 item 4): account and transient errors while recording.
 //! - [`take`] (ADR 0001–0003): take files, JSONL implementation in [`take::jsonl`].
 //! - [`matcher`] (ADR 0007, hooks for 0008): replay matching, in [`matcher::content`].
@@ -38,6 +40,7 @@ pub mod matcher;
 pub mod naming;
 pub mod proxy;
 pub mod redact;
+pub mod resource;
 pub mod schema;
 pub mod sse;
 pub mod staleness;

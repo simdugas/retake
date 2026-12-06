@@ -44,7 +44,9 @@ Blank lines are ignored. A schema validates one line at a time, so these rules, 
    - a `dropped` record refers to an exchange whose `response` came before it, at most
      once per exchange; both its `exchange` and its `retried_by` (the exchange that
      superseded it) name exchanges that exist, that is, have a `request` in the take;
-   - in a finished take, every `request` has a `response`.
+   - in a finished take, every `request` has a `response`;
+   - a `resource` record without `take` names, in `exchange`, an exchange whose
+     `response` came before it.
 4. **Blob references resolve** (ADR 0009 #5): every `{"blob": "sha256:…", "bytes": N,
    "media_type": …}` in a `request` or `response` record (as `body_blob`, in place of a
    base64 block's `data`, or in a `body_multipart` part) names a file
@@ -58,6 +60,35 @@ Rules a reader applies but that do not make a take invalid:
   stopped; it is not replayed;
 - a take without a footer may end with a cut-off line or a request without a response
   (a crash mid-write); these are dropped when reading.
+
+## Resource records and `_resource.take`
+
+A `resource` record notes a server-side resource an exchange created or deleted (ADR 0001
+item 4, ADR 0003 item 9). Retake writes one, right after the exchange's records, when a
+request to one of the endpoints below succeeds (2xx); the created ID is the response
+body's `id`, the deleted one the path's last segment.
+
+```text
+{"type":"resource","exchange":2,"provider":"anthropic","kind":"file","id":"file_011CNha8iCJcU1wXNR6q4V8w","action":"created"}
+{"type":"resource","exchange":4,"provider":"anthropic","kind":"file","id":"file_011CNha8iCJcU1wXNR6q4V8w","action":"deleted"}
+```
+
+| Provider | `kind` | Created by | Deleted by |
+|---|---|---|---|
+| `anthropic` | `file` | `POST /v1/files` | `DELETE /v1/files/{id}` |
+| `anthropic` | `message_batch` | `POST /v1/messages/batches` | `DELETE /v1/messages/batches/{id}` |
+
+A resource is outstanding when a record says it was `created` and none says it was
+`deleted` or `reaped`. Replay ignores these records (ADR 0007 item 17).
+
+`_resource.take` in the takes directory (ADR 0002 item 8) is a format-1 take holding only
+a header (`"test_id": "_resource"`) and `resource` records, without a footer, since it is
+appended to across runs. It receives the outstanding resources of recordings that are
+discarded or refused, of takes a new recording replaced or removed, and of `.partial`
+files `retake clean` removes; each such record also has `take` (where it came from,
+relative to the takes directory) and `test_id`, and its `exchange` refers to that take.
+`retake reap` removes the entries it settles, and marks resources it deleted that a
+committed take still names with `"action":"reaped"` (no `exchange`).
 
 ## Unknown content
 

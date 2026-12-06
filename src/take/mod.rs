@@ -169,6 +169,9 @@ pub struct Take {
     /// Exchanges marked dropped because a retry superseded them (ADR 0003 item 4). They
     /// are left out of [`Take::exchanges`].
     pub dropped_exchanges: usize,
+    /// `resource` records, in file order (ADR 0001 item 4). Informational during replay
+    /// (ADR 0007 item 17).
+    pub resources: Vec<crate::resource::ResourceRecord>,
 }
 
 /// Identifies an exchange within one [`TakeWriter`] (its exchange index).
@@ -283,6 +286,19 @@ pub trait TakeWriter: Send {
     /// Ends an open stream. No events may follow.
     fn end_stream(&mut self, stream: StreamId, end: &StreamEnd) -> anyhow::Result<()>;
 
+    /// Records that the completed exchange `exchange` created or deleted the server-side
+    /// resource `found` (ADR 0003 item 9), on disk before returning, redacted. Returns
+    /// the record as written, with `take` and `test_id` naming this take, for the run
+    /// summary; the default keeps no record.
+    fn resource(
+        &mut self,
+        exchange: ExchangeId,
+        found: &crate::resource::Detected,
+    ) -> anyhow::Result<Option<crate::resource::ResourceRecord>> {
+        let _ = (exchange, found);
+        Ok(None)
+    }
+
     /// Marks the completed exchange `dropped` as superseded by the successful retry
     /// `retry` (ADR 0003 item 4). Its records stay in the file; readers leave it out. No
     /// rewrite happens.
@@ -344,11 +360,18 @@ impl Leftover {
 pub struct Sealed {
     pub partial: PathBuf,
     pub path: PathBuf,
+    /// `_resource.take`, which receives the replaced take's outstanding resources.
+    pub resource_take: Option<PathBuf>,
 }
 
 impl Sealed {
-    /// Renames the `.partial` over the take.
+    /// Renames the `.partial` over the take. Resources the replaced take created and
+    /// did not delete, and that the new one does not name, go to `_resource.take` first,
+    /// so `retake reap` still finds them.
     pub fn commit(&self) -> anyhow::Result<()> {
+        if let Some(file) = &self.resource_take {
+            crate::resource::stash_superseded(&self.path, Some(&self.partial), file)?;
+        }
         std::fs::rename(&self.partial, &self.path).map_err(|e| {
             anyhow::anyhow!(
                 "cannot rename {} to {}: {e}",
