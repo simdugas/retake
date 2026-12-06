@@ -2,6 +2,9 @@
 name = "retake"
 version = "0.1.0"
 edition = "2024"
+# Minimum supported Rust version: let chains (stable in 1.88) in our code, and dependencies
+# (icu_*, encoding_rs) declare 1.88. CI tests this and the latest stable (ADR 0013 item 4).
+rust-version = "1.88"
 description = "Record real LLM API exchanges and replay them deterministically in tests"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/simdugas/retake"

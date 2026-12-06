@@ -24,7 +24,8 @@ it before writing code; accepted changes update the ADR in the same pull request
 
 ## Building and testing
 
-You need a recent stable Rust toolchain and [uv](https://docs.astral.sh/uv/) for the Python
+You need Rust 1.88 or later (the MSRV, `rust-version` in `Cargo.toml`), a C compiler (for
+`aws-lc-rs`), and [uv](https://docs.astral.sh/uv/) for the Python
 plugin.
 
 ```sh
