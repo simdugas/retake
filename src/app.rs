@@ -167,6 +167,12 @@ fn init(takes_dir: &Path) -> anyhow::Result<i32> {
     } else {
         eprintln!("retake: {} already ignores {line}", path.display());
     }
+    let line = crate::leftovers::RESOURCE_GITIGNORE_LINE;
+    if crate::leftovers::init_resource_take(path)? {
+        eprintln!("retake: added {line} to {}", path.display());
+    } else {
+        eprintln!("retake: {} already ignores {line}", path.display());
+    }
     let path = Path::new(".gitattributes");
     let cwd = std::env::current_dir()
         .map_err(|e| anyhow::anyhow!("cannot read the current directory: {e}"))?;
@@ -344,6 +350,15 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
     for line in &run.lines {
         eprintln!("retake: {line}");
     }
+    // ADR 0003 item 9: listed, never a reason to refuse the recording.
+    let resources = state
+        .resources
+        .lock()
+        .map(|r| r.clone())
+        .unwrap_or_default();
+    for line in crate::resource::summary(&resources) {
+        eprintln!("retake: {line}");
+    }
     let mut failed = write_errors > 0 || refused || run.failed;
     if refused {
         let kept = match &leftover {
@@ -505,7 +520,10 @@ fn has_any_take(dir: &Path) -> bool {
         let path = entry.path();
         match entry.file_type() {
             Ok(t) if t.is_dir() => has_any_take(&path),
-            Ok(_) => path.extension().is_some_and(|e| e == "take"),
+            Ok(_) => {
+                path.extension().is_some_and(|e| e == "take")
+                    && entry.file_name() != crate::resource::RESOURCE_TAKE
+            }
             Err(_) => false,
         }
     })

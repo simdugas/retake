@@ -746,6 +746,7 @@ mod tests {
             footer: Some(crate::take::TakeFooter::run_exit(0)),
             unfinished_streams: 0,
             dropped_exchanges: 0,
+            resources: Vec::new(),
             exchanges: exchanges
                 .into_iter()
                 .map(|(request, id)| Exchange {
@@ -1001,6 +1002,7 @@ mod rule_tests {
             footer: Some(crate::take::TakeFooter::run_exit(0)),
             unfinished_streams: 0,
             dropped_exchanges: 0,
+            resources: Vec::new(),
             exchanges: bodies
                 .iter()
                 .map(|(body, id)| Exchange {

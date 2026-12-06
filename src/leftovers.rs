@@ -10,6 +10,10 @@ pub const PARTIAL_SUFFIX: &str = ".take.partial";
 /// The line `retake init` adds to `.gitignore`.
 pub const GITIGNORE_LINE: &str = "*.take.partial";
 
+/// The `.gitignore` line for the reap worklist (ADR 0002 item 8): it describes the
+/// recording account's state, not test behaviour.
+pub const RESOURCE_GITIGNORE_LINE: &str = crate::resource::RESOURCE_TAKE;
+
 /// Every `*.take.partial` under `dir`, at any depth, sorted. A missing `dir` has none.
 pub fn partials(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     files_ending(dir, PARTIAL_SUFFIX)
@@ -57,6 +61,23 @@ pub fn clean(dir: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<
         )?;
     }
     for path in &found {
+        // ADR 0003 item 9: a leftover's resources stay findable by `retake reap`.
+        if !dry_run {
+            let file = dir.join(crate::resource::RESOURCE_TAKE);
+            match crate::resource::stash_take(path, &file) {
+                Ok(0) => {}
+                Ok(n) => writeln!(
+                    out,
+                    "retake: saved {n} resource record(s) of {} to {}",
+                    path.display(),
+                    file.display()
+                )?,
+                Err(e) => anyhow::bail!(
+                    "not removing {}: cannot save its resources: {e:#}",
+                    path.display()
+                ),
+            }
+        }
         remove(path, dry_run, out)?;
     }
     if !found.is_empty() {
@@ -148,6 +169,16 @@ pub fn init(gitignore: &Path) -> anyhow::Result<bool> {
         gitignore,
         "# Takes still being recorded or left behind by retake (`retake clean`)",
         GITIGNORE_LINE,
+    )
+}
+
+/// `retake init`: adds [`RESOURCE_GITIGNORE_LINE`] to `gitignore`. Returns whether it
+/// changed anything.
+pub fn init_resource_take(gitignore: &Path) -> anyhow::Result<bool> {
+    add_line(
+        gitignore,
+        "# Server-side resources left by recordings, for `retake reap`",
+        RESOURCE_GITIGNORE_LINE,
     )
 }
 

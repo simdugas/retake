@@ -19,8 +19,8 @@ pub const PREVIOUS: Option<u32> = None;
 /// The Retake version doing the reading and writing.
 pub const RETAKE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The record types of the current format (ADR 0001 item 4, minus `resource`, which is
-/// not written yet). Any other type refuses the take (ADR 0011 item 2).
+/// The record types of the current format (ADR 0001 item 4). Any other type refuses the
+/// take (ADR 0011 item 2).
 pub const RECORD_TYPES: &[&str] = &[
     "header",
     "request",
@@ -28,6 +28,7 @@ pub const RECORD_TYPES: &[&str] = &[
     "event",
     "stream_end",
     "dropped",
+    "resource",
     "footer",
 ];
 
@@ -116,10 +117,11 @@ mod tests {
 
     #[test]
     fn names_unknown_record_types_only() {
-        let msg = unknown_record_type(br#"{"type":"resource","id":"x"}"#).unwrap();
-        assert!(msg.starts_with("unknown record type \"resource\""), "{msg}");
+        let msg = unknown_record_type(br#"{"type":"lease","id":"x"}"#).unwrap();
+        assert!(msg.starts_with("unknown record type \"lease\""), "{msg}");
         assert!(msg.contains("upgrade Retake"), "{msg}");
         assert_eq!(unknown_record_type(br#"{"type":"footer"}"#), None);
+        assert_eq!(unknown_record_type(br#"{"type":"resource"}"#), None);
         assert_eq!(unknown_record_type(br#"{"type":3}"#), None);
         assert_eq!(unknown_record_type(b"not json"), None);
     }

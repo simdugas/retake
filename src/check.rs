@@ -200,6 +200,18 @@ fn check_take(path: &Path, policy: &Arc<Policy>, blobs: &BlobDir, findings: &mut
         Ok(t) => t,
         Err(e) => return add(None, Severity::Error, "structure", format!("{e:#}")),
     };
+    // ADR 0002 item 8: the reap worklist holds a header and `resource` records only,
+    // and has no footer, since it is appended to across runs.
+    if path
+        .file_name()
+        .is_some_and(|n| n == crate::resource::RESOURCE_TAKE)
+    {
+        if !take.exchanges.is_empty() || take.footer.is_some() || take.dropped_exchanges > 0 {
+            let msg = "holds records other than resource records".to_owned();
+            add(None, Severity::Error, "structure", msg);
+        }
+        return;
+    }
     let Some(footer) = &take.footer else {
         let msg = "no footer record; re-record it or repair the file".to_owned();
         return add(None, Severity::Error, "incomplete", msg);

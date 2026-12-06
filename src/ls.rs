@@ -71,6 +71,11 @@ pub fn list(dir: &Path, now: SystemTime) -> anyhow::Result<Listing> {
     };
     let mut paths = list(".take")?;
     paths.extend(list(".take.zst")?);
+    // The reap worklist (ADR 0002 item 8) is not a recording; `retake reap` lists it.
+    paths.retain(|p| {
+        p.file_name()
+            .is_none_or(|n| n != crate::resource::RESOURCE_TAKE)
+    });
     paths.sort();
     let takes = paths
         .iter()

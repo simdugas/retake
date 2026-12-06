@@ -25,7 +25,8 @@ pub enum Command {
     Replay(ReplayArgs),
     /// Remove leftover `.partial` files (takes left behind by a crash, a refused
     /// recording or an unfinished end-of-run finalization) under the takes directory,
-    /// listing each one.
+    /// listing each one. Only deletes local files; their server-side resources are
+    /// first saved to `_resource.take` for `retake reap`.
     Clean(CleanArgs),
     /// Finish a recording run that crashed while `_session.take` had dependents: rename
     /// the `.partial` files it left (completing `_session.take.partial`) if every
@@ -46,7 +47,8 @@ pub enum Command {
     /// their meaning. Every take this Retake reads is in format 1, the only format so
     /// far, so there is nothing to rewrite yet.
     Upgrade(UpgradeArgs),
-    /// Set up a project for Retake: add `*.take.partial` to `.gitignore` and mark the
+    /// Set up a project for Retake: add `*.take.partial` and `_resource.take` to
+    /// `.gitignore` and mark the
     /// takes directory's `_blobs/` files as binary in `.gitattributes`, both in the current
     /// directory (creating them if needed). Running it again changes nothing.
     Init(InitArgs),

@@ -620,6 +620,7 @@ fn init_adds_partials_to_gitignore_once() {
     }
     let text = std::fs::read_to_string(dir.path().join(".gitignore")).unwrap();
     assert_eq!(text.matches("*.take.partial").count(), 1, "{text}");
+    assert_eq!(text.matches("\n_resource.take\n").count(), 1, "{text}");
     let text = std::fs::read_to_string(dir.path().join(".gitattributes")).unwrap();
     assert_eq!(
         text.matches("tests/takes/_blobs/** binary").count(),
