@@ -1,0 +1,24 @@
+# Retake reads this file from the current directory: run retake from
+# examples/pytest_docs (see README.md).
+
+# Redaction: the ticket token the agent sends is an internal secret. It is replaced by
+# <redacted:acme-ticket:N> before any byte is written to a take.
+[[redact.patterns]]
+name  = "acme-ticket"
+regex = 'ACME-TKT-[0-9a-f]{16}'
+
+# Normalization: values that change on every run. Rules run at replay time on both the
+# recorded and the incoming request.
+[match.builtins]
+# The request ID in the system prompt is a UUID: the `uuid` built-in (on by default)
+# covers it. The `Received:` time in the system prompt is covered by `iso-timestamp`,
+# which by default skips user messages; the ticket header puts its opening time in the
+# user message, so widen it to the whole body.
+iso-timestamp = { select = "all" }
+
+[[match.rules]]
+# The trace ID has no built-in.
+name    = "trace-id"
+select  = "system"
+pattern = 'trace-[0-9a-f]{16}'
+replace = "TRACE"
