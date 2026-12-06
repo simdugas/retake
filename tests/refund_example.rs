@@ -7,8 +7,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const MODEL: &str = "claude-haiku-5-5";
-const FINAL_ANSWER: &str = "I refunded half of order 100: $40.00 (4000 cents) of its $80.00 total.";
-const EXCHANGES: usize = 3;
 
 /// The `refund` example binary, built next to `retake`. `cargo test` builds examples,
 /// but `cargo test --test refund_example` does not, so build it if it is missing.
@@ -59,21 +57,31 @@ fn refund_example_replays_from_committed_take() {
     eprintln!("--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}");
 
     assert_eq!(out.status.code(), Some(0), "retake replay exit status");
-    let summary = format!(
-        "retake: replayed {EXCHANGES} exchange(s) from {}",
-        takes_dir.join("_main.take").display()
-    );
+    // The exchange count and the model's wording depend on the recording; a re-recorded
+    // take still replays every exchange and refunds the same amount.
     let summary_line = stderr
         .lines()
         .find(|l| l.starts_with("retake: replayed "))
         .expect("replay summary line");
-    assert_eq!(
-        summary_line, summary,
-        "every exchange replayed, none unmatched or exhausted"
+    let prefix = "retake: replayed ";
+    let suffix = format!(
+        " exchange(s) from {}",
+        takes_dir.join("_main.take").display()
+    );
+    assert!(
+        summary_line.starts_with(prefix)
+            && summary_line.ends_with(&suffix)
+            && summary_line[prefix.len()..summary_line.len() - suffix.len()]
+                .parse::<usize>()
+                .is_ok(),
+        "every exchange replayed, none unmatched or exhausted: {summary_line}"
     );
     assert!(
         !stderr.contains("never requested"),
         "every recorded exchange was used"
     );
-    assert!(stdout.contains(FINAL_ANSWER), "final answer in output");
+    assert!(
+        stdout.contains("order 100 refunded 4000 cents"),
+        "the agent refunded half of the order"
+    );
 }
