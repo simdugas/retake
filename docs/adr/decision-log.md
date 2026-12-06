@@ -275,3 +275,17 @@ All matcher decisions captured in ADR 0008.
 | BC6 | Media rule ranges | Any type in the written range matches (`image/*` covers png and jpeg) | Accepted |
 | BC7 | `.gitattributes` for blobs | `retake init` marks `_blobs/` files as binary | Accepted → ADR 0009 #4 |
 | R1 | Command deleting leftover provider resources | `retake reap` (was `retake cleanup`), kept distinct from `retake clean`, which only deletes local files; `clean --all` / `--provider` rejected | Accepted → ADR 0002, 0003, 0007 |
+
+## Release planning — Round 1 (2026-12-05)
+
+Planning only: nothing is published until the owner says so.
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| P1 | Getting the binary | GitHub Releases (cargo-dist, shell installer, Homebrew tap) + PyPI wheel bundling the binary (maturin) that `pytest-retake` depends on + `cargo install` | Accepted → ADR 0013 |
+| P2 | Platforms | macOS (arm64, x86_64), Linux (x86_64, arm64, musl); Windows later | Accepted → ADR 0013 |
+| P3 | Versions | One shared number for Retake and pytest-retake, starting 0.1.0 | Accepted → ADR 0013 |
+| P4 | Docs and schema host | mdBook on GitHub Pages; schemas at stable URLs there; README shortened | Accepted → ADR 0013 |
+| P5 | Release process | Tag-triggered CI, trusted publishing (no tokens), CHANGELOG release notes | Accepted → ADR 0013 |
+| P6 | Before going public | History secret scan, SECURITY.md, CONTRIBUTING.md, MSRV, CI green; then public on the owner's word | Accepted → ADR 0013 |
+| P7 | Rust versions in CI | Test both the MSRV and latest stable | Accepted → ADR 0013 |
