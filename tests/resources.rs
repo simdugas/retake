@@ -263,6 +263,7 @@ async fn leftover_upload_is_listed_then_reaped_with_yes_only() {
     assert!(stderr(&out).contains("pass --yes"), "{}", stderr(&out));
     assert!(received(&upstream, "DELETE", "/v1/files").await.is_empty());
 
+    let committed = std::fs::read(work.join("takes/_main.take")).unwrap();
     let out = reap(&upstream.uri(), work, &["--yes"]);
     assert_eq!(out.status.code(), Some(0));
     assert!(
@@ -271,6 +272,11 @@ async fn leftover_upload_is_listed_then_reaped_with_yes_only() {
         stderr(&out)
     );
     assert!(stderr(&out).contains("reaped 1 of 1"), "{}", stderr(&out));
+    // RR2: reap never modifies committed takes; its status lives in `_resource.take`.
+    assert_eq!(
+        std::fs::read(work.join("takes/_main.take")).unwrap(),
+        committed
+    );
     let deletes = upstream.received_requests().await.unwrap();
     let delete = deletes
         .iter()
@@ -455,7 +461,11 @@ async fn reap_asks_before_deleting() {
     };
     stash(&worklist, &[record]).unwrap();
     let upstream = provider().await;
-    let client = retake::reap::Client::new(upstream.uri(), Some(FAKE_KEY.into())).unwrap();
+    let client = retake::reap::Client::new(
+        upstream.uri(),
+        Some(retake::reap::Credential::ApiKey(FAKE_KEY.into())),
+    )
+    .unwrap();
     let options = retake::reap::Options {
         dry_run: false,
         assume_yes: false,
@@ -487,4 +497,90 @@ async fn reap_asks_before_deleting() {
         ["/v1/files/file_up9"]
     );
     assert!(!worklist.exists(), "nothing left on the worklist");
+}
+
+/// RR4: a batch that is still cancelling stays outstanding and reap exits 1.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_still_cancelling_fails_the_reap_until_it_ends() {
+    let work = tempfile::tempdir().unwrap();
+    let work = work.path();
+    let upstream = provider().await;
+    let out = record(&upstream.uri(), work, "batch b ''\n");
+    assert_eq!(out.status.code(), Some(0));
+
+    let busy = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .and(path("/v1/messages/batches/msgbatch_1"))
+        .respond_with(ResponseTemplate::new(400))
+        .expect(2)
+        .mount(&busy)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages/batches/msgbatch_1/cancel"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&busy)
+        .await;
+    let out = reap(&busy.uri(), work, &["--yes"]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = stderr(&out);
+    assert!(
+        err.contains("message_batch msgbatch_1: cancelled but still processing"),
+        "{err}"
+    );
+    assert!(err.contains("run `retake reap` again later"), "{err}");
+    assert!(err.contains("reaped 0 of 1"), "{err}");
+    busy.verify().await;
+
+    // Once it has ended, the next reap deletes it.
+    let ended = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .and(path("/v1/messages/batches/msgbatch_1"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&ended)
+        .await;
+    let out = reap(&ended.uri(), work, &["--yes"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    ended.verify().await;
+}
+
+/// RR5: without ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN is sent as a bearer token.
+#[tokio::test(flavor = "multi_thread")]
+async fn reap_uses_the_auth_token_when_there_is_no_api_key() {
+    let work = tempfile::tempdir().unwrap();
+    let work = work.path();
+    let upstream = provider().await;
+    let out = record(&upstream.uri(), work, "upload u ''\n");
+    assert_eq!(out.status.code(), Some(0));
+
+    // Neither set: refused before anything is sent.
+    let reaper = MockServer::start().await;
+    let mut cmd = retake(&reaper.uri(), work, "");
+    cmd.env_remove("ANTHROPIC_API_KEY");
+    let out = run(cmd.args(["reap", "--yes", "--takes-dir", "takes"]));
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("ANTHROPIC_AUTH_TOKEN"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(reaper.received_requests().await.unwrap().is_empty());
+
+    Mock::given(method("DELETE"))
+        .and(path("/v1/files/file_up1"))
+        .and(header("authorization", "Bearer retake-test-token-not-real"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&reaper)
+        .await;
+    let mut cmd = retake(&reaper.uri(), work, "");
+    cmd.env_remove("ANTHROPIC_API_KEY");
+    let out = run(cmd
+        .args(["reap", "--yes", "--takes-dir", "takes"])
+        .env("ANTHROPIC_AUTH_TOKEN", "retake-test-token-not-real"));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    reaper.verify().await;
+    let requests = reaper.received_requests().await.unwrap();
+    assert!(requests[0].headers.get("x-api-key").is_none());
 }

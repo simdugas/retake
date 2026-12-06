@@ -6,11 +6,12 @@
 //! `_resource.take` ([`crate::resource`]). Only IDs found in those records are ever
 //! deleted. A resource the provider no longer has (404) counts as reaped. A message
 //! batch still processing refuses deletion: reap cancels it and tries once more; if it
-//! is still cancelling, it stays on the worklist for the next `retake reap`.
+//! is still cancelling, it stays on the worklist and reap exits 1 (decision RR4).
+//! Credentials are `ANTHROPIC_API_KEY`, else `ANTHROPIC_AUTH_TOKEN` (RR5).
 //!
-//! Afterwards `_resource.take` keeps only what is still outstanding, plus `reaped` marks
-//! for resources deleted here that a committed take names, so they are not listed again
-//! until that take is re-recorded. `retake clean`, by contrast, only deletes local files.
+//! Committed takes are never modified (RR2). Afterwards `_resource.take` keeps only what
+//! is still outstanding, plus `reaped` marks for resources deleted here that a committed
+//! take names, so they are not listed again until that take is re-recorded. `retake clean`, by contrast, only deletes local files.
 
 use crate::resource::{self, Action, Endpoint, ResourceRecord};
 use std::collections::BTreeSet;
@@ -123,16 +124,44 @@ impl Reaped {
     }
 }
 
+/// The user's own Anthropic credentials, as the SDK takes them (decision RR5).
+#[derive(Clone, PartialEq, Eq)]
+pub enum Credential {
+    /// `ANTHROPIC_API_KEY`, sent as `x-api-key`.
+    ApiKey(String),
+    /// `ANTHROPIC_AUTH_TOKEN`, sent as `authorization: Bearer`.
+    AuthToken(String),
+}
+
+impl std::fmt::Debug for Credential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Credential::ApiKey(_) => f.write_str("ApiKey(..)"),
+            Credential::AuthToken(_) => f.write_str("AuthToken(..)"),
+        }
+    }
+}
+
+impl Credential {
+    /// The API key if set and not empty, else the auth token if set and not empty.
+    pub fn from_env(api_key: Option<String>, auth_token: Option<String>) -> Option<Credential> {
+        let set = |v: Option<String>| v.filter(|v| !v.trim().is_empty());
+        set(api_key)
+            .map(Credential::ApiKey)
+            .or_else(|| set(auth_token).map(Credential::AuthToken))
+    }
+}
+
 /// Where and how reap talks to the provider.
 pub struct Client {
     http: reqwest::Client,
     /// Anthropic base URL, without a trailing `/`.
     pub anthropic: String,
-    api_key: Option<String>,
+    credential: Option<Credential>,
 }
 
 impl Client {
-    pub fn new(anthropic: String, api_key: Option<String>) -> anyhow::Result<Client> {
+    pub fn new(anthropic: String, credential: Option<Credential>) -> anyhow::Result<Client> {
         let http = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(60))
@@ -141,22 +170,23 @@ impl Client {
         Ok(Client {
             http,
             anthropic,
-            api_key,
+            credential,
         })
     }
 
     async fn send(&self, (method, path): (&str, &str), id: &str) -> Result<u16, String> {
         let url = format!("{}{}", self.anthropic, resource::fill(path, id));
         let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
-        let key = self.api_key.as_deref().unwrap_or_default();
-        let resp = self
+        let mut request = self
             .http
             .request(method, &url)
-            .header("x-api-key", key)
-            .header("anthropic-version", ANTHROPIC_VERSION)
-            .send()
-            .await
-            .map_err(|e| format!("{e}"))?;
+            .header("anthropic-version", ANTHROPIC_VERSION);
+        request = match &self.credential {
+            Some(Credential::ApiKey(key)) => request.header("x-api-key", key),
+            Some(Credential::AuthToken(token)) => request.bearer_auth(token),
+            None => request,
+        };
+        let resp = request.send().await.map_err(|e| format!("{e}"))?;
         Ok(resp.status().as_u16())
     }
 
@@ -180,8 +210,8 @@ impl Client {
                     Ok(200..=299) => Reaped::Deleted,
                     Ok(404) => Reaped::AlreadyGone,
                     Ok(_) => Reaped::Pending(
-                        "cancelled; it can be deleted once it has ended, by running \
-                         `retake reap` again"
+                        "cancelled but still processing, so not deleted yet; run \
+                         `retake reap` again later"
                             .into(),
                     ),
                     Err(why) => Reaped::Failed(why),
@@ -207,7 +237,8 @@ pub struct Options {
     pub interactive: bool,
 }
 
-/// `retake reap`. Returns the exit code: 1 when a deletion failed.
+/// `retake reap`. Returns the exit code: 1 when a resource is still outstanding
+/// afterwards (a deletion failed, or a batch is still cancelling, decision RR4).
 pub async fn run(
     dir: &Path,
     client: &Client,
@@ -239,8 +270,11 @@ pub async fn run(
         writeln!(out, "retake: dry run; nothing deleted")?;
         return Ok(0);
     }
-    if client.api_key.as_deref().is_none_or(str::is_empty) {
-        anyhow::bail!("ANTHROPIC_API_KEY is not set; reap deletes with your own API key");
+    if client.credential.is_none() {
+        anyhow::bail!(
+            "neither ANTHROPIC_API_KEY nor ANTHROPIC_AUTH_TOKEN is set; reap deletes with \
+             your own credentials"
+        );
     }
     match crate::guard::decide(true, options.assume_yes, options.interactive) {
         crate::guard::Decision::Proceed => {}
@@ -261,7 +295,7 @@ pub async fn run(
         }
     }
     let mut settled = BTreeSet::new();
-    let mut failed = 0;
+    let (mut failed, mut pending) = (0, 0);
     for entry in &plan.outstanding {
         let r = &entry.record;
         let what = format!("{} {}", r.kind, r.id);
@@ -273,7 +307,10 @@ pub async fn run(
         match &result {
             Reaped::Deleted => writeln!(out, "retake: deleted {what}")?,
             Reaped::AlreadyGone => writeln!(out, "retake: {what} was already deleted (404)")?,
-            Reaped::Pending(why) => writeln!(out, "retake: {what}: {why}")?,
+            Reaped::Pending(why) => {
+                pending += 1;
+                writeln!(out, "retake: {what}: {why}")?
+            }
             Reaped::Failed(why) => {
                 failed += 1;
                 writeln!(out, "retake: could not delete {what}: {why}")?
@@ -290,7 +327,13 @@ pub async fn run(
         settled.len(),
         plan.outstanding.len()
     )?;
-    Ok(i32::from(failed > 0))
+    if pending > 0 {
+        writeln!(
+            out,
+            "retake: {pending} batch(es) still cancelling; run `retake reap` again later"
+        )?;
+    }
+    Ok(i32::from(failed + pending > 0))
 }
 
 /// Rewrites `_resource.take`: what is still outstanding, deletions that settle a
@@ -332,6 +375,24 @@ fn compact(dir: &Path, plan: &Plan, settled: &BTreeSet<Key>) -> anyhow::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credentials_prefer_the_api_key_and_skip_empty_values() {
+        let c = |k: Option<&str>, t: Option<&str>| {
+            Credential::from_env(k.map(Into::into), t.map(Into::into))
+        };
+        assert_eq!(
+            c(Some("k"), Some("t")),
+            Some(Credential::ApiKey("k".into()))
+        );
+        assert_eq!(
+            c(Some(""), Some("t")),
+            Some(Credential::AuthToken("t".into()))
+        );
+        assert_eq!(c(None, Some("t")), Some(Credential::AuthToken("t".into())));
+        assert_eq!(c(None, Some(" ")), None);
+        assert_eq!(format!("{:?}", c(Some("secret"), None)), "Some(ApiKey(..))");
+    }
 
     #[test]
     fn ids_must_be_one_plain_path_segment() {

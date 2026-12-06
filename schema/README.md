@@ -87,8 +87,9 @@ appended to across runs. It receives the outstanding resources of recordings tha
 discarded or refused, of takes a new recording replaced or removed, and of `.partial`
 files `retake clean` removes; each such record also has `take` (where it came from,
 relative to the takes directory) and `test_id`, and its `exchange` refers to that take.
-`retake reap` removes the entries it settles, and marks resources it deleted that a
-committed take still names with `"action":"reaped"` (no `exchange`).
+`retake reap` never modifies committed takes: it removes the entries it settles from
+`_resource.take`, and marks resources it deleted that a committed take still names with
+`"action":"reaped"` (no `exchange`) there.
 
 ## Unknown content
 
