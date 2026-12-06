@@ -5,25 +5,23 @@
 # The site serves the latest release, so the guide and the schemas match what users
 # install from crates.io and PyPI:
 #
-# - Pushing a release tag `vX.Y.Z` deploys that tag. Pre-release tags (`vX.Y.Z-rc.1`) do
-#   not trigger this workflow, and a tag older than the newest release tag (a patch to an
-#   older line) builds but does not deploy.
-# - Running it by hand (workflow_dispatch) on the newest release tag redeploys it; on a
-#   branch it only builds, a dry run that deploys nothing.
+# - release.yml calls this workflow (workflow_call) as its last job, after the GitHub
+#   Release is created behind the `release` environment's approval, so the site never
+#   gets ahead of an approved release. A called workflow sees the caller's context:
+#   github.ref is the pushed tag and github.repository the caller's repository, so the
+#   checks below apply unchanged. Pre-release tags (`vX.Y.Z-rc.1`), and a tag older than
+#   the newest release tag (a patch to an older line), build but do not deploy.
+# - Running it by hand (workflow_dispatch) on the newest release tag redeploys it without
+#   rerunning the release; on a branch it only builds, a dry run that deploys nothing.
 #
 # Only the `deploy` job deploys, and only in simdugas/retake, so forks never deploy. It
 # needs Pages enabled with "GitHub Actions" as the source, and the `github-pages`
 # environment must allow `v*` tags (CONTRIBUTING.md, "Releasing").
-#
-# Separate from release.yml: the site can be redeployed without rerunning a release, and
-# the `release` environment's reviewer does not gate it.
 
 name: Pages
 
 on:
-  push:
-    tags:
-      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_call:
   workflow_dispatch:
 
 permissions: {}

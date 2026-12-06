@@ -6,9 +6,10 @@
 # - Running it by hand (workflow_dispatch, any branch) is a dry run: it builds and checks
 #   everything and uploads the results as workflow artifacts, and publishes nothing.
 #
-# Only the `host` and `publish-*` jobs publish, and each requires `publishing == 'true'`:
-# a push of a `v*` tag in simdugas/retake. They also run in the `release` environment, so
-# a required reviewer on that environment gates everything public, the GitHub Release
+# Only the `host`, `publish-*` and `pages` jobs publish, and each requires
+# `publishing == 'true'`: a push of a `v*` tag in simdugas/retake. `host` and `publish-*`
+# run in the `release` environment, and `pages` (the guide, pages.yml) needs `host`, so a
+# required reviewer on that environment gates everything public, the GitHub Release
 # included.
 #
 # The binaries, the shell installer and the Homebrew formula come from cargo-dist
@@ -419,3 +420,18 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: dist/
+
+  # Publishes: deploys the guide to GitHub Pages (pages.yml), after the GitHub Release, so
+  # the site and the schema `$id`s match the approved release. pages.yml repeats the
+  # repository check and deploys only the newest release tag; its deploy job runs in the
+  # `github-pages` environment. The permissions are those its jobs need.
+  pages:
+    needs: [plan, host]
+    if: needs.plan.outputs.publishing == 'true'
+    permissions:
+      contents: read # pages.yml build: check out the tag
+      pages: write # pages.yml deploy: deploy to Pages
+      id-token: write # pages.yml deploy: OIDC token for deploy-pages
+    # `./` runs pages.yml from the caller's commit. actionlint (1.7.12) rejects the newer
+    # `$/` self-repository syntax that zizmor suggests.
+    uses: ./.github/workflows/pages.yml # zizmor: ignore[self-repository]
