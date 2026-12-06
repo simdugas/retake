@@ -18,31 +18,43 @@ SDK honours `ANTHROPIC_BASE_URL`, and a pytest plugin gives every test its own t
 Secrets matching a configured pattern are redacted before any byte is written to disk.
 Content Retake cannot scan is never written unless you opt in with `--allow-unscanned`.
 
-Retake supports the Anthropic Messages API on macOS and Linux. It is early: it has not
-had a release yet (see [Installation](docs/guide/src/installation.md)).
+Retake supports the Anthropic Messages API on macOS and Linux. It is early; see
+[Status](docs/guide/src/introduction.md#status).
 
 ## Quick start
 
-Build Retake and the example agent from a clone of this repository (Rust 1.88 or later
-and a C compiler):
+Install Retake:
 
 ```sh
-cargo build --bins --examples
+cargo install --locked retake
+```
+
+`pip install retake-cli`, a shell installer and prebuilt archives also work; see
+[Installation](docs/guide/src/installation.md).
+
+The example agents live in this repository, so clone it to try them (building them needs
+Rust 1.88 or later and a C compiler):
+
+```sh
+git clone https://github.com/simdugas/retake
+cd retake
 ```
 
 **Replay** the committed take of [`examples/refund`](examples/refund/main.rs), an agent
-that uses tools to look up and refund an order. No API key, no network:
+that uses tools to look up and refund an order. No API key, and no request reaches the
+API (the first `cargo run` downloads and compiles the example's dependencies):
 
 ```sh
 env -u ANTHROPIC_API_KEY ANTHROPIC_MODEL=claude-haiku-5-5 \
-  ./target/debug/retake replay --takes-dir examples/refund -- ./target/debug/examples/refund
+  retake replay --takes-dir examples/refund -- cargo run -q --example refund
 ```
 
 ```text
 > refund half of order 100
 ...
-> I refunded half of order 100: $40.00 (4000 cents) of its $80.00 total. The order had no previous refunds.
+> Order 100 has been refunded half its total: $40.00 (4000 cents) of the $80.00 order. It had no prior refunds.
 retake: replayed 3 exchange(s) from examples/refund/_main.take
+retake: matches: 3 exact, 0 with rules
 ```
 
 A request that differs from the recording (try `ANTHROPIC_MODEL=claude-sonnet-5-5`) gets
@@ -52,15 +64,19 @@ an error that names the difference, and the run exits non-zero.
 
 ```sh
 ANTHROPIC_API_KEY=... ANTHROPIC_MODEL=claude-haiku-5-5 \
-  ./target/debug/retake record --takes-dir my-takes -- ./target/debug/examples/refund
+  retake record --takes-dir my-takes -- cargo run -q --example refund
 ```
 
 **pytest:** with the [`pytest-retake`](python/pytest-retake) plugin, each test case gets
-its own take. Replay the example suite in [`examples/pytest_refund`](examples/pytest_refund):
+its own take. In your own project, `pip install pytest-retake` installs the plugin and
+the `retake` command. To replay the example suite in
+[`examples/pytest_refund`](examples/pytest_refund) (`--with ./python/pytest-retake` uses
+the plugin from the clone and builds its `retake-cli` dependency from source, which takes
+a minute or two the first time):
 
 ```sh
 env -u ANTHROPIC_API_KEY ANTHROPIC_MODEL=claude-haiku-5-5 \
-  ./target/debug/retake replay --takes-dir examples/pytest_refund/takes \
+  retake replay --takes-dir examples/pytest_refund/takes \
   -- uv run --with anthropic --with pytest --with ./python/pytest-retake \
   pytest examples/pytest_refund
 ```
