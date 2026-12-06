@@ -1,6 +1,6 @@
 # 0013. Release and distribution
 
-- Status: Accepted (plan; nothing is published until the owner says so)
+- Status: Accepted
 - Date: 2026-12-05
 - Deciders: project owner
 
