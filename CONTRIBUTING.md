@@ -96,9 +96,10 @@ Maintainers only. Retake, `retake-cli` and `pytest-retake` share one version
 3. Run the Release workflow by hand (a dry run that publishes nothing) and check it
    passes.
 4. Push the tag `vX.Y.Z`. The Release workflow builds everything, then, after a reviewer
-   approves the `release` environment, creates the GitHub Release and publishes to
-   crates.io and PyPI by trusted publishing. Its last job, after the GitHub Release,
-   calls the Pages workflow, which deploys the guide, with the schemas, to
+   approves the `release` and `release-pytest` environments in the run's "Review
+   deployments" dialog, creates the GitHub Release and publishes to crates.io and PyPI by
+   trusted publishing (`pytest-retake` after `retake-cli`). Its last job, after the
+   GitHub Release, calls the Pages workflow, which deploys the guide, with the schemas, to
    <https://simdugas.github.io/retake/>, so the site always matches the latest approved
    release.
 
@@ -126,5 +127,19 @@ commit to be tagged, with a short-lived API token (scope `publish-new`, expiring
 day), then configures the crate's trusted publisher (repository `simdugas/retake`, workflow
 `release.yml`, environment `release`) and revokes the token. Do this before pushing the tag:
 the Release workflow's `publish-crates` job skips a version already on crates.io. From the
-next release on, the workflow publishes the crate. PyPI needs no such step: `retake-cli` and
-`pytest-retake` are set up as pending trusted publishers before their first release.
+next release on, the workflow publishes the crate.
+
+**PyPI** needs no manual upload, but each project gets a pending trusted publisher before
+its first release, and PyPI allows only one per repository, workflow and environment, so
+each has its own environment. The owner, once:
+
+1. Adds the pending publisher for `retake-cli`: repository `simdugas/retake`, workflow
+   `release.yml`, environment `release`.
+2. Adds the pending publisher for `pytest-retake`: the same, with environment
+   `release-pytest`.
+3. Creates the `release-pytest` environment in Settings → Environments like `release`: a
+   required reviewer, and under "Deployment branches and tags" a tag rule `v*`.
+
+One "Review deployments" dialog approves both environments: tick both. If
+`release-pytest` is not listed yet (its job waits for `retake-cli`'s), approve it there
+when it appears.
