@@ -47,6 +47,9 @@ docs say `retake`, e.g.
 A `retake` on your `PATH` is a released version and does not include your changes. The
 tests do not use it: the Rust integration tests run the binary Cargo builds, and the
 plugin's end-to-end tests run `$RETAKE_BIN`, else `target/debug/retake`.
+Likewise, the docs' pytest commands take the plugin from PyPI (`uv run --with
+pytest-retake`); use `--with ./python/pytest-retake` to run your checkout's plugin, which
+also builds `retake-cli` from the working tree (see the plugin's README).
 
 CI runs the same checks on Linux and macOS, on the minimum supported Rust version and on the
 latest stable (formatting and clippy on stable only). In `python/pytest-retake`, uv builds
