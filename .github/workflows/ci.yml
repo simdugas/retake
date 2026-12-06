@@ -109,12 +109,32 @@ jobs:
 
       - name: Lint
         run: |
-          uv run ruff check . ../../examples/pytest_refund
-          uv run ruff format --check . ../../examples/pytest_refund
+          uv run ruff check . ../../examples/pytest_refund ../../examples/pytest_docs
+          uv run ruff format --check . ../../examples/pytest_refund ../../examples/pytest_docs
 
       # Unit tests, and end-to-end runs against a local mock upstream (no API key).
       - name: Test
         run: uv run pytest
+
+      # Replays the example suites from their committed takes: no API key, no network.
+      # Once (recent Python only), since the takes pin the SDK's request shapes.
+      # examples/pytest_docs is skipped until its takes are recorded and committed.
+      - name: Replay example suites
+        if: matrix.python == '3.13'
+        env:
+          ANTHROPIC_MODEL: claude-haiku-5-5
+        run: |
+          set -euo pipefail
+          retake=../../target/debug/retake
+          "$retake" replay --takes-dir ../../examples/pytest_refund/takes \
+            -- uv run pytest -p no:cacheprovider ../../examples/pytest_refund
+          if [ -f ../../examples/pytest_docs/takes/_session.take ]; then
+            "$retake" replay --config ../../examples/pytest_docs/retake.toml \
+              --takes-dir ../../examples/pytest_docs/takes \
+              -- uv run pytest -p no:cacheprovider ../../examples/pytest_docs
+          else
+            echo "skipped: examples/pytest_docs has no takes yet"
+          fi
 
   # Dependency policy (deny.toml): RustSec advisories (including unmaintained crates and
   # yanked versions), the licence allow-list, wildcard versions and crates.io as the only
