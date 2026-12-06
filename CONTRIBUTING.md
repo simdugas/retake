@@ -18,15 +18,16 @@ it before writing code; accepted changes update the ADR in the same pull request
 | `src/` | The `retake` binary and library (Rust) |
 | `tests/` | Integration tests that run the real binary against local mocks |
 | `python/pytest-retake/` | The pytest plugin (Python) |
+| `python/retake-cli/` | The Python wheel that bundles the `retake` binary (maturin) |
 | `examples/` | Example agents and their recorded takes |
 | `schema/` | JSON Schemas for takes, `retake.toml` and `--json` output |
+| `docs/guide/` | The user guide (mdBook) |
 | `docs/adr/` | Architecture Decision Records |
 
 ## Building and testing
 
 You need Rust 1.88 or later (the MSRV, `rust-version` in `Cargo.toml`), a C compiler (for
-`aws-lc-rs`), and [uv](https://docs.astral.sh/uv/) for the Python
-plugin.
+`aws-lc-rs`), and [uv](https://docs.astral.sh/uv/) for the Python plugin.
 
 ```sh
 cargo build --bins --examples
@@ -40,7 +41,20 @@ uv run pytest
 ```
 
 CI runs the same checks on Linux and macOS, on the minimum supported Rust version and on the
-latest stable.
+latest stable (formatting and clippy on stable only). In `python/pytest-retake`, uv builds
+the `retake-cli` dependency from the working tree; see the plugin's README.
+
+The guide is built with [mdBook](https://rust-lang.github.io/mdBook/); CI also checks its
+links with [lychee](https://lychee.cli.rs/):
+
+```sh
+docs/guide/cli-reference.sh       # after changing a command's help text
+docs/guide/build.sh               # builds docs/guide/book/
+lychee --offline --include-fragments 'docs/guide/src/*.md' README.md
+```
+
+User-visible behaviour is documented in the guide (`docs/guide/src/`); keep it in step with
+the code.
 
 ## Rules for tests
 
@@ -51,7 +65,8 @@ latest stable.
 - **Committed takes under `examples/` must keep replaying** and must pass `retake check`.
   Re-recording them needs a real API key and is done by a maintainer.
 - Every take, `retake.toml` and `--json` output written in tests is validated against the
-  schemas in `schema/`; keep the schemas in step with the code.
+  schemas in `schema/`, as are the guide's `retake.toml` examples; keep the schemas in step
+  with the code.
 
 ## Pull requests
 
@@ -68,3 +83,17 @@ Retake is licensed under either of the [Apache License, Version 2.0](LICENSE-APA
 [MIT licence](LICENSE-MIT), at your option. Unless you explicitly state otherwise, any
 contribution you intentionally submit for inclusion in the work, as defined in the Apache-2.0
 licence, is dual licensed as above, without any additional terms or conditions.
+
+## Releasing
+
+Maintainers only. Retake, `retake-cli` and `pytest-retake` share one version
+([ADR 0013](docs/adr/0013-release-and-distribution.md)):
+
+1. Set the version in `Cargo.toml` and in `python/pytest-retake/pyproject.toml` (its
+   `version` and its `retake-cli==` dependency); `retake-cli` takes the crate's version.
+2. Rename `## [Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD`; that section
+   becomes the release notes.
+3. Run the Release workflow by hand (a dry run that publishes nothing) and check it
+   passes.
+4. Push the tag `vX.Y.Z`. The Release workflow builds everything, creates the GitHub
+   Release and publishes to crates.io and PyPI by trusted publishing.
