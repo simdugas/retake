@@ -18,7 +18,8 @@ SDK honours `ANTHROPIC_BASE_URL`, and a pytest plugin gives every test its own t
 Secrets matching a configured pattern are redacted before any byte is written to disk.
 Content Retake cannot scan is never written unless you opt in with `--allow-unscanned`.
 
-Retake supports the Anthropic Messages API on macOS and Linux. It is early; see
+Retake is at 0.1. It supports the Anthropic Messages API on macOS and Linux. The take
+format may still change before 1.0; `retake upgrade` migrates takes when it does. See
 [Status](docs/guide/src/introduction.md#status).
 
 ## Quick start

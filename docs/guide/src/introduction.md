@@ -13,8 +13,10 @@ Secrets matching a configured pattern are redacted before any byte is written to
 Content Retake cannot scan is never written unless you opt in with `--allow-unscanned`.
 See [Redaction](redaction.md).
 
-Retake is early and not yet ready for real projects. See [Status](#status), and
-[Installation](installation.md) to try it.
+Retake is at 0.1. It supports the Anthropic Messages API on macOS and Linux. The take
+format may still change before 1.0; when it does, `retake upgrade` rewrites existing
+takes in the new format. See [Status](#status) for what is supported, and
+[Installation](installation.md).
 
 ## Status
 
