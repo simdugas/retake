@@ -1,6 +1,7 @@
 # The Retake guide (ADR 0013 item 5). Build it with `docs/guide/build.sh`, which also
 # copies the JSON Schemas to book/schema/, where their `$id`s point once it is deployed
-# to https://simdugas.github.io/retake/ (by .github/workflows/pages.yml, on release tags).
+# to https://simdugas.github.io/retake/ (by .github/workflows/pages.yml, which
+# release.yml calls).
 [book]
 title = "Retake"
 description = "Record real LLM API exchanges and replay them deterministically in tests"
