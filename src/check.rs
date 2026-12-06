@@ -63,7 +63,8 @@ pub struct Report {
     /// The `--json` output version (ADR 0011 item 8).
     pub version: u32,
     pub takes_dir: String,
-    /// Takes checked (`*.take`, `*.take.zst`).
+    /// Takes checked (`*.take`, `*.take.zst`), not counting `_resource.take`, which is
+    /// checked too.
     pub takes: usize,
     /// Leftover `.partial` files found.
     pub partials: usize,
@@ -126,7 +127,9 @@ pub fn run(dir: &Path, policy: &Arc<Policy>, fail_on_stale: bool) -> anyhow::Res
     Ok(Report {
         version: 1,
         takes_dir: display(dir),
-        takes: takes.len(),
+        // `_resource.take` (the reap worklist) is validated like a take but, as in
+        // `retake ls`, not counted as one.
+        takes: takes.iter().filter(|t| !is_resource_take(t)).count(),
         partials: partials.len(),
         errors,
         warnings,
@@ -135,6 +138,11 @@ pub fn run(dir: &Path, policy: &Arc<Policy>, fail_on_stale: bool) -> anyhow::Res
         ok: errors == 0 && !(fail_on_stale && stale > 0),
         findings,
     })
+}
+
+fn is_resource_take(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|n| n == crate::resource::RESOURCE_TAKE)
 }
 
 /// Collects the findings for one take.
@@ -201,10 +209,7 @@ fn check_take(path: &Path, policy: &Arc<Policy>, blobs: &BlobDir, findings: &mut
     };
     // ADR 0002 item 8: the reap worklist holds a header and `resource` records only,
     // and has no footer, since it is appended to across runs.
-    if path
-        .file_name()
-        .is_some_and(|n| n == crate::resource::RESOURCE_TAKE)
-    {
+    if is_resource_take(path) {
         if !take.exchanges.is_empty() || take.footer.is_some() || take.dropped_exchanges > 0 {
             let msg = "holds records other than resource records".to_owned();
             add(None, Severity::Error, "structure", msg);

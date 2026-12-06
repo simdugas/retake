@@ -334,6 +334,12 @@ async fn failing_tests_upload_goes_to_resource_take_and_404_counts_as_reaped() {
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
+    // Checked, but not counted as a take, as `retake ls` does not list it.
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("0 take(s) in takes checked in"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
     let out = run(retake(&upstream.uri(), work, "").args(["ls", "--takes-dir", "takes"]));
     assert!(!String::from_utf8_lossy(&out.stdout).contains("_resource"));
 

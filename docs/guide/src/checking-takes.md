@@ -17,9 +17,10 @@ running tests or calling any API, so it needs no API key. For each take it check
   and patterns added after the take was recorded. A secret found is reported by line and
   pattern name, never printed.
 
-It also warns about leftover `.partial` files, takes recorded from a run that exited
-non-zero or did not finish, takes from failed tests (`--keep-failed`), streams that never
-ended, and stale takes. Errors exit 1; warnings exit 0, except stale takes with
+`_resource.take` (see [`retake reap`](resources.md)) is checked too, but not counted as a
+take, as `retake ls` does not list it. It also warns about leftover `.partial` files,
+takes recorded from a run that exited non-zero or did not finish, takes from failed tests
+(`--keep-failed`), streams that never ended, and stale takes. Errors exit 1; warnings exit 0, except stale takes with
 `--fail-on-stale`. A missing takes directory or a bad `retake.toml` exits 2.
 
 ```text

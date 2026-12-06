@@ -112,7 +112,11 @@ fn check_passes_on_the_committed_examples() {
         assert!(names.iter().any(|n| *n == expected), "{names:?}");
     }
     for (example, takes) in &dirs {
-        let count = takes_under(&example.join(takes)).len();
+        // `_resource.take` (a local, ignored file) is checked but not counted.
+        let count = takes_under(&example.join(takes))
+            .iter()
+            .filter(|p| !p.ends_with("_resource.take"))
+            .count();
         let out = run(retake(example).args(["check", "--takes-dir", takes]));
         assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
         let text = stdout(&out);
