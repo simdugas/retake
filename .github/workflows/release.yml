@@ -1,0 +1,395 @@
+# Release (ADR 0013 items 1-3 and 6).
+#
+# - Pushing a tag `vX.Y.Z` (the owner only) builds everything, creates the GitHub Release
+#   with notes from CHANGELOG.md, and publishes `retake` to crates.io and `retake-cli` and
+#   `pytest-retake` to PyPI with trusted publishing (OIDC; no tokens are stored).
+# - Running it by hand (workflow_dispatch, any branch) is a dry run: it builds and checks
+#   everything and uploads the results as workflow artifacts, and publishes nothing.
+#
+# Only the `host` and `publish-*` jobs publish, and each requires `publishing == 'true'`:
+# a push of a `v*` tag in simdugas/retake. The publish jobs also run in the `release`
+# environment, so a required reviewer on that environment gates them.
+#
+# The binaries, the shell installer and the Homebrew formula come from cargo-dist
+# (dist-workspace.toml); this file runs the same `dist` steps as the workflow it would
+# generate, with actions pinned by SHA and a checksum-verified `dist`.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      manifest: ${{ steps.plan.outputs.manifest }}
+      publishing: ${{ steps.mode.outputs.publishing }}
+      tag: ${{ steps.mode.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: mode
+        name: Publish or dry run
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ "$EVENT" = push ] && [ "$REPO" = simdugas/retake ] \
+             && case "$REF" in refs/tags/v*) true;; *) false;; esac; then
+            echo "publishing=true" >> "$GITHUB_OUTPUT"
+            echo "tag=$REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "Publishing $REF_NAME"
+          else
+            echo "publishing=false" >> "$GITHUB_OUTPUT"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            echo "Dry run: nothing will be published"
+          fi
+
+      # One version for the crate, retake-cli and pytest-retake; on a tag, also the tag
+      # and a CHANGELOG.md section for it.
+      - name: Check versions
+        env:
+          TAG: ${{ steps.mode.outputs.tag }}
+        run: python3 .github/scripts/check-release-versions.py ${TAG:+"$TAG"}
+
+      - name: Install dist
+        run: .github/scripts/install-dist.sh
+
+      # `dist host --steps=create` only computes the release (including the notes taken
+      # from CHANGELOG.md); nothing is uploaded until the `host` job.
+      - id: plan
+        env:
+          TAG: ${{ steps.mode.outputs.tag }}
+        run: |
+          if [ -n "$TAG" ]; then
+            dist host --steps=create --tag="$TAG" --output-format=json > plan-dist-manifest.json
+          else
+            dist plan --output-format=json > plan-dist-manifest.json
+          fi
+          echo "manifest=$(jq -c . plan-dist-manifest.json)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: artifacts-plan-dist-manifest
+          path: plan-dist-manifest.json
+
+  # Binaries for each target (dist-workspace.toml), as tar.xz archives with checksums.
+  build-binaries:
+    name: binaries (${{ join(matrix.targets, ', ') }})
+    needs: plan
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.manifest).ci.github.artifacts_matrix }}
+    runs-on: ${{ matrix.runner }}
+    env:
+      BUILD_MANIFEST_NAME: target/distrib/${{ join(matrix.targets, '-') }}-dist-manifest.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install dist
+        run: .github/scripts/install-dist.sh
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: artifacts-*
+          path: target/distrib/
+          merge-multiple: true
+
+      # What dist asks for (`packages_install` in the plan): musl-tools for the musl targets.
+      - name: Install musl-tools
+        if: contains(join(matrix.targets, ','), 'linux-musl')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - id: build
+        name: Build
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          DIST_ARGS: ${{ matrix.dist_args }}
+        run: |
+          # shellcheck disable=SC2086 # DIST_ARGS is a list of flags
+          dist build ${TAG:+--tag="$TAG"} --print=linkage --output-format=json $DIST_ARGS > dist-manifest.json
+          {
+            echo "paths<<EOF"
+            dist print-upload-files-from-manifest --manifest dist-manifest.json
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          cp dist-manifest.json "$BUILD_MANIFEST_NAME"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: artifacts-build-local-${{ join(matrix.targets, '_') }}
+          path: |
+            ${{ steps.build.outputs.paths }}
+            ${{ env.BUILD_MANIFEST_NAME }}
+
+  # The shell installer, the Homebrew formula and the checksum file, from the archives.
+  build-installers:
+    needs: [plan, build-binaries]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      BUILD_MANIFEST_NAME: target/distrib/global-dist-manifest.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install dist
+        run: .github/scripts/install-dist.sh
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: artifacts-*
+          path: target/distrib/
+          merge-multiple: true
+
+      - id: build
+        name: Build
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          dist build ${TAG:+--tag="$TAG"} --output-format=json --artifacts=global > dist-manifest.json
+          {
+            echo "paths<<EOF"
+            jq --raw-output ".upload_files[]" dist-manifest.json
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          cp dist-manifest.json "$BUILD_MANIFEST_NAME"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: artifacts-build-global
+          path: |
+            ${{ steps.build.outputs.paths }}
+            ${{ env.BUILD_MANIFEST_NAME }}
+
+  # retake-cli wheels: the `retake` binary in a Python wheel (python/retake-cli), for the
+  # same platforms as the binaries; manylinux (glibc) and musllinux wheels on Linux.
+  build-wheels:
+    name: wheel (${{ matrix.target }})
+    needs: plan
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, target: aarch64-apple-darwin, smoke: true }
+          - { runner: macos-15, target: x86_64-apple-darwin }
+          - { runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu, manylinux: "2_28", smoke: true }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, manylinux: "2_28", smoke: true }
+          - { runner: ubuntu-24.04, target: x86_64-unknown-linux-musl, manylinux: musllinux_1_2, smoke: true }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, manylinux: musllinux_1_2, smoke: true }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: "1.16.0"
+          working-directory: python/retake-cli
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux || 'off' }}
+          args: --release --locked --out dist
+
+      # The binary in the wheel runs on this runner (musl binaries are static).
+      - name: Smoke test
+        if: matrix.smoke
+        working-directory: python/retake-cli
+        run: |
+          mkdir -p smoke && cd smoke
+          python3 -m zipfile -e ../dist/*.whl .
+          set -- retake_cli-*.data/scripts/retake
+          chmod +x "$1"
+          "$1" --version
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-wheel-${{ matrix.target }}
+          path: python/retake-cli/dist/*.whl
+
+  # The retake-cli sdist, and pytest-retake (pure Python). Built without uv sources, so
+  # pytest-retake depends on retake-cli from PyPI.
+  build-python:
+    needs: plan
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: "1.16.0"
+          working-directory: python/retake-cli
+          command: sdist
+          args: --out ../../dist
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+
+      - name: Build pytest-retake
+        run: uv build --no-sources --out-dir dist python/pytest-retake
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-sdists-and-plugin
+          path: dist/*
+
+  # Everything bound for PyPI passes `twine check`; the crate packages and builds.
+  check-packages:
+    needs: [build-wheels, build-python]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: python-*
+          path: dist/
+          merge-multiple: true
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+
+      - name: Check Python distributions
+        run: |
+          ls -l dist/
+          uvx twine==7.0.0 check --strict dist/*
+
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          cache: false
+
+      - name: cargo publish --dry-run
+        run: cargo publish --dry-run --locked
+
+  # Publishes: creates the GitHub Release with the binaries, installers and notes.
+  host:
+    needs: [plan, build-binaries, build-installers, check-packages]
+    if: needs.plan.outputs.publishing == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install dist
+        run: .github/scripts/install-dist.sh
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: artifacts-*
+          path: target/distrib/
+          merge-multiple: true
+
+      - id: host
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dist host --tag="$TAG" --steps=upload --steps=release --output-format=json > dist-manifest.json
+          echo "manifest=$(jq -c . dist-manifest.json)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: artifacts-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          PRERELEASE_FLAG: ${{ fromJson(steps.host.outputs.manifest).announcement_is_prerelease && '--prerelease' || '' }}
+          TITLE: ${{ fromJson(steps.host.outputs.manifest).announcement_title }}
+          BODY: ${{ fromJson(steps.host.outputs.manifest).announcement_github_body }}
+        run: |
+          rm -f artifacts/*-dist-manifest.json
+          printf '%s\n' "$BODY" > "$RUNNER_TEMP/notes.md"
+          # shellcheck disable=SC2086 # PRERELEASE_FLAG is empty or one flag
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --target "$GITHUB_SHA" $PRERELEASE_FLAG --title "$TITLE" \
+            --notes-file "$RUNNER_TEMP/notes.md" artifacts/*
+
+  # Publishes: `retake` to crates.io, with a short-lived token from trusted publishing.
+  publish-crates:
+    needs: [plan, host]
+    if: needs.plan.outputs.publishing == 'true'
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          cache: false
+
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+
+      - name: cargo publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked
+
+  # Publishes: retake-cli (wheels and sdist) and pytest-retake to PyPI, by trusted
+  # publishing.
+  publish-pypi:
+    needs: [plan, host]
+    if: needs.plan.outputs.publishing == 'true'
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: python-*
+          path: dist/
+          merge-multiple: true
+
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/
