@@ -1,0 +1,59 @@
+# rumdl (https://github.com/rvben/rumdl): Markdown lint and format.
+#   rumdl check     report problems (CI runs this; see the `markdown` job in ci.yml)
+#   rumdl fmt       fix what can be fixed automatically
+# The settings below follow the conventions the repository already uses; every setting
+# that differs from rumdl's default says why.
+
+[global]
+# The prose is wrapped at about 90 columns (measured when this file was added: almost no
+# prose line passes 90, a third of them pass 80), so the limit is 90, not the default 80.
+line-length = 90
+# Generated, vendored or tool-owned trees. .gitignore already covers most of them
+# (rumdl respects it); they are listed so a local checkout with extra directories in it
+# is linted the same way as CI's clean one.
+exclude = [
+  "target/",
+  "docs/guide/book/",
+  "**/.venv/",
+  "**/node_modules/",
+  "**/.pytest_cache/",
+]
+
+# Headings are ATX (`# Title`); the default only asks for consistency within a file.
+[MD003]
+style = "atx"
+
+# Bullets are `-`; the default only asks for consistency within a file.
+[MD004]
+style = "dash"
+
+[MD013]
+line-length = 90
+# Code blocks hold CLI help text, JSON and logs, which cannot be rewrapped.
+code-blocks = false
+# A table row is one line however wide it is (the ADR decision log has long rows).
+tables = false
+
+# The README opens with a centred banner (<p align="center"><img ...></p>), which
+# Markdown cannot express; no other inline HTML is used.
+[MD033]
+allowed-elements = ["p", "img"]
+
+# Code blocks are fenced; the default only asks for consistency within a file.
+[MD046]
+style = "fenced"
+
+# Fences are backticks; the default only asks for consistency within a file.
+[MD048]
+style = "backtick"
+
+[per-file-ignores]
+# The banner comes before the `# Retake` heading.
+"README.md" = ["MD041"]
+# mdBook's SUMMARY.md uses `# Part title` headings to split the table of contents into
+# parts, so it has several level-1 headings by design.
+"docs/guide/src/SUMMARY.md" = ["MD025"]
+# Rows F1 and F2 of the decision log follow a sentence instead of the table above them,
+# so they render as a paragraph, not as table rows. Fixing that moves ADR content, which
+# a formatting change must not do; remove this entry once the rows are fixed.
+"docs/adr/decision-log.md" = ["MD013", "MD075"]
