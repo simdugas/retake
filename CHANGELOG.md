@@ -8,7 +8,9 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
 
 ## [Unreleased]
 
-The first release, 0.1.0, is in preparation.
+## [0.1.0] - 2026-12-06
+
+The first release.
 
 ### Added
 
@@ -52,4 +54,5 @@ The first release, 0.1.0, is in preparation.
   `https://simdugas.github.io/retake/`, where the JSON Schemas' `$id`s point
   (`https://simdugas.github.io/retake/schema/`).
 
-[Unreleased]: https://github.com/simdugas/retake/commits/main
+[Unreleased]: https://github.com/simdugas/retake/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/simdugas/retake/releases/tag/v0.1.0
