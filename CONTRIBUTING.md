@@ -66,6 +66,18 @@ docs/guide/build.sh               # builds docs/guide/book/
 lychee --offline --include-fragments 'docs/guide/src/*.md' README.md
 ```
 
+Markdown files are linted with [rumdl](https://github.com/rvben/rumdl), configured in
+`.rumdl.toml` (90-column prose, `-` bullets, ATX headings, fenced code blocks). CI runs
+rumdl 0.3.10 (`.github/scripts/install-guide-tools.sh`); use the same version locally, e.g.
+`uv tool install rumdl==0.3.10` or `cargo install --locked rumdl@0.3.10`:
+
+```sh
+rumdl check     # what CI runs
+rumdl fmt       # fixes most findings; rewrap overlong lines by hand
+```
+
+To run it before every commit, add `rumdl check` to `.git/hooks/pre-commit`.
+
 User-visible behaviour is documented in the guide (`docs/guide/src/`); keep it in step with
 the code.
 
