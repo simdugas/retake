@@ -70,9 +70,9 @@ possible**, and nothing that identifies a person or a machine.
 
 8. **Drift detection is a planned follow-up, not part of v0.1.** Comparing a fresh
    recording (e.g. from a scheduled CI job) with the committed takes semantically, through
-   normalization, would answer "has the model's behaviour changed since we recorded?". Its
-   shape (likely `retake check --against <dir>`) is left to a later ADR. ADR 0003 #8 is
-   amended to point here.
+   normalization, would answer "has the model's behaviour changed since we recorded?". It
+   is designed in ADR 0014 (`retake diff` and `retake drift`); `retake check` stays static.
+   ADR 0003 #8 is amended to point here.
 
 ## Alternatives considered
 

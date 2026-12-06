@@ -300,3 +300,14 @@ Planning only: nothing is published until the owner says so.
 | RR4 | Batch still cancelling | `reap` exits 1 and says to run again later | Accepted → ADR 0003 #9 |
 | RR5 | Reap credentials | `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`; no CLI profiles | Accepted → ADR 0003 #9 |
 | RR6 | Resource kinds in v0.1 | Files and message batches; others documented as not tracked | Accepted → ADR 0003 #9 |
+
+## Drift detection — Round 1 (2026-12-05)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| D1 | Commands | `retake diff <a> <b>` plus `retake drift -- <cmd>`; `check` stays static | Accepted → ADR 0014 |
+| D2 | What counts as drift | Structural (tool calls, stop reasons, exchange count, errors, outcomes); text listed, counted only with `--text` | Accepted → ADR 0014 |
+| D3 | Test outcomes | Reported first, per test | Accepted → ADR 0014 |
+| D4 | Randomness | One run by default; `--runs N` reports frequencies | Accepted → ADR 0014 |
+| D5 | Output and failing | Text, `--json`, `--markdown`; exit 1 on drift, `--report-only`; fresh takes kept, never committed by Retake | Accepted → ADR 0014 |
+| D6 | Cost and side effects | `--max-requests N` cap; leftovers reported, `--reap` deletes them | Accepted → ADR 0014 |

@@ -20,5 +20,6 @@ Status values: Proposed → Accepted → (Superseded by NNNN | Deprecated).
 | [0011](0011-format-versioning.md) | Format versioning | Accepted |
 | [0012](0012-json-schemas.md) | JSON Schemas | Accepted |
 | [0013](0013-release-and-distribution.md) | Release and distribution | Accepted (plan) |
+| [0014](0014-drift-detection.md) | Drift detection | Accepted |
 
 Working notes and open questions: [decision-log.md](decision-log.md).
