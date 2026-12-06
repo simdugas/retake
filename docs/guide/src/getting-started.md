@@ -1,0 +1,65 @@
+# Getting started
+
+The repository includes a small Anthropic agent, [`examples/refund/main.rs`](https://github.com/simdugas/retake/blob/main/examples/refund/main.rs),
+that uses tools to look up and refund an order, and a take recorded from it,
+[`examples/refund/_main.take`](https://github.com/simdugas/retake/blob/main/examples/refund/_main.take).
+
+From a clone of the repository (see [Installation](installation.md#from-source)), build
+Retake and the example:
+
+```sh
+cargo build --bins --examples
+```
+
+## Replay (no API key)
+
+```sh
+env -u ANTHROPIC_API_KEY ANTHROPIC_MODEL=claude-haiku-5-5 \
+  ./target/debug/retake replay --takes-dir examples/refund -- ./target/debug/examples/refund
+```
+
+The agent runs as usual, but every API response comes from the take:
+
+```text
+> refund half of order 100
+> (thinking)
+> [get_order {"id":100}]
+>  {"id":100,"status":"Arrived","total":8000,"refund":0}
+> (thinking)
+> [refund_order {"amount":4000,"id":100}]
+>  order 100 refunded 4000 cents
+> I refunded half of order 100: $40.00 (4000 cents) of its $80.00 total. The order had no previous refunds.
+retake: replayed 3 exchange(s) from examples/refund/_main.take
+```
+
+`ANTHROPIC_MODEL` must match the recording because the model is part of each request.
+If a request differs from what was recorded, Retake answers it with an error, explains
+the difference, and the run exits non-zero. For example, with
+`ANTHROPIC_MODEL=claude-sonnet-5-5`:
+
+```text
+retake: no recorded response for POST /v1/messages (retake_no_match):
+closest recorded exchange is #0 (first 1 of 1 message(s) identical); it differs in:
+  body model: recorded "claude-haiku-5-5", request "claude-sonnet-5-5"
+...
+retake: replay failed: 1 request(s) had no recorded response (1 unmatched, 0 exhausted, 0 withheld)
+```
+
+## Record (needs an API key)
+
+```sh
+ANTHROPIC_API_KEY=... ANTHROPIC_MODEL=claude-haiku-5-5 \
+  ./target/debug/retake record --takes-dir my-takes -- ./target/debug/examples/refund
+```
+
+This makes real, billed API calls and writes `my-takes/_main.take`. Recording over an
+existing take asks for confirmation on a terminal; elsewhere it needs `--yes` (or
+`RETAKE_ASSUME_YES=1`).
+
+
+## Next
+
+- [How it works](how-it-works.md): what `record` and `replay` do around your command.
+- [pytest](pytest.md): one take per test with the `pytest-retake` plugin.
+- [The take file](take-file.md): what a recording contains.
+- [Redaction](redaction.md): what is kept out of takes, and how to add your own patterns.
