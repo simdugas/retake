@@ -71,11 +71,18 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
      deletes leftover resources, using the user's own credentials,
      after confirmation (refused in headless mode unless `--yes`, as in ADR 0002). It only
      deletes IDs found in `resource` records, never anything else in the account.
+     - A resource already gone (404) counts as reaped. A batch is cancelled first, then
+       deleted; one still cancelling makes `reap` exit 1 ("run `retake reap` again later").
+     - Credentials: `ANTHROPIC_API_KEY`, or `ANTHROPIC_AUTH_TOKEN` as the SDK accepts it.
+     - Tracked kinds in v0.1: Anthropic files and message batches. Other kinds (Skills,
+       Managed Agents objects, files created inside code execution) are listed in the
+       README as not tracked yet; the endpoint table is built to add them.
    - Recordings are **not** refused for leaving resources behind: tests may create state on
      purpose and remove it in teardown.
-   - **When a recording is discarded or refused, its `resource` records are first appended
-     to `_resource.take`** (ADR 0002), so `retake reap` can still find every resource a
-     run created.
+   - **When a recording is discarded or refused, or a take or `.partial` holding
+     `resource` records is replaced or removed, those records are first appended to
+     `_resource.take`** (ADR 0002), so `retake reap` can still find every resource a run
+     created.
 
 ## Alternatives considered
 

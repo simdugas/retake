@@ -289,3 +289,14 @@ Planning only: nothing is published until the owner says so.
 | P5 | Release process | Tag-triggered CI, trusted publishing (no tokens), CHANGELOG release notes | Accepted → ADR 0013 |
 | P6 | Before going public | History secret scan, SECURITY.md, CONTRIBUTING.md, MSRV, CI green; then public on the owner's word | Accepted → ADR 0013 |
 | P7 | Rust versions in CI | Test both the MSRV and latest stable | Accepted → ADR 0013 |
+
+## Resource records slice review (2026-12-05)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| RR1 | What feeds `_resource.take` | Also replaced or removed takes and `.partial` files deleted by `clean` | Accepted → ADR 0002 #8, 0003 #9 |
+| RR2 | Where reaped status lives | Only in `_resource.take`; committed takes never modified | Accepted → ADR 0002 #8 |
+| RR3 | Created and deleted | Separate records with `action` (append-only) | Accepted → ADR 0001 |
+| RR4 | Batch still cancelling | `reap` exits 1 and says to run again later | Accepted → ADR 0003 #9 |
+| RR5 | Reap credentials | `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`; no CLI profiles | Accepted → ADR 0003 #9 |
+| RR6 | Resource kinds in v0.1 | Files and message batches; others documented as not tracked | Accepted → ADR 0003 #9 |
