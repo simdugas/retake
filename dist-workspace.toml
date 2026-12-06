@@ -1,0 +1,25 @@
+# cargo-dist (https://axodotdev.github.io/cargo-dist/): prebuilt binaries, the shell
+# installer and the Homebrew formula on GitHub Releases (ADR 0013 items 1, 2 and 6).
+[workspace]
+members = ["cargo:."]
+
+[dist]
+cargo-dist-version = "0.34.0"
+ci = "github"
+installers = ["shell", "homebrew"]
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+]
+install-path = "CARGO_HOME"
+install-updater = false
+tap = "simdugas/homebrew-tap"
+formula = "retake"
+# .github/workflows/release.yml is written by hand (pinned actions, OIDC publishing to
+# crates.io and PyPI, the wheels, a workflow_dispatch dry run), so `dist generate` must
+# not overwrite it. It runs the same `dist` steps as the generated workflow.
+allow-dirty = ["ci"]
+# The tap repository does not exist yet. Once it does, with a HOMEBREW_TAP_TOKEN secret,
+# release.yml can push the formula; until then the formula (retake.rb) is a release asset.
