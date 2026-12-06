@@ -40,6 +40,14 @@ uv run ruff check . && uv run ruff format --check .
 uv run pytest
 ```
 
+The user docs run an installed `retake` (`cargo install retake`). When you work on Retake,
+test your own build instead: run `./target/debug/retake` (or `cargo run -- ...`) where the
+docs say `retake`, e.g.
+`./target/debug/retake replay --takes-dir examples/refund -- ./target/debug/examples/refund`.
+A `retake` on your `PATH` is a released version and does not include your changes. The
+tests do not use it: the Rust integration tests run the binary Cargo builds, and the
+plugin's end-to-end tests run `$RETAKE_BIN`, else `target/debug/retake`.
+
 CI runs the same checks on Linux and macOS, on the minimum supported Rust version and on the
 latest stable (formatting and clippy on stable only). In `python/pytest-retake`, uv builds
 the `retake-cli` dependency from the working tree; see the plugin's README. Dependabot
