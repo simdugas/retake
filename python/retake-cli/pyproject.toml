@@ -8,7 +8,6 @@ dynamic = ["version"]
 description = "The Retake binary: record real LLM API exchanges and replay them deterministically in tests"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
-license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 requires-python = ">=3.9"
 keywords = ["llm", "testing", "record-replay", "anthropic", "cassette"]
 classifiers = [
