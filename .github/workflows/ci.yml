@@ -100,3 +100,49 @@ jobs:
       # Unit tests, and end-to-end runs against a local mock upstream (no API key).
       - name: Test
         run: uv run pytest
+
+  # Builds the mdBook guide (docs/guide) and checks its links offline, including
+  # #fragments: the built HTML, and the Markdown as GitHub shows it. Deploys nothing.
+  guide:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+
+      - name: Install mdBook and lychee
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --proto '=https' --tlsv1.2 -fsSLO https://github.com/rust-lang/mdBook/releases/download/v0.5.4/mdbook-v0.5.4-x86_64-unknown-linux-gnu.tar.gz
+          curl --proto '=https' --tlsv1.2 -fsSLO https://github.com/lycheeverse/lychee/releases/download/lychee-v0.24.2/lychee-x86_64-unknown-linux-gnu.tar.gz
+          shasum -a 256 -c - <<'SUMS'
+          3f28de05dafca9d0f2eab99c662116b0e37b89b1d96a08f8f430b9eeae958cd7  mdbook-v0.5.4-x86_64-unknown-linux-gnu.tar.gz
+          1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a  lychee-x86_64-unknown-linux-gnu.tar.gz
+          SUMS
+          mkdir -p bin
+          tar -xzf mdbook-v0.5.4-x86_64-unknown-linux-gnu.tar.gz -C bin
+          tar -xzf lychee-x86_64-unknown-linux-gnu.tar.gz -C bin --strip-components=1 lychee-x86_64-unknown-linux-gnu/lychee
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # src/cli.md is generated from the binary's help; fail if it is out of date.
+      - name: CLI reference is current
+        run: |
+          cargo build --locked
+          docs/guide/cli-reference.sh target/debug/retake
+          git diff --exit-code docs/guide/src/cli.md
+
+      - name: Build
+        run: docs/guide/build.sh
+
+      - name: Check links
+        run: |
+          lychee --offline --include-fragments --no-progress \
+            --root-dir "$PWD/docs/guide/book" --exclude-path docs/guide/book/404.html \
+            'docs/guide/book/**/*.html'
+          lychee --offline --include-fragments --no-progress \
+            'docs/guide/src/*.md' README.md CONTRIBUTING.md SECURITY.md CHANGELOG.md
