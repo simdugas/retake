@@ -8,7 +8,10 @@ Two messages behave differently: `upload ...` gets a fresh provider-style ID
 `status NNN` gets an error response with that status.
 
 `POST /v1/files` takes a `multipart/form-data` upload and answers a file object with a
-fresh `file_011...` ID, as the Files API does.
+fresh `file_011...` ID, as the Files API does. `POST /v1/messages/batches` answers a batch
+with a fresh `msgbatch_01...` ID. `DELETE /v1/files/<id>` and
+`DELETE /v1/messages/batches/<id>` answer the deleted object, or 404 for an ID listed in
+`gone`.
 """
 
 from __future__ import annotations
@@ -96,6 +99,28 @@ def _events(text: str) -> list[tuple[str, dict]]:
     ]
 
 
+def _batch() -> dict:
+    alphabet = string.ascii_letters + string.digits
+    return {
+        "id": "msgbatch_01" + "".join(secrets.choice(alphabet) for _ in range(22)),
+        "type": "message_batch",
+        "processing_status": "in_progress",
+        "request_counts": {
+            "processing": 1,
+            "succeeded": 0,
+            "errored": 0,
+            "canceled": 0,
+            "expired": 0,
+        },
+        "created_at": "2026-12-05T10:00:00Z",
+        "expires_at": "2026-12-06T10:00:00Z",
+        "ended_at": None,
+        "archived_at": None,
+        "cancel_initiated_at": None,
+        "results_url": None,
+    }
+
+
 class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802 (http.server's naming)
         length = int(self.headers.get("content-length", 0))
@@ -106,6 +131,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         body = json.loads(raw)
         self.server.requests.append((self.path, dict(self.headers), body))  # type: ignore[attr-defined]
+        if self.path == "/v1/messages/batches":
+            self._json(200, _batch())
+            return
         if self.path != "/v1/messages":
             self.send_error(404)
             return
@@ -131,6 +159,27 @@ class _Handler(BaseHTTPRequestHandler):
             return
         payload = json.dumps(_message(text)).encode()
         self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        self.server.requests.append(("DELETE " + self.path, dict(self.headers), None))  # type: ignore[attr-defined]
+        kinds = {"/v1/files/": "file_deleted", "/v1/messages/batches/": "message_batch_deleted"}
+        for prefix, kind in kinds.items():
+            rest = self.path[len(prefix) :]
+            if self.path.startswith(prefix) and rest and "/" not in rest:
+                if rest in self.server.gone:  # type: ignore[attr-defined]
+                    self._json(404, {"type": "error", "error": {"type": "not_found_error"}})
+                else:
+                    self._json(200, {"id": rest, "type": kind})
+                return
+        self.send_error(404)
+
+    def _json(self, status: int, value: dict) -> None:
+        payload = json.dumps(value).encode()
+        self.send_response(status)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(payload)))
         self.end_headers()
@@ -164,6 +213,7 @@ class MockUpstream:
     def __init__(self) -> None:
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         self.server.requests = []  # type: ignore[attr-defined]
+        self.server.gone = set()  # type: ignore[attr-defined]
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -171,6 +221,11 @@ class MockUpstream:
     @property
     def requests(self) -> list:
         return self.server.requests  # type: ignore[attr-defined]
+
+    @property
+    def gone(self) -> set:
+        """IDs whose deletion answers 404."""
+        return self.server.gone  # type: ignore[attr-defined]
 
     def stop(self) -> None:
         self.server.shutdown()
