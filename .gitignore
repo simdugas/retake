@@ -3,3 +3,4 @@ __pycache__/
 .pytest_cache/
 *.take.partial
 /docs/guide/book
+_resource.take

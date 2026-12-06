@@ -1,0 +1,2 @@
+# Blob files Retake stores for takes (ADR 0009); diffs of them are not useful.
+examples/pytest_docs/takes/_blobs/** binary
