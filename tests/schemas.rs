@@ -82,7 +82,7 @@ fn schemas_are_draft_2020_12_with_placeholder_ids() {
         );
         assert_eq!(
             value["$id"],
-            format!("https://retake.invalid/schema/{name}"),
+            format!("https://simdugas.github.io/retake/schema/{name}"),
             "{name}"
         );
         assert!(value["description"].is_string(), "{name}");

@@ -13,10 +13,11 @@ schema of its format, and the test suite checks everything Retake writes against
 
 ## `$id`s
 
-Each schema's `$id` is `https://retake.invalid/schema/<file name>`. The `.invalid` host is
-a placeholder: the stable host is chosen at release (ADR 0012). Until then, refer to the
-files by path or by a URL to a tagged version of this repository. Takes do not reference
-their schema: the header's `format` says which one applies.
+Each schema's `$id` is `https://simdugas.github.io/retake/schema/<file name>` (ADR 0013
+item 5): the guide's build (`docs/guide/build.sh`) copies this directory's schemas there.
+The site is not deployed yet; until it is, refer to the files by path or by a URL to a
+tagged version of this repository. Takes do not reference their schema: the header's
+`format` says which one applies.
 
 ## Versions
 

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://retake.invalid/schema/retake-toml.schema.json",
+  "$id": "https://simdugas.github.io/retake/schema/retake-toml.schema.json",
   "title": "retake.toml",
   "description": "Retake's project configuration: redaction (ADR 0005), extra recorded headers (ADR 0005 item 2, ADR 0007 item 16) and replay matching rules (ADR 0008). Unknown keys are an error. The file has no version key (ADR 0011 item 7). Some checks happen only when Retake loads the file: regexes must compile, unbounded user patterns need max_len, names must be unique.",
   "type": "object",

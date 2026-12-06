@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://retake.invalid/schema/take-v1.schema.json",
+  "$id": "https://simdugas.github.io/retake/schema/take-v1.schema.json",
   "title": "Retake take record, format 1",
   "description": "One line (record) of a take file in format 1 (header \"format\": 1). A take is JSONL: one JSON object per line. Fields not listed here are allowed and ignored by Retake (ADR 0011 item 2); a record type not listed here is refused. Rules across lines (header first, footer last, exchange numbering) are in schema/README.md.",
   "type": "object",
