@@ -250,7 +250,7 @@ async fn control_calls_need_the_token_and_late_requests_are_rejected() {
     let (_dir, takes, work) = work_dirs();
     let script = r#"
 curl -sS --noproxy '*' -o nohdr.json -w '%{http_code}' "$RETAKE_URL/_retake/hello" > nohdr.status
-RETAKE_TOKEN=wrong ctl wrong /_retake/hello
+( RETAKE_TOKEN=wrong; ctl wrong /_retake/hello )
 ctl hello /_retake/hello
 [ -n "$GHOST" ] && ctl ghost /_retake/v1/test/begin '{"id":"t.py::ghost","cassette_name":"../x"}'
 begin b t.py::test_late
@@ -258,6 +258,9 @@ end e t.py::test_late passed
 ask late t.py::test_late hi
 ask unknown t.py::never_begun hi
 "#;
+    // The wrong token is set in a subshell: `VAR=x func` keeps VAR set after the function
+    // returns in some POSIX shells (macOS's /bin/sh, bash 3.2 in POSIX mode), which made
+    // every later control call here unauthorized.
     // A refused begin fails the run, like a late request with --fail-on-late-requests.
     for (ghost, fail_on_late) in [(false, false), (false, true), (true, false)] {
         let mut cmd = retake("record", &takes, &work, script);
@@ -274,6 +277,10 @@ ask unknown t.py::never_begun hi
             let (status, body) = read(&work, name);
             assert_eq!(status, "401", "{name}");
             assert_eq!(body["error"]["type"], "retake_unauthorized");
+        }
+        for name in ["hello", "b", "e"] {
+            let (status, body) = read(&work, name);
+            assert_eq!(status, "200", "{name}: {body}");
         }
         if ghost {
             let (status, body) = read(&work, "ghost");
