@@ -11,7 +11,7 @@ repository = "https://github.com/simdugas/retake"
 readme = "README.md"
 keywords = ["llm", "testing", "record-replay", "anthropic", "cassette"]
 categories = ["development-tools::testing", "command-line-utilities"]
-documentation = "https://simdugas.github.io/retake/"
+homepage = "https://simdugas.github.io/retake/"
 # The crate holds what `cargo install retake` needs to build: the sources and the embedded
 # schemas. Tests, examples (and their recorded takes), the Python packages and the docs
 # stay in the repository.
@@ -56,3 +56,8 @@ zstd = { version = "0.13", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# The profile cargo-dist builds release binaries with (dist-workspace.toml).
+[profile.dist]
+inherits = "release"
+lto = "thin"
