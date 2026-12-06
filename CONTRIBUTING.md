@@ -95,5 +95,15 @@ Maintainers only. Retake, `retake-cli` and `pytest-retake` share one version
    becomes the release notes.
 3. Run the Release workflow by hand (a dry run that publishes nothing) and check it
    passes.
-4. Push the tag `vX.Y.Z`. The Release workflow builds everything, creates the GitHub
-   Release and publishes to crates.io and PyPI by trusted publishing.
+4. Push the tag `vX.Y.Z`. The Release workflow builds everything, then, after a reviewer
+   approves the `release` environment, creates the GitHub Release and publishes to
+   crates.io and PyPI by trusted publishing.
+
+**The first crates.io release** is different: crates.io only accepts trusted publishing for
+a crate that already exists. For 0.1.0 the owner publishes `retake` once by hand, from the
+commit to be tagged, with a short-lived API token (scope `publish-new`, expiring within a
+day), then configures the crate's trusted publisher (repository `simdugas/retake`, workflow
+`release.yml`, environment `release`) and revokes the token. Do this before pushing the tag:
+the Release workflow's `publish-crates` job skips a version already on crates.io. From the
+next release on, the workflow publishes the crate. PyPI needs no such step: `retake-cli` and
+`pytest-retake` are set up as pending trusted publishers before their first release.
