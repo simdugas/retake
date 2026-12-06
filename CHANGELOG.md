@@ -14,6 +14,14 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
   end of life in October 2025, and the patched versions of pytest and anyio no longer
   support it.
 
+### Fixed
+
+- A stream that was interrupted (cut off by the provider, or closed by the client) could
+  lose its last events: the client saw the connection break before they arrived. This
+  happened on replay, and when passing a provider's cut-off stream through while
+  recording, mostly with clients slower to read than Retake was to send. The client now
+  always gets every event before the connection breaks.
+
 ## [0.1.0] - 2026-12-06
 
 The first release.
