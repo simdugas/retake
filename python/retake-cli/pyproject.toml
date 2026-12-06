@@ -1,0 +1,44 @@
+# The `retake` binary as a Python wheel (ADR 0013 item 1), so that `pip install pytest-retake`
+# needs no Rust toolchain. maturin's bin bindings build the crate at the repository root and
+# put the binary in the wheel's scripts, as ruff and uv ship. The version is the crate's
+# (one shared version, ADR 0013 item 3).
+[project]
+name = "retake-cli"
+dynamic = ["version"]
+description = "The Retake binary: record real LLM API exchanges and replay them deterministically in tests"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
+requires-python = ">=3.9"
+keywords = ["llm", "testing", "record-replay", "anthropic", "cassette"]
+classifiers = [
+    "Environment :: Console",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Rust",
+    "Topic :: Software Development :: Testing",
+]
+
+[project.urls]
+Documentation = "https://simdugas.github.io/retake/"
+Repository = "https://github.com/simdugas/retake"
+Changelog = "https://github.com/simdugas/retake/blob/main/CHANGELOG.md"
+
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[tool.maturin]
+bindings = "bin"
+manifest-path = "../../Cargo.toml"
+strip = true
+
+# uv caches the wheel it builds from this directory (pytest-retake's development source);
+# rebuild it when the commit or the crate's manifest changes, not only this file.
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "../../Cargo.toml" },
+    { file = "../../Cargo.lock" },
+    { git = { commit = true } },
+]

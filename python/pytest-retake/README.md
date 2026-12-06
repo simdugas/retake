@@ -5,6 +5,7 @@ pytest plugin for [Retake](https://github.com/simdugas/retake). Under `retake re
 a test fails, and fails a replayed test that makes fewer calls than were recorded.
 
 ```sh
+pip install pytest-retake          # also installs the `retake` binary (the retake-cli wheel)
 retake record -- pytest tests/     # real API, writes tests/takes/<test path>.take
 retake replay -- pytest tests/     # no network, no API key
 ```
@@ -91,3 +92,17 @@ uv run ruff check . && uv run ruff format --check .
 ```
 
 Licensed under MIT OR Apache-2.0, like Retake.
+
+## Development
+
+`pytest-retake` depends on `retake-cli`, the wheel that bundles the `retake` binary, at
+the same version. In this repository, uv takes `retake-cli` from `../retake-cli` instead
+of PyPI (`[tool.uv.sources]` in `pyproject.toml`), so `uv sync` and
+`uv run --with ./python/pytest-retake ...` build the binary from the working tree with
+maturin; a release build takes a minute or two the first time, then uv reuses the wheel
+until the commit, `Cargo.toml` or `Cargo.lock` changes. `MATURIN_PEP517_ARGS="--profile
+dev"` makes it a debug build, as CI does. The plugin's own end-to-end tests do not use
+that binary: they run `$RETAKE_BIN`, else `target/debug/retake` (`cargo build`).
+
+Published packages carry no uv sources: `pip install pytest-retake` gets `retake-cli`
+from PyPI.
