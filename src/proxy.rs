@@ -7,6 +7,7 @@
 //! ([`crate::stream`]). In replay mode it goes to the [`Matcher`] and nothing touches the
 //! network.
 
+use crate::connection::{BreakableListener, Breaker};
 use crate::control::{self, InFlight, Route, Sink, Takes};
 use crate::decompress;
 use crate::errors::{Observed, classify};
@@ -20,7 +21,7 @@ use crate::stream::{
 use crate::take::TakeWriter;
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
 use axum::http::{
     HeaderName, HeaderValue, StatusCode, header::CONTENT_ENCODING, header::CONTENT_TYPE,
 };
@@ -140,7 +141,8 @@ impl Proxy {
             .with_state(Arc::clone(&state));
         let (shutdown, rx) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
-            axum::serve(listener, app)
+            let app = app.into_make_service_with_connect_info::<Breaker>();
+            axum::serve(BreakableListener(listener), app)
                 .with_graceful_shutdown(async {
                     let _ = rx.await;
                 })
@@ -188,6 +190,12 @@ async fn handle(
     req: axum::extract::Request,
 ) -> axum::response::Response {
     let (parts, body) = req.into_parts();
+    let breaker = parts
+        .extensions
+        .get::<ConnectInfo<Breaker>>()
+        .map(|ConnectInfo(b)| b.clone());
+    // Every connection comes through `BreakableListener` (see `Proxy::start`).
+    debug_assert!(breaker.is_some(), "connection without a breaker");
 
     let body = match axum::body::to_bytes(body, usize::MAX).await {
         Ok(b) => b,
@@ -258,7 +266,7 @@ async fn handle(
         }
         (Mode::Replay { pacing, verbose }, Sink::Replay { matcher, missing }) => {
             let (response, matched) = match &matcher {
-                Some(m) => replay(&state.counters, m, *pacing, *verbose, request),
+                Some(m) => replay(&state.counters, m, *pacing, *verbose, request, breaker),
                 None => {
                     bump(&state.counters.unmatched);
                     eprintln!("retake: no recorded response for {what}: {missing}");
@@ -593,6 +601,7 @@ fn replay(
     pacing: Pacing,
     verbose: bool,
     request: Request,
+    breaker: Option<Breaker>,
 ) -> (axum::response::Response, bool) {
     let result = match matcher.lock() {
         Ok(mut m) => m.find(&request),
@@ -629,10 +638,10 @@ fn replay(
                      recording withheld it ({}, {} bytes)",
                     request.method, request.path, w.media_type, w.bytes
                 );
-                return (recorded_response(response, pacing), false);
+                return (recorded_response(response, pacing, breaker), false);
             }
             bump(&counters.replayed);
-            (recorded_response(response, pacing), true)
+            (recorded_response(response, pacing, breaker), true)
         }
         Err(NoMatch { kind, message }) => {
             let error_type = match kind {
@@ -657,7 +666,11 @@ fn replay(
     }
 }
 
-fn recorded_response(response: Response, pacing: Pacing) -> axum::response::Response {
+fn recorded_response(
+    response: Response,
+    pacing: Pacing,
+    breaker: Option<Breaker>,
+) -> axum::response::Response {
     let mut builder = axum::http::Response::builder().status(response.status);
     for (name, value) in &response.headers {
         let (Ok(name), Ok(value)) = (
@@ -670,7 +683,7 @@ fn recorded_response(response: Response, pacing: Pacing) -> axum::response::Resp
     }
     let body = match response.body {
         ResponseBody::Full(bytes) => Body::from(bytes),
-        ResponseBody::Stream(stream) => replay_body(stream, pacing),
+        ResponseBody::Stream(stream) => replay_body(stream, pacing, breaker),
         // ADR 0005 item 9: the recorded body was not stored, so there is nothing to serve.
         ResponseBody::Withheld(w) => {
             return error_response(

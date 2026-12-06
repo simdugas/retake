@@ -18,6 +18,7 @@
 //! the client. The client is never held back by the stage: it may see a delta before it
 //! is on disk, while the stage holds it.
 
+use crate::connection::{Breaker, interrupt};
 use crate::errors::{Observed, RetryKey, SharedErrors, classify};
 use crate::exchange::{Headers, RecordedStream, Request, StreamEnd, StreamEvent, StreamOutcome};
 use crate::proxy::{ProxyState, SharedWriter, bump};
@@ -429,13 +430,20 @@ impl fmt::Display for Pacing {
 /// gives for its offset, counted from now.
 ///
 /// A stream recorded as complete ends normally. An interrupted one (upstream error,
-/// client gone) breaks the connection after its last event, as the recording saw it end.
-pub fn replay_body(stream: RecordedStream, pacing: Pacing) -> axum::body::Body {
+/// client gone) breaks the connection after its last event, as the recording saw it end;
+/// `breaker` is the connection's, so that the break comes only after every event has
+/// been written ([`interrupt`]).
+pub fn replay_body(
+    stream: RecordedStream,
+    pacing: Pacing,
+    breaker: Option<Breaker>,
+) -> axum::body::Body {
     struct Replay {
         events: std::vec::IntoIter<StreamEvent>,
         end: StreamEnd,
         start: tokio::time::Instant,
         pacing: Pacing,
+        breaker: Option<Breaker>,
         done: bool,
     }
     let replay = Replay {
@@ -443,6 +451,7 @@ pub fn replay_body(stream: RecordedStream, pacing: Pacing) -> axum::body::Body {
         end: stream.end,
         start: tokio::time::Instant::now(),
         pacing,
+        breaker,
         done: false,
     };
     let body = futures_util::stream::unfold(replay, |mut r| async move {
@@ -463,15 +472,9 @@ pub fn replay_body(stream: RecordedStream, pacing: Pacing) -> axum::body::Body {
         match r.end.outcome {
             StreamOutcome::Complete => None,
             StreamOutcome::UpstreamError | StreamOutcome::ClientClosed => {
-                // Let the server flush what it has before the connection is broken;
-                // it writes out buffered data when the body is not ready.
-                tokio::task::yield_now().await;
-                Some((
-                    Err(std::io::Error::other(
-                        "the recorded stream was interrupted here",
-                    )),
-                    r,
-                ))
+                let e = std::io::Error::other("the recorded stream was interrupted here");
+                let e = interrupt(r.breaker.as_ref(), e).await;
+                Some((Err(e), r))
             }
         }
     });
@@ -481,6 +484,10 @@ pub fn replay_body(stream: RecordedStream, pacing: Pacing) -> axum::body::Body {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connection::BreakableListener;
+    use crate::connection::testing::{OneConnection, dechunk};
+    use axum::extract::ConnectInfo;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
     fn parses_pacing() {
@@ -575,6 +582,7 @@ mod tests {
         let bytes = collect(replay_body(
             recorded(StreamOutcome::Complete),
             Pacing::Instant,
+            None,
         ))
         .await
         .unwrap();
@@ -588,6 +596,7 @@ mod tests {
         let bytes = collect(replay_body(
             recorded(StreamOutcome::Complete),
             Pacing::Speedup(2.0),
+            None,
         ))
         .await
         .unwrap();
@@ -600,9 +609,75 @@ mod tests {
         let result = collect(replay_body(
             recorded(StreamOutcome::UpstreamError),
             Pacing::Realtime,
+            None,
         ))
         .await;
         assert!(t.elapsed() >= Duration::from_millis(200));
         assert!(result.is_err(), "interrupted streams break off");
+    }
+
+    /// The client has stopped reading while the last recorded events are still on
+    /// their way (the connection holds only 4 KiB). They must all reach it when it
+    /// reads again, and only then must the connection break: the break may not
+    /// overtake the events (ADR 0004 item 6).
+    #[tokio::test]
+    async fn interrupted_replay_delivers_every_event_to_a_client_that_lags() {
+        let events: Vec<StreamEvent> = (0..64)
+            .map(|n| StreamEvent {
+                offset: Duration::ZERO,
+                event: Some("content_block_delta".into()),
+                id: None,
+                data: Some(format!("{n:02}{}", "x".repeat(1000))),
+            })
+            .collect();
+        let expected: String = events
+            .iter()
+            .map(|e| {
+                sse::encode(&SseEvent {
+                    event: e.event.clone(),
+                    id: None,
+                    data: e.data.clone(),
+                })
+            })
+            .collect();
+        for outcome in [StreamOutcome::ClientClosed, StreamOutcome::UpstreamError] {
+            let stream = RecordedStream {
+                events: events.clone(),
+                end: StreamEnd {
+                    offset: Duration::ZERO,
+                    outcome,
+                },
+            };
+            let app =
+                axum::Router::new().fallback(move |ConnectInfo(breaker): ConnectInfo<Breaker>| {
+                    let stream = stream.clone();
+                    async move {
+                        let body = replay_body(stream, Pacing::Instant, Some(breaker));
+                        axum::response::Response::new(body)
+                    }
+                });
+            let (mut client, server) = tokio::io::duplex(4096);
+            let listener = BreakableListener(OneConnection(Some(server)));
+            let app = app.into_make_service_with_connect_info::<Breaker>();
+            let serve = tokio::spawn(axum::serve(listener, app).into_future());
+            client
+                .write_all(b"GET / HTTP/1.1\r\nhost: retake\r\n\r\n")
+                .await
+                .unwrap();
+            // Let the replay run ahead of the client: it reaches the end of the
+            // recorded stream while most of it is still waiting to be written.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let mut raw = Vec::new();
+            let _ = client.read_to_end(&mut raw).await;
+            serve.abort();
+            let (body, ended_normally) = dechunk(&raw);
+            assert!(!ended_normally, "{outcome:?}: the stream breaks off");
+            assert_eq!(
+                String::from_utf8_lossy(&body).matches("event: ").count(),
+                events.len(),
+                "{outcome:?}: every recorded event reaches the client"
+            );
+            assert_eq!(body, expected.as_bytes(), "{outcome:?}");
+        }
     }
 }
