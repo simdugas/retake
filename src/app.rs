@@ -164,7 +164,13 @@ async fn reap(args: &crate::cli::ReapArgs) -> anyhow::Result<i32> {
     let inherited = std::env::var("ANTHROPIC_BASE_URL").ok();
     let destination =
         record_destination(args.record_anthropic_url.as_deref(), inherited.as_deref());
-    let client = crate::reap::Client::new(destination, std::env::var("ANTHROPIC_API_KEY").ok())?;
+    let client = crate::reap::Client::new(
+        destination,
+        crate::reap::Credential::from_env(
+            std::env::var("ANTHROPIC_API_KEY").ok(),
+            std::env::var("ANTHROPIC_AUTH_TOKEN").ok(),
+        ),
+    )?;
     let options = crate::reap::Options {
         dry_run: args.dry_run,
         assume_yes: args.yes,

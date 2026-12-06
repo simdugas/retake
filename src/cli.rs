@@ -51,7 +51,8 @@ pub enum Command {
     /// recordings created and did not delete, as listed by `resource` records in the
     /// committed takes and in `_resource.take`, using your own ANTHROPIC_API_KEY. Lists
     /// them and asks first; never deletes anything not named by such a record. Unlike
-    /// `retake clean`, it acts on the provider account, not on local files.
+    /// `retake clean`, it acts on the provider account, not on local files. Uses
+    /// ANTHROPIC_AUTH_TOKEN (as a bearer token) when ANTHROPIC_API_KEY is unset.
     Reap(ReapArgs),
     /// Set up a project for Retake: add `*.take.partial` and `_resource.take` to
     /// `.gitignore` and mark the
