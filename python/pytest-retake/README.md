@@ -83,18 +83,6 @@ Limits:
 
 ## Development
 
-```sh
-cargo build                         # the plugin's end-to-end tests run target/debug/retake
-cd python/pytest-retake
-uv sync
-uv run pytest
-uv run ruff check . && uv run ruff format --check .
-```
-
-Licensed under MIT OR Apache-2.0, like Retake.
-
-## Development
-
 `pytest-retake` depends on `retake-cli`, the wheel that bundles the `retake` binary, at
 the same version. In this repository, uv takes `retake-cli` from `../retake-cli` instead
 of PyPI (`[tool.uv.sources]` in `pyproject.toml`), so `uv sync` and
@@ -106,3 +94,16 @@ that binary: they run `$RETAKE_BIN`, else `target/debug/retake` (`cargo build`).
 
 Published packages carry no uv sources: `pip install pytest-retake` gets `retake-cli`
 from PyPI.
+
+These commands test the plugin against your own build of Retake, not an installed
+`retake`:
+
+```sh
+cargo build                         # the plugin's end-to-end tests run target/debug/retake
+cd python/pytest-retake
+uv sync
+uv run pytest
+uv run ruff check . && uv run ruff format --check .
+```
+
+Licensed under MIT OR Apache-2.0, like Retake.
