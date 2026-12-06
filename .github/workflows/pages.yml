@@ -1,0 +1,101 @@
+# Guide deployment (ADR 0013 item 5): builds the mdBook guide (docs/guide), with the JSON
+# Schemas at schema/<file> where their `$id`s point, and deploys it to GitHub Pages at
+# https://simdugas.github.io/retake/.
+#
+# The site serves the latest release, so the guide and the schemas match what users
+# install from crates.io and PyPI:
+#
+# - Pushing a release tag `vX.Y.Z` deploys that tag. Pre-release tags (`vX.Y.Z-rc.1`) do
+#   not trigger this workflow, and a tag older than the newest release tag (a patch to an
+#   older line) builds but does not deploy.
+# - Running it by hand (workflow_dispatch) on the newest release tag redeploys it; on a
+#   branch it only builds, a dry run that deploys nothing.
+#
+# Only the `deploy` job deploys, and only in simdugas/retake, so forks never deploy. It
+# needs Pages enabled with "GitHub Actions" as the source, and the `github-pages`
+# environment must allow `v*` tags (CONTRIBUTING.md, "Releasing").
+#
+# Separate from release.yml: the site can be redeployed without rerunning a release, and
+# the `release` environment's reviewer does not gate it.
+
+name: Pages
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+
+permissions: {}
+
+# One deployment at a time; an in-progress deployment is never cancelled.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      deploy: ${{ steps.mode.outputs.deploy }}
+    steps:
+      # All history and tags, to find the newest release tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - id: mode
+        name: Deploy or dry run
+        env:
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          newest=$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+          if [ "$REPO" != simdugas/retake ]; then
+            reason="not simdugas/retake"
+          elif ! [[ $REF =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            reason="$REF_NAME is not a release tag"
+          elif [ "$REF_NAME" != "$newest" ]; then
+            reason="$REF_NAME is not the newest release tag ($newest)"
+          else
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+            echo "Deploying the guide for $REF_NAME"
+            exit 0
+          fi
+          echo "deploy=false" >> "$GITHUB_OUTPUT"
+          echo "Dry run, nothing will be deployed: $reason"
+
+      - name: Install mdBook
+        run: .github/scripts/install-guide-tools.sh mdbook
+
+      # The same build as CI's `guide` job; CI also checks the links.
+      - name: Build
+        run: |
+          docs/guide/build.sh
+          test -f docs/guide/book/index.html
+          ls docs/guide/book/schema/*.schema.json
+
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: docs/guide/book
+
+  deploy:
+    needs: build
+    if: github.repository == 'simdugas/retake' && needs.build.outputs.deploy == 'true'
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      pages: write # deploy to Pages
+      id-token: write # OIDC token that deploy-pages uses to verify the deployment's origin
+    steps:
+      # Fails if Pages is not enabled with "GitHub Actions" as the source; enables nothing.
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
