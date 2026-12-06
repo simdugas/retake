@@ -4,3 +4,7 @@ __pycache__/
 *.take.partial
 /docs/guide/book
 _resource.take
+
+# Local environment files (API keys)
+.env
+.env.*
