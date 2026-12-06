@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://retake.invalid/schema/check-v1.schema.json",
+  "$id": "https://simdugas.github.io/retake/schema/check-v1.schema.json",
   "title": "retake check --json, version 1",
   "description": "The output of `retake check --json` (ADR 0010 item 6). Fields may be added without changing the version; a breaking change raises it (ADR 0011 item 8).",
   "type": "object",
