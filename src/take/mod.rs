@@ -368,17 +368,21 @@ impl Sealed {
     /// Renames the `.partial` over the take. Resources the replaced take created and
     /// did not delete, and that the new one does not name, go to `_resource.take` first,
     /// so `retake reap` still finds them.
+    /// A failure to save them is reported after the rename, which still happens.
     pub fn commit(&self) -> anyhow::Result<()> {
-        if let Some(file) = &self.resource_take {
-            crate::resource::stash_superseded(&self.path, Some(&self.partial), file)?;
-        }
+        let stashed = match &self.resource_take {
+            Some(file) => crate::resource::stash_superseded(&self.path, Some(&self.partial), file)
+                .map_err(|e| e.context("cannot save the replaced take's resources")),
+            None => Ok(0),
+        };
         std::fs::rename(&self.partial, &self.path).map_err(|e| {
             anyhow::anyhow!(
                 "cannot rename {} to {}: {e}",
                 self.partial.display(),
                 self.path.display()
             )
-        })
+        })?;
+        stashed.map(|_| ())
     }
 }
 
