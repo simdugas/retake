@@ -24,7 +24,8 @@ from __future__ import annotations
 import functools
 import importlib
 import urllib.parse
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from ._protocol import TEST_HEADER, encode_test_id
 

@@ -8,6 +8,12 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
 
 ## [Unreleased]
 
+### Changed
+
+- `pytest-retake` and `retake-cli` require Python 3.10 or later. Python 3.9 reached its
+  end of life in October 2025, and the patched versions of pytest and anyio no longer
+  support it.
+
 ## [0.1.0] - 2026-12-06
 
 The first release.

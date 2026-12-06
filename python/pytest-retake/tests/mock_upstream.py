@@ -125,8 +125,8 @@ def _batch() -> dict:
 class _Handler(BaseHTTPRequestHandler):
     @property
     def route(self) -> str:
-        """The request path without its query: older SDKs (e.g. 0.x, the last for Python
-        3.9) call beta endpoints as `/v1/files?beta=true`, as the real API accepts."""
+        """The request path without its query: older SDKs (0.x) call beta endpoints as
+        `/v1/files?beta=true`, as the real API accepts."""
         return urlsplit(self.path).path
 
     def do_POST(self) -> None:  # noqa: N802 (http.server's naming)
