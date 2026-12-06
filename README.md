@@ -7,43 +7,38 @@
 Retake records real LLM API exchanges into "take" files and replays them
 deterministically in tests, for any language or SDK.
 
-Tests of LLM agents that call a live API are flaky (the model answers differently from
-run to run), slow, cost money on every run, and need an API key wherever they run,
-including CI. Retake runs your test command once against the real API and records every
-request and response. After that, the same command replays from the recording: no
-network, no API key, and the same responses every time.
+Test runs that call a live LLM API are flaky because the model may answer differently from
+run to run. They are slow, cost money, and need an API key. Retake runs your tests once
+against the real API and records every exchange. After that, the `retake` command replays
+the recording. No request reaches the API, and no API key is needed. You get the same
+responses on every test run.
 
-It works as a local proxy around any command (a test runner, a script, a binary) whose
-SDK honours `ANTHROPIC_BASE_URL`, and a pytest plugin gives every test its own take.
-Secrets matching a configured pattern are redacted before any byte is written to disk.
-Content Retake cannot scan is never written unless you opt in with `--allow-unscanned`.
+## How it works
 
-Retake is at 0.1. It supports the Anthropic Messages API on macOS and Linux. The take
-format may still change before 1.0; `retake upgrade` migrates takes when it does. See
-[Status](docs/guide/src/introduction.md#status).
+Retake spins up a local proxy around any command, such as a pytest runner, a script, or a
+binary. This command must honour `ANTHROPIC_BASE_URL`. Secrets matching a configured
+pattern are redacted before any bytes are written to disk.
 
 ## Quick start
 
-Install Retake:
+This quick start guide uses examples available in the repository. Clone it to follow
+along.
+
+```sh
+git clone https://github.com/simdugas/retake.git
+cd retake
+```
+
+Install Retake from crates.io. For other methods, see
+[Installation](docs/guide/src/installation.md).
 
 ```sh
 cargo install --locked retake
 ```
 
-`pip install retake-cli`, a shell installer and prebuilt archives also work; see
-[Installation](docs/guide/src/installation.md).
-
-The example agents live in this repository, so clone it to try them (building them needs
-Rust 1.88 or later and a C compiler):
-
-```sh
-git clone https://github.com/simdugas/retake
-cd retake
-```
-
 **Replay** the committed take of [`examples/refund`](examples/refund/main.rs), an agent
-that uses tools to look up and refund an order. No API key, and no request reaches the
-API (the first `cargo run` downloads and compiles the example's dependencies):
+that uses tools to look up and refund an order. It needs no API key, and no request
+reaches the API.
 
 ```sh
 env -u ANTHROPIC_API_KEY ANTHROPIC_MODEL=claude-haiku-5-5 \
@@ -58,38 +53,32 @@ retake: replayed 3 exchange(s) from examples/refund/_main.take
 retake: matches: 3 exact, 0 with rules
 ```
 
-A request that differs from the recording (try `ANTHROPIC_MODEL=claude-sonnet-5-5`) gets
-an error that names the difference, and the run exits non-zero.
-
-**Record** your own (real, billed API calls; writes `my-takes/_main.take`):
+**Record** your own takes. This makes real API calls, billed to your key, and writes take
+files.
 
 ```sh
 ANTHROPIC_API_KEY=... ANTHROPIC_MODEL=claude-haiku-5-5 \
-  retake record --takes-dir my-takes -- cargo run -q --example refund
+  retake record -- <your-command>
 ```
 
-**pytest:** with the [`pytest-retake`](python/pytest-retake) plugin, each test case gets
-its own take. `pip install pytest-retake` installs the plugin and the `retake` command.
-Replay the example suite in [`examples/pytest_refund`](examples/pytest_refund):
+### Next steps
 
-```sh
-env -u ANTHROPIC_API_KEY ANTHROPIC_MODEL=claude-haiku-5-5 \
-  retake replay --takes-dir examples/pytest_refund/takes \
-  -- uv run --with anthropic --with pytest --with pytest-retake \
-  pytest examples/pytest_refund
-```
+More features are available as shown in the documentation listed below, including a pytest
+plugin.
 
-Use `retake record` with the same arguments to re-record it.
+Other examples, including pytest suites and a curl client, are in
+[`examples/`](examples).
 
-More examples: [`examples/pytest_docs`](examples/pytest_docs) (Files API upload, blobs,
-normalization, redaction) and [`examples/curl`](examples/curl) (a shell script client).
+## Development status
+
+Retake is a new project in active development. It currently supports the Anthropic
+Messages API on macOS and Linux. The take format may change before 1.0; `retake upgrade`
+can migrate older takes. For more details, see
+[Status](docs/guide/src/introduction.md#status).
 
 ## Documentation
 
-- [The guide](docs/guide/src/SUMMARY.md): installation, how it works, pytest, the take
-  file, redaction, normalization rules, binary content, server-side resources, checking
-  takes, and the `retake.toml` and CLI references. Each release publishes it at
-  <https://simdugas.github.io/retake/>.
+- [Retake User Guide](https://simdugas.github.io/retake/)
 - [Architecture Decision Records](docs/adr/README.md): why Retake works the way it does.
 - [CHANGELOG](CHANGELOG.md), [CONTRIBUTING](CONTRIBUTING.md), [SECURITY](SECURITY.md).
 
