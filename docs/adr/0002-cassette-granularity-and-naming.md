@@ -16,7 +16,7 @@ which test sent a request.
 1. **One cassette per test case.** Each parametrized case is its own file, inside a
    directory named after the test function:
 
-   ```
+   ```text
    tests/takes/test_refund.py/test_partial/
      case-full.take
      case-half.take
@@ -27,11 +27,15 @@ which test sent a request.
    If the ID contains unsafe characters, is too long (Windows path limits), or would collide
    with another name (case-insensitive file systems), the name becomes the slug plus a short
    hash of the full ID.
+
 3. **The full original test ID is stored in the header record.** Tooling relies on that ID,
    never on the file name.
+
 4. **Tests may set an explicit cassette name**, which overrides the derived name.
+
 5. **`retake prune`** removes cassettes whose tests no longer exist. **`retake mv`** moves
    or renames cassettes when tests are moved or renamed.
+
 6. **Without a plugin, recordings go to `_main.take`:**
    - It is scoped to a single `retake` invocation.
    - A recording run **replaces** it; it is never appended to. Recording a subset of tests
@@ -42,10 +46,11 @@ which test sent a request.
    - In headless runs (no TTY), Retake **refuses** to replace it unless `--yes` or
      `RETAKE_ASSUME_YES=1` is given.
    - It is always kept, even when the wrapped command fails. The wrapped command's exit
-     code is recorded in the take's `footer` record (`run_exit`, ADR 0001), and replay **warns** (does not fail) when
-     replaying a cassette recorded from a failing run. A shared take completed by
-     `retake finalize` after a crash has `"run_exit": null` (the run never exited), and
-     replay warns about it the same way.
+     code is recorded in the take's `footer` record (`run_exit`, ADR 0001), and replay
+     **warns** (does not fail) when replaying a cassette recorded from a failing run. A
+     shared take completed by `retake finalize` after a crash has `"run_exit": null` (the
+     run never exited), and replay warns about it the same way.
+
 7. **With a plugin active, requests that carry no test ID go to `_session.take`.** These come
    from session-scoped fixtures and module-level clients. The file is replaced on every
    recording run, **without** a confirmation prompt or a headless refusal, since it only
@@ -53,11 +58,12 @@ which test sent a request.
 
 8. **`_resource.take` collects `resource` records from recordings whose take will not
    keep them**: discarded or refused recordings, takes replaced or removed by a new
-   recording, and `.partial` files `retake clean` deletes (ADR 0003). It is a normal take file containing only a header and `resource` records. It
-   **accumulates across runs** as a reap worklist. `retake reap` records what it reaped
-   only here (committed takes are never modified), including reaped resources that came
-   from committed takes. `retake init` adds it to `.gitignore`, since it describes
-   the recording account's state, not test behaviour.
+   recording, and `.partial` files `retake clean` deletes (ADR 0003). It is a normal take
+   file containing only a header and `resource` records. It **accumulates across runs** as
+   a reap worklist. `retake reap` records what it reaped only here (committed takes are
+   never modified), including reaped resources that came from committed takes.
+   `retake init` adds it to `.gitignore`, since it describes the recording account's
+   state, not test behaviour.
 
 ## Alternatives considered
 

@@ -47,8 +47,8 @@ Supported today:
 
 Not done yet for test-runner
 plugins: freezing the clock at the recording time during replay, other server-side
-resource kinds, `retake prune` / `retake mv` for renamed tests, plugins for other test runners, and
-outcomes other than passed, failed and skipped.
+resource kinds, `retake prune` / `retake mv` for renamed tests, plugins for other test
+runners, and outcomes other than passed, failed and skipped.
 
 ## Design
 

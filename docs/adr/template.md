@@ -2,7 +2,7 @@
 
 - Status: Proposed
 - Date: YYYY-MM-DD
-- Deciders: 
+- Deciders:
 
 ## Context
 

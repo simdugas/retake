@@ -15,19 +15,22 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
 
 1. **Append as you go.** Each record is written to disk as soon as it is complete (after
    redaction, see ADR 0005). Exchanges are not buffered in memory.
+
 2. **Write to `<name>.take.partial`.** When a test finishes successfully, the file is renamed
    to `<name>.take`, replacing the previous cassette. (Exception: in runs where
-   `_session.take` has dependents, all renames happen at the end of the run, ADR 0007.) Until then the previous cassette is
-   untouched, so a crash keeps the last good version.
+   `_session.take` has dependents, all renames happen at the end of the run, ADR 0007.)
+   Until then the previous cassette is untouched, so a crash keeps the last good version.
+
 3. **Recordings from failed tests are discarded** by default, and the previous cassette is
    kept.
    - `--keep-failed` keeps them, with `"outcome": "failed"` in the take's footer record
      (per-test takes end with `{"type":"footer","outcome":"passed"|"failed"}`; the
-     header is written before the outcome is known, so the outcome cannot go there without a
-     rewrite).
+     header is written before the outcome is known, so the outcome cannot go there without
+     a rewrite).
    - Replay refuses a cassette marked `outcome: failed` unless `--allow-failed` is given.
    - A passing test that makes no requests while recording has its previous take deleted,
      since that take is stale; a failing or skipped one keeps it (ADR 0006).
+
 4. **Errors caused by the recording environment are not stored as truth.** Errors are
    classified by status:
    - *Account errors* (`401`, `402`, `403`, quota exhausted): the recording is **refused**.
@@ -50,19 +53,24 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
    Transient-error exchanges are appended like any other; when a retry succeeds, a `dropped`
    record marks the earlier exchange so replay ignores it (ADR 0001). No rewrite and no
    in-memory holding are needed.
+
 5. **Leftover `.partial` files are kept** until `retake clean` removes them, for debugging.
    `retake init` adds `*.take.partial` to `.gitignore`.
+
 6. **The plugin tells the proxy when a test ends, and its outcome, through an HTTP control
    endpoint on the proxy** (ADR 0006). If that signal never arrives (the plugin crashed, the
    runner was killed), the `.partial` stays a `.partial`. If an exchange is still in flight
    when the in-flight timeout expires, completed exchanges are finalized and the unfinished
    one is dropped.
+
 7. **Records are written in arrival order.** Parallel sub-agents in one test may interleave
    differently between runs.
+
 8. **Reproducibility is semantic, not byte-for-byte.** Re-recording identical behaviour may
    produce a file with different bytes, so `git diff --exit-code` is not a drift check.
    Semantic drift detection is a planned follow-up (ADR 0010 #8); `retake check` validates
    takes statically.
+
 9. **Server-side resources created while recording are tracked in the take file.** Provider
    adapters recognise endpoints that create and delete resources (files, stored responses,
    sessions, batches, vector stores, containers) and append a `resource` record (ADR 0001).

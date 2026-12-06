@@ -24,8 +24,9 @@ scripts across versions.
    (`retake_version` in the header, ADR 0010).
 2. **Unknown fields are ignored; unknown record types are refused.** A record type can change
    which exchanges are replayed (as `dropped` does), so ignoring one could misreplay
-   silently. An unknown record type refuses the take (exit 2), naming the type and asking the
-   user to upgrade Retake. Adding a record type therefore always raises the format version.
+   silently. An unknown record type refuses the take (exit 2), naming the type and asking
+   the user to upgrade Retake. Adding a record type therefore always raises the format
+   version.
 
 ### Reading other formats
 

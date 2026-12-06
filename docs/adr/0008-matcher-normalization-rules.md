@@ -96,9 +96,10 @@ tolerance = 1e-9                                  # numeric tolerance, see item 
     built-ins, then to the rule earlier in `retake.toml`. Rules never see each other's
     output, so a placeholder is never re-matched and the result does not depend on rule
     order except to break exact ties.
+
 15. **Every request is normalized by the same five steps**, on both sides:
 
-    ```
+    ```text
     1. Structural  CRLF → LF; canonicalize JSON inside tool results
     2. Replace     single pass (item 14); matches become unnumbered tokens (⟨UUID:…⟩)
     3. Sort        unordered arrays, comparing tokens by kind only, never by value
@@ -112,13 +113,13 @@ tolerance = 1e-9                                  # numeric tolerance, see item 
 
 ### Guards and visibility
 
-16. **A rule that makes different recordings indistinguishable is an error.** When a take is
-    loaded, Retake normalizes every recorded request. If two requests with different raw
-    bodies and different responses normalize to the same value, replay refuses and names
-    the rule(s) and the two exchanges. The fix is to narrow the rule (e.g. with `tests`).
-    Redaction is exempt: it cannot be narrowed without weakening ADR 0005, so requests that
-    differ only in which secret they carry are treated as identical requests and served in
-    recorded order (ADR 0007).
+16. **A rule that makes different recordings indistinguishable is an error.** When a take
+    is loaded, Retake normalizes every recorded request. If two requests with different
+    raw bodies and different responses normalize to the same value, replay refuses and
+    names the rule(s) and the two exchanges. The fix is to narrow the rule (e.g. with
+    `tests`). Redaction is exempt: it cannot be narrowed without weakening ADR 0005, so
+    requests that differ only in which secret they carry are treated as identical requests
+    and served in recorded order (ADR 0007).
 17. **Rule-dependent matches are reported.** The run summary counts exact matches and
     matches that needed rules, per rule. `--verbose` shows each raw difference a rule hid.
     A rule counts for a match when the match would fail without it. Redaction is not
@@ -169,8 +170,8 @@ tolerance = 1e-9                                  # numeric tolerance, see item 
 - Positive: common sources of flaky replays (dates, UUIDs, temp paths, set ordering,
   serializer differences, CRLF) work without configuration; the provably dangerous case
   (rules collapsing distinct recordings) is an error; one file holds all matching behaviour.
-- Negative: built-ins on by default can hide a meaningful change that happens to look like a
-  UUID, timestamp or temp path; reviewers cannot see rule-hidden differences in
+- Negative: built-ins on by default can hide a meaningful change that happens to look like
+  a UUID, timestamp or temp path; reviewers cannot see rule-hidden differences in
   `retake diff`, only in `--verbose` replay output; a typo in a rule fails silently (no
   unused-rule warning); numeric tolerance cannot be applied by normalizing to a single
   value, so candidate lookup must compare pairwise when tolerance rules are active.

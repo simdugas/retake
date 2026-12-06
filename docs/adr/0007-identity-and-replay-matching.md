@@ -48,8 +48,8 @@ Several earlier decisions constrain this:
    request fails with an "exhausted" error stating how many were recorded. Replay never
    serves an exchange twice.
 8. **No match fails, with a diff against the closest candidate**: the unused exchange whose
-   request shares the longest common message prefix with the incoming request, ties going to
-   the earliest recorded. The diff therefore starts where the conversations diverge.
+   request shares the longest common message prefix with the incoming request, ties going
+   to the earliest recorded. The diff therefore starts where the conversations diverge.
 9. **Unused exchanges at the end of a test:**
    - In a per-test take, the test **fails**: the agent made fewer calls than recorded.
    - In shared takes (`_main.take`, `_session.take`), a **warning** is reported, since
@@ -76,10 +76,10 @@ Several earlier decisions constrain this:
     - After a crash, `retake finalize` performs the end-of-run step on the `.partial` files,
       also for runs whose `_session.take` had no dependents.
     - An **ID** is a whole JSON string value in a `_session.take` response (bodies and stream
-      event data) that is a prefixed provider ID (2–20 lowercase letters, `_` or `-`, then 16
-      or more ASCII letters and digits with at least one of each) or a canonical UUID. Model
-      names, stop reasons and event types never match. A test take is a dependent when a
-      request contains such an ID in its path, query or body.
+      event data) that is a prefixed provider ID (2–20 lowercase letters, `_` or `-`, then
+      16 or more ASCII letters and digits with at least one of each) or a canonical UUID.
+      Model names, stop reasons and event types never match. A test take is a dependent
+      when a request contains such an ID in its path, query or body.
     - A dependent is **re-recorded** when it ran in this run and left a new `.partial`,
       including one kept with `--keep-failed`.
     - Known limit: a take removal pending at the end of a deferred run (ADR 0003 #3, a
@@ -93,7 +93,8 @@ Several earlier decisions constrain this:
 14. **API version headers** (e.g. `anthropic-version`) **do not fail** matching. A different
     value is reported as a warning and the take is reported as **stale** by replay (only
     replay knows the version the client sends now; `retake check` reports staleness by
-    Retake version, ADR 0010). Breaking request changes from a new version show up in the body.
+    Retake version, ADR 0010). Breaking request changes from a new version show up in the
+    body.
 15. **Beta flag headers** (`anthropic-beta`, `openai-beta`) **must match**, compared as
     unordered sets of comma-separated, trimmed values.
 16. **User-added headers** (ADR 0005) must declare whether they count for matching when they

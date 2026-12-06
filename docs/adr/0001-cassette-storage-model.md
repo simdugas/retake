@@ -24,12 +24,15 @@ Several forces pull against each other:
    truth for what crossed the wire. The normalized model, the matching and the diffs are
    **derived at replay time**. Improvements to the normalizer therefore apply to existing
    cassettes without re-recording.
+
 2. **"Raw" means semantically exact, not byte-exact.** JSON bodies are stored as parsed JSON
    values: values are preserved, key order and whitespace are not. This applies equally to
    requests and responses. Numbers must keep their original precision (no float
    re-formatting, no loss on large integers).
+
 3. **Requests are stored in full on every turn.** Each record stands alone, with no deltas
    against earlier turns. A corrupt or edited line affects only its own exchange.
+
 4. **Serialization is JSONL with fine-grained records**, one record per line, not one line
    per exchange. Record types (the full schema is defined separately):
    - `header`: format version and cassette metadata (one per file, first line), including
@@ -43,21 +46,25 @@ Several forces pull against each other:
      superseded by a successful retry (`{"type":"dropped","exchange":N,"retried_by":M}`,
      ADR 0003)
    - `footer`: the last line of a finished take, holding facts only known at the end, such
-     as `run_exit` (ADR 0002) or, in a per-test take, the test's `outcome` (ADR 0003). A take without a footer is incomplete, and replay refuses
-     it: since takes are only renamed from `.partial` after the footer is written (ADR
-     0003), a missing footer means damage, a hand edit, a bad merge or another writer.
+     as `run_exit` (ADR 0002) or, in a per-test take, the test's `outcome` (ADR 0003). A
+     take without a footer is incomplete, and replay refuses it: since takes are only
+     renamed from `.partial` after the footer is written (ADR 0003), a missing footer
+     means damage, a hand edit, a bad merge or another writer.
    - `resource`: a server-side resource the recording created (file, stored response,
      session, batch, ...), with its provider, kind, ID, the exchange involved and an
      `action`: `created`, or `deleted` when a later exchange deleted it (a second record,
      since takes are append-only; see ADR 0003)
 
    Records belonging to the same exchange share an exchange index.
+
 5. **Human readability is provided by `retake diff`**, which compares cassettes by meaning,
    at the conversation level. Readable raw `git diff` or GitHub PR diffs are not a goal.
    Fine-grained records keep raw diffs tolerable as a side effect.
+
 6. **Compression is optional and explicit**: `--compress zstd` writes `.take.zst`. Readers
    detect the format by both magic bytes and file extension; **magic bytes win** when they
    disagree. There is no automatic compression threshold.
+
 7. **No size cap** on cassettes. **No content de-duplication** inside a cassette; zstd
    removes most repetition. **Git LFS** is documented as an option, not configured by Retake.
 

@@ -20,15 +20,17 @@ events, and inside tool-call deltas it appears as fragments of escaped JSON.
    advance are recorded; every other header is dropped. The list is curated per provider
    (e.g. requests: `accept`, `content-type`, `anthropic-version`, `anthropic-beta`;
    responses: `content-type`, `request-id`, `retry-after`, `location`) and can be extended
-   in `retake.toml`; user-added headers declare whether they count for matching (ADR 0007). Auth headers and cookies are never on the list.
+   in `retake.toml`; user-added headers declare whether they count for matching
+   (ADR 0007). Auth headers and cookies are never on the list.
 3. **Every record is redacted before it is appended.** Known key formats and user patterns
    are redacted in bodies and in the values of allow-listed headers.
 4. **Split secrets in streams are caught with a sliding window per content block.** Retake
    holds back a content block's events until the text after the oldest held event covers
    the window (item 6), or the block ends, so a secret spanning two or more events (models
    often stream one token per event) can be redacted before any of them is written. Only
-   writes to the take wait; the client receives every event as it arrives. The whole placeholder is written in
-   the earlier event, and the rest of the secret is trimmed from the later one (ADR 0004).
+   writes to the take wait; the client receives every event as it arrives. The whole
+   placeholder is written in the earlier event, and the rest of the secret is trimmed from
+   the later one (ADR 0004).
 5. **The window scans both decoded text and raw JSON fragments** (e.g. `input_json_delta`).
 6. **The window size is the longest possible match across all active patterns.**
    - Built-in patterns have known maximum lengths.
@@ -40,7 +42,6 @@ events, and inside tool-call deltas it appears as fragments of escaped JSON.
    no quotes or backslashes.
 8. **A final scan runs before a cassette is finalized.** If it finds a secret, the recording
    fails. It is a backstop, not the primary mechanism.
-
 9. **Content Retake cannot scan is withheld, not written.** This covers compressed bodies
    that arrive despite `accept-encoding: identity`, binary bodies, multipart uploads, base64
    payloads whose decoded content cannot be scanned, and invalid UTF-8.
@@ -67,7 +68,6 @@ events, and inside tool-call deltas it appears as fragments of escaped JSON.
   carry secrets too (e.g. `set-cookie`).
 - **Allow-list plus forced redaction of user-added headers.** Considered as an extra
   safeguard; not adopted for now.
-
 - **Write unscannable content with a warning.** Fidelity first, but the security promise
   would need an exception nobody reads.
 - **Refuse any recording containing unscannable content.** Every vision or audio agent
@@ -87,8 +87,9 @@ events, and inside tool-call deltas it appears as fragments of escaped JSON.
 - Positive: a strong, testable security promise; consistent placeholders keep replay
   matching working.
 - Negative: the header allow-list must be curated per provider and kept current, and a
-  user extension can reintroduce a secret header; users must write bounded patterns or declare `max_len`; holding back one event
-  per content block delays writes slightly; split points change where a secret spans events.
+  user extension can reintroduce a secret header; users must write bounded patterns or
+  declare `max_len`; holding back one event per content block delays writes slightly;
+  split points change where a secret spans events.
 - Follow-ups: list of built-in patterns; placeholder syntax; encodings the window does not
   cover (e.g. secrets inside base64 content, unusual JSON escapes); test suite of split-secret
   cases.

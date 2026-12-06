@@ -40,9 +40,10 @@ possible**, and nothing that identifies a person or a machine.
      an older **major** version from 1.0 on. Patch releases never make a take stale.
 
    Age alone never makes a take stale, and there is no `stale_after` setting.
+
 5. **Staleness is a warning.** `--fail-on-stale` (or `RETAKE_FAIL_ON_STALE`) on `retake
-   replay` and `retake check` turns it into a failure (exit 1), for teams that want it in CI.
-   A secret that an older Retake failed to redact is not a staleness question: `retake
+   replay` and `retake check` turns it into a failure (exit 1), for teams that want it in
+   CI. A secret that an older Retake failed to redact is not a staleness question: `retake
    check` re-scans every take with the current patterns (item 6).
 
 ### Commands
@@ -59,8 +60,10 @@ possible**, and nothing that identifies a person or a machine.
    takes recorded from failing or unfinished runs (`run_exit` non-zero or null, `outcome:
    failed`), and staleness by Retake version. API-version staleness is known only during
    replay. A take replay would refuse (e.g. an unknown record type, exit 2 on replay) is an
-   error finding in `check`. Errors exit 1; warnings do not, unless `--fail-on-stale` applies. `--json` emits the findings for
-   scripts. It needs no API key and is fast enough for a pre-commit hook.
+   error finding in `check`. Errors exit 1; warnings do not, unless `--fail-on-stale`
+   applies. `--json` emits the findings for scripts. It needs no API key and is fast
+   enough for a pre-commit hook.
+
 7. **`retake ls [--takes-dir DIR] [--json]`** lists every take with its test ID, its age
    (from `recorded_at`), the Retake version that recorded it, the models in its exchanges,
    its outcome or exit code, and any stale reason. An unreadable take is listed as such and

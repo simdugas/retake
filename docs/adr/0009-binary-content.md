@@ -9,8 +9,8 @@
 Takes are text (ADR 0001), and nothing reaches disk unless redaction can scan it (ADR 0005).
 LLM traffic still carries content that is not text:
 
-- images and PDFs sent inline as base64 blocks in messages, often re-sent on every turn of a
-  conversation, since requests are stored in full (ADR 0001);
+- images and PDFs sent inline as base64 blocks in messages, often re-sent on every turn of
+  a conversation, since requests are stored in full (ADR 0001);
 - base64 payloads that are text underneath (`text/plain`, `text/csv`, `application/json`);
 - file uploads (`multipart/form-data`, e.g. the Files API), whose boundary string is random
   on every run;
@@ -31,6 +31,7 @@ re-encoded uploads, PDFs with a creation date) could never match.
    content matches however it is base64-encoded). A part is stored as
    `{"withheld": "sha256:…", "bytes": N, "media_type": "…"}` (ADR 0005 #9), or as a blob
    reference (item 4), and two parts match when their hashes are equal.
+
 2. **A normalization rule can relax binary matching** for chosen locations to "any content
    of a matching media type". It is written as an ordinary rule (ADR 0008) with `media` and
    `match` instead of `pattern` and `replace`; a rule has one pair or the other, never both:
@@ -54,8 +55,8 @@ re-encoded uploads, PDFs with a creation date) could never match.
    (ADR 0005 #9), matching content is written to a content-addressed file and the take
    refers to it by hash:
    `{"blob": "sha256:…", "bytes": N, "media_type": "image/png"}`. Takes stay pure text,
-   a binary repeated across turns or tests is stored once, and reviewers see a real image in
-   code review.
+   a binary repeated across turns or tests is stored once, and reviewers see a real image
+   in code review.
 4. **One `_blobs/` directory at the root of the takes directory**, shared by all takes, with
    files named `sha256-<hex>.<ext>` (extension from the media type, `bin` when unknown).
    Blobs are written before the record that refers to them, so a finalized take never refers
@@ -73,8 +74,8 @@ re-encoded uploads, PDFs with a creation date) could never match.
 ### Text inside base64
 
 7. **Text-like base64 payloads are decoded and scanned.** For `text/*`, `application/json`
-   and `application/xml` (and `+json` / `+xml` types), Retake decodes the payload, redacts it
-   (ADR 0005), and stores it as readable text with a marker, e.g.
+   and `application/xml` (and `+json` / `+xml` types), Retake decodes the payload, redacts
+   it (ADR 0005), and stores it as readable text with a marker, e.g.
    `{"type": "base64", "media_type": "text/plain", "text": "…"}`. Replay re-encodes it,
    so the wire format is unchanged; matching compares the decoded text, so redaction and
    normalization rules apply to it. Payloads that do not decode as UTF-8 stay
@@ -119,8 +120,8 @@ re-encoded uploads, PDFs with a creation date) could never match.
 - **Extracting PDF text to decide whether a PDF may be stored.** Heavy, and a weaker
   guarantee.
 - **Stand-in content for withheld responses.** Tests would pass on fake data.
-- **Always storing response binaries.** Responses echo user content, and generated images can
-  contain anything that was prompted.
+- **Always storing response binaries.** Responses echo user content, and generated images
+  can contain anything that was prompted.
 - **Leaving multipart unsupported.** Uploads could never be replayed.
 - **Keeping compressed responses withheld.** Leaves compressed account errors unclassified.
 
@@ -129,8 +130,8 @@ re-encoded uploads, PDFs with a creation date) could never match.
 - Positive: images, documents and uploads replay; repeated binaries cost nothing extra;
   takes stay text and readable; compressed responses no longer hide errors.
 - Negative: a take is no longer always a single file when binaries are opted in (blobs must
-  be committed with it, possibly via Git LFS for large ones); relaxed binary rules can hide a
-  real change in an image; multipart parsing adds surface area.
+  be committed with it, possibly via Git LFS for large ones); relaxed binary rules can
+  hide a real change in an image; multipart parsing adds surface area.
 - Follow-ups: the take format changes (blob references, decoded-text marker) are part of
   format version 1 until the first release (decision S2-4); the format versioning policy and
   JSON Schema are separate topics.

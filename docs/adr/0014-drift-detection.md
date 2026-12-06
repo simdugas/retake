@@ -22,9 +22,9 @@ cannot always be paired one to one.
 ### Commands
 
 1. **`retake diff <dir-a> <dir-b>`** compares two sets of takes, test by test (pairing takes
-   by test ID, and `_main.take` / `_session.take` by name). It is also useful on its own, e.g.
-   to review a re-recording in a pull request. It shows normalized values only (ADR 0008
-   #19).
+   by test ID, and `_main.take` / `_session.take` by name). It is also useful on its own,
+   e.g. to review a re-recording in a pull request. It shows normalized values only
+   (ADR 0008 #19).
 2. **`retake drift [--takes-dir DIR] -- <test command>`** records the test command into a
    fresh directory (as `retake record` would, with every recording rule unchanged: redaction,
    error classification, resources), then diffs it against the committed takes and reports.
@@ -41,6 +41,7 @@ cannot always be paired one to one.
 
    Assistant text differences are listed but do not count as drift unless `--text` is
    given. Text similarity thresholds are not offered in this version.
+
 4. **Test outcomes come first.** A test that passed when its take was recorded and fails in
    the drift run is reported before anything else: the user's own assertions define what
    matters. Structural differences follow, per test.
@@ -56,8 +57,8 @@ cannot always be paired one to one.
 6. **Reports:** text by default; `--json` (with `"version": 1` and a schema,
    `schema/drift-v1.schema.json`, per ADR 0012); `--markdown` for a CI job summary or a pull
    request comment.
-7. **Exit codes:** 1 on structural drift or an outcome change; `--report-only` always exits 0
-   (unless Retake itself fails).
+7. **Exit codes:** 1 on structural drift or an outcome change; `--report-only` always
+   exits 0 (unless Retake itself fails).
 8. **The fresh takes are kept** in a directory the user chooses (`--out DIR`; a temporary
    directory otherwise, printed in the report). A CI job can attach them or open a pull
    request that replaces the committed takes; Retake never commits or replaces committed
@@ -66,8 +67,8 @@ cannot always be paired one to one.
 ### Cost and side effects
 
 9. **`--max-requests N`** stops recording once N requests have been made, so a runaway agent
-   cannot burn the budget; the remaining tests fail as unrecorded and the report says the cap
-   was hit. It is off by default; the README recommends setting it in CI.
+   cannot burn the budget; the remaining tests fail as unrecorded and the report says the
+   cap was hit. It is off by default; the README recommends setting it in CI.
 10. **Resources** the drift run created and did not delete are reported (ADR 0003 #9);
     `--reap` deletes them at the end of the run without a further prompt, since asking for
     it is the confirmation. Without `--reap`, they go to `_resource.take` for `retake reap`.

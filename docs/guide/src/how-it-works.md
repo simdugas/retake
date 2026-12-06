@@ -25,19 +25,18 @@ runner, a script, or a binary.
 - **Headers**: only allow-listed headers are stored. API keys, other authentication
   headers and cookies are never written to a take. `retake.toml` can add headers (see
   [Redaction](redaction.md)).
-
 - **Test-runner plugins**: `retake` also passes `RETAKE_URL` and a per-run
   `RETAKE_TOKEN` to the command. A plugin (pytest's is the only one so far) uses them to
   call control endpoints on the proxy's port, under `/_retake/`: `hello` to agree on a
   protocol version, then `test/begin` and `test/end` (with `passed`, `failed` or
-  `skipped`) around each test. Its requests carry the test ID in an `x-retake-test` header, so concurrent
-  workers are told apart. Each test's take is written as `<name>.take.partial` and
-  renamed when the test passes (at the end of the run when `_session.take` has
-  [dependents](session-dependents.md)). `test/end` waits for the test's requests still in flight,
-  up to `--inflight-timeout` seconds (default 120); requests for a test that has ended
-  are rejected with a `400` of type `retake_test_finished` and listed in the summary
-  (`--fail-on-late-requests` fails the run). Until a plugin calls `hello`, everything
-  goes to `_main.take` as before.
+  `skipped`) around each test. Its requests carry the test ID in an `x-retake-test`
+  header, so concurrent workers are told apart. Each test's take is written as
+  `<name>.take.partial` and renamed when the test passes (at the end of the run when
+  `_session.take` has [dependents](session-dependents.md)). `test/end` waits for the
+  test's requests still in flight, up to `--inflight-timeout` seconds (default 120);
+  requests for a test that has ended are rejected with a `400` of type
+  `retake_test_finished` and listed in the summary (`--fail-on-late-requests` fails the
+  run). Until a plugin calls `hello`, everything goes to `_main.take` as before.
 
 The exit code is the wrapped command's, or non-zero when the command succeeded but
 Retake's part of the run failed (including a test whose take Retake refused or could not

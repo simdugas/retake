@@ -65,8 +65,8 @@ authenticated.
      `failed`.
 10. **Every LLM request still carries the test ID** in the request header `X-Retake-Test`,
    percent-encoded UTF-8 (header values must be ASCII; `%` and non-printable or non-ASCII
-   bytes are escaped). The proxy never forwards it upstream. With parallel workers, this is the only way to attribute concurrent
-   requests to tests.
+   bytes are escaped). The proxy never forwards it upstream. With parallel workers, this
+   is the only way to attribute concurrent requests to tests.
 
 ### End-of-test behaviour
 
@@ -74,10 +74,10 @@ authenticated.
     **in-flight timeout** (default **120 s**, configurable globally, not per test).
 12. **If the timeout expires,** completed exchanges are finalized and the unfinished
     exchange is **dropped**: it is not replayed, though lines already appended to the take
-    stay in the file and readers ignore them (no rewrite at finalization). Such an exchange belongs
-    to work that outlived its test, and on replay it shows up as a late request (item 14).
-    The test itself does not fail; the drop is reported in the `end` reply and the run
-    summary.
+    stay in the file and readers ignore them (no rewrite at finalization). Such an
+    exchange belongs to work that outlived its test, and on replay it shows up as a late
+    request (item 14). The test itself does not fail; the drop is reported in the `end`
+    reply and the run summary.
 13. **Plugin-side timeout:** the plugin waits for the acknowledgement of `end` for the
     in-flight timeout plus a margin. If it expires, **the test fails**.
 14. **Late requests** (a request for a test that has already ended) are **rejected in both

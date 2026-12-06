@@ -25,10 +25,10 @@ withheld:
   recording.
 - **`--allow-unscanned <media types>`** (`RETAKE_ALLOW_UNSCANNED`), e.g.
   `--allow-unscanned 'image/*,application/pdf'`, stores matching content without
-  scanning it, in blob files (see [Blobs](#blobs)), in streamed events too. The take's header lists the media
-  ranges, and its footer lists every part stored unscanned (`unscanned`: exchange,
-  `request`, `response` or `event`, JSON Pointer, media type, size, blob hash), so reviewers can
-  see it.
+  scanning it, in blob files (see [Blobs](#blobs)), in streamed events too. The take's
+  header lists the media ranges, and its footer lists every part stored unscanned
+  (`unscanned`: exchange, `request`, `response` or `event`, JSON Pointer, media type,
+  size, blob hash), so reviewers can see it.
 
 ## Text inside base64
 

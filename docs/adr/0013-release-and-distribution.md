@@ -38,9 +38,9 @@ going public) until the owner explicitly says so.**
 3. **Retake and `pytest-retake` share one version number**, starting at **0.1.0**, and are
    released together. The control protocol handshake (ADR 0006) still protects mixed
    versions. The bundled-binary wheel carries the same number.
-4. **Minimum supported Rust version (MSRV)** is declared in `Cargo.toml` (`rust-version`) and
-   **CI tests both the MSRV and the latest stable Rust**. Raising the MSRV is a minor-release
-   change before 1.0.
+4. **Minimum supported Rust version (MSRV)** is declared in `Cargo.toml` (`rust-version`)
+   and **CI tests both the MSRV and the latest stable Rust**. Raising the MSRV is a
+   minor-release change before 1.0.
 
 ### Documentation and schemas
 
