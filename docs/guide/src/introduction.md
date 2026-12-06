@@ -13,7 +13,8 @@ Secrets matching a configured pattern are redacted before any byte is written to
 Content Retake cannot scan is never written unless you opt in with `--allow-unscanned`.
 See [Redaction](redaction.md).
 
-Retake is early and not yet ready for real projects. See [Status](#status).
+Retake is early and not yet ready for real projects. See [Status](#status), and
+[Installation](installation.md) to try it.
 
 ## Status
 
@@ -46,10 +47,6 @@ Not done yet for test-runner
 plugins: freezing the clock at the recording time during replay, other server-side
 resource kinds, `retake prune` / `retake mv` for renamed tests, plugins for other test runners, and
 outcomes other than passed, failed and skipped.
-
-Roadmap, in order:
-
-1. A first release.
 
 ## Design
 
