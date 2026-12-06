@@ -15,8 +15,8 @@ format, and Retake's test suite checks every take, `retake.toml` and `--json` ou
 produces against them. Takes do not name their schema; the header's `format` selects it.
 Each schema's `$id` is its URL on this site,
 `https://simdugas.github.io/retake/schema/<file name>`; building the guide copies the
-schemas there. The site is not published yet: until it is, the links above do not
-resolve, and the files in the repository's `schema/` directory are the reference.
+schemas there. The site is deployed from each release, so it serves the schemas of the
+latest release; the repository's `schema/` directory has those of any other version.
 
 ## Editor support for `retake.toml`
 

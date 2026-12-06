@@ -74,7 +74,7 @@ normalization, redaction) and [`examples/curl`](examples/curl) (a shell script c
 
 - [The guide](docs/guide/src/SUMMARY.md): installation, how it works, pytest, the take
   file, redaction, normalization rules, binary content, server-side resources, checking
-  takes, and the `retake.toml` and CLI references. It will be published at
+  takes, and the `retake.toml` and CLI references. Each release publishes it at
   <https://simdugas.github.io/retake/>.
 - [Architecture Decision Records](docs/adr/README.md): why Retake works the way it does.
 - [CHANGELOG](CHANGELOG.md), [CONTRIBUTING](CONTRIBUTING.md), [SECURITY](SECURITY.md).

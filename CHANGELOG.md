@@ -47,8 +47,9 @@ The first release, 0.1.0, is in preparation.
   arm64, static musl) with a shell installer and a Homebrew formula; the `retake-cli`
   Python wheel, which bundles the binary and which `pytest-retake` depends on; and
   `cargo install retake`. The minimum supported Rust version is 1.88.
-- A user guide (mdBook) with the detailed documentation; the JSON Schemas' `$id`s point at
-  `https://simdugas.github.io/retake/schema/`.
+- A user guide (mdBook) with the detailed documentation, published with each release at
+  `https://simdugas.github.io/retake/`, where the JSON Schemas' `$id`s point
+  (`https://simdugas.github.io/retake/schema/`).
 
 ### Fixed
 

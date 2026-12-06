@@ -97,7 +97,25 @@ Maintainers only. Retake, `retake-cli` and `pytest-retake` share one version
    passes.
 4. Push the tag `vX.Y.Z`. The Release workflow builds everything, then, after a reviewer
    approves the `release` environment, creates the GitHub Release and publishes to
-   crates.io and PyPI by trusted publishing.
+   crates.io and PyPI by trusted publishing. The Pages workflow deploys the guide, with
+   the schemas, to <https://simdugas.github.io/retake/>, so the site always matches the
+   latest release.
+
+**The guide's site** is deployed by `.github/workflows/pages.yml` from release tags only:
+a push of `vX.Y.Z` deploys it if that is the newest release tag (pre-release tags, and
+patch tags on an older line, do not). To redeploy, for example after the deployment
+failed, run the Pages workflow by hand and choose the newest release tag under "Use
+workflow from"; run on a branch, it only builds. A documentation fix reaches the site with
+the next release. Before the first release the owner, once:
+
+1. In Settings → Pages, sets Source to "GitHub Actions" (this also creates the
+   `github-pages` environment).
+2. In Settings → Environments → `github-pages`, under "Deployment branches and tags",
+   chooses "Selected branches and tags" and adds a tag rule `v*` (removing any branch
+   rule), so only release tags can deploy.
+
+Until then, the workflow's `deploy` job fails at `configure-pages`, and nothing is
+deployed.
 
 **The first crates.io release** is different: crates.io only accepts trusted publishing for
 a crate that already exists. For 0.1.0 the owner publishes `retake` once by hand, from the
