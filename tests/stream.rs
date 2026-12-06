@@ -393,15 +393,21 @@ async fn streams_through_unbuffered_and_records_events_with_offsets() {
     assert_eq!(events[3]["data"]["delta"]["text"], "Hel");
     assert_eq!(events[2]["data"], json!({"type": "ping"}));
 
-    // Offsets: the first event came at once, the second after the gate and a 300 ms
-    // pause, the fourth 200 ms after that.
+    // Offsets are taken when the proxy has read an event, and truncated to whole ms
+    // (floor(a + d) >= floor(a) + floor(d), so truncation loses nothing below). The first
+    // event's offset was taken before the gate opened (it was in the partial take), and
+    // the mock sends `content_block_start` at least 300 ms after the gate and the first
+    // delta at least 200 ms after that. So the second event's offset is at least 300 ms,
+    // and the fourth's at least 500 ms, after the first's. Gaps between later events have
+    // no such bound: an event can be read late (here `ping`, sent just before the 200 ms
+    // pause), which shortens the measured gap after it (CI once saw 199 ms).
     let ms: Vec<u64> = events
         .iter()
         .map(|e| e["offset_ms"].as_u64().unwrap())
         .collect();
     assert!(ms.windows(2).all(|w| w[0] <= w[1]), "{ms:?}");
     assert!(ms[1] >= ms[0] + 300, "{ms:?}");
-    assert!(ms[3] >= ms[2] + 200, "{ms:?}");
+    assert!(ms[3] >= ms[0] + 300 + 200, "{ms:?}");
     let end = records(&lines, "stream_end");
     assert_eq!(end.len(), 1);
     assert_eq!(end[0]["outcome"], "complete");
