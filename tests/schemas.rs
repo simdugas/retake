@@ -37,27 +37,35 @@ fn committed_example_takes_match_the_take_schema() {
     }
 }
 
-/// The ```toml blocks of the README, each a valid `retake.toml`.
+/// The ```toml blocks of the guide, each a valid `retake.toml`.
 #[test]
-fn readme_toml_examples_match_the_toml_schema() {
-    let readme = std::fs::read_to_string(root().join("README.md")).unwrap();
+fn guide_toml_examples_match_the_toml_schema() {
+    let mut pages: Vec<_> = std::fs::read_dir(root().join("docs/guide/src"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "md"))
+        .collect();
+    pages.sort();
     let mut blocks = Vec::new();
-    let mut current: Option<String> = None;
-    for line in readme.lines() {
-        match (&mut current, line.trim_start()) {
-            (None, "```toml") => current = Some(String::new()),
-            (Some(block), "```") => {
-                blocks.push(std::mem::take(block));
-                current = None;
+    for page in &pages {
+        let mut current: Option<String> = None;
+        for line in std::fs::read_to_string(page).unwrap().lines() {
+            match (&mut current, line.trim_start()) {
+                (None, "```toml") => current = Some(String::new()),
+                (Some(block), "```") => {
+                    blocks.push(std::mem::take(block));
+                    current = None;
+                }
+                (Some(block), _) => {
+                    block.push_str(line);
+                    block.push('\n');
+                }
+                _ => {}
             }
-            (Some(block), _) => {
-                block.push_str(line);
-                block.push('\n');
-            }
-            _ => {}
         }
     }
-    assert!(blocks.len() >= 2, "{blocks:?}");
+    // redaction.md, normalization.md and configuration.md.
+    assert!(blocks.len() >= 3, "{blocks:?}");
     for block in &blocks {
         retake::config::Config::parse(block, None).unwrap();
         let table: toml::Table = toml::from_str(block).unwrap();
@@ -68,7 +76,7 @@ fn readme_toml_examples_match_the_toml_schema() {
 }
 
 #[test]
-fn schemas_are_draft_2020_12_with_placeholder_ids() {
+fn schemas_are_draft_2020_12_with_site_ids() {
     for file in std::fs::read_dir(root().join("schema")).unwrap() {
         let path = file.unwrap().path();
         if path.extension().is_none_or(|e| e != "json") {
