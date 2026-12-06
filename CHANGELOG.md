@@ -34,7 +34,8 @@ The first release, 0.1.0, is in preparation.
 - Binary content: content-addressed blobs in `_blobs/`, relaxed media matching rules,
   decoded and redacted text inside base64, decompression of gzip, br and zstd responses,
   and multipart uploads.
-- `retake check` (static validation of committed takes), `retake ls`, `retake upgrade`,
+- `retake check` (static validation of committed takes, including a directory that holds
+  several takes directories, such as `examples/`), `retake ls`, `retake upgrade`,
   staleness warnings and `--fail-on-stale`.
 - JSON Schemas for takes, `retake.toml` and the `--json` output of `check` and `ls`.
 - Resource tracking for Anthropic files and message batches, `_resource.take`, and
@@ -50,14 +51,5 @@ The first release, 0.1.0, is in preparation.
 - A user guide (mdBook) with the detailed documentation, published with each release at
   `https://simdugas.github.io/retake/`, where the JSON Schemas' `$id`s point
   (`https://simdugas.github.io/retake/schema/`).
-
-### Fixed
-
-- `retake record` no longer writes a take, with only a header and `run_exit: 127`, when
-  the wrapped command cannot be started; it leaves no `.partial`, keeps an existing take
-  unchanged and exits 127 (or 126). `retake replay` reports that nothing was replayed.
-- `retake check` finds each take's blobs in the `_blobs/` of its own takes directory, so
-  a directory holding several takes directories (such as `examples/`) can be checked at
-  once, and no longer counts `_resource.take` as a take, matching `retake ls`.
 
 [Unreleased]: https://github.com/simdugas/retake/commits/main
