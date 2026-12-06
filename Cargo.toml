@@ -11,6 +11,18 @@ repository = "https://github.com/simdugas/retake"
 readme = "README.md"
 keywords = ["llm", "testing", "record-replay", "anthropic", "cassette"]
 categories = ["development-tools::testing", "command-line-utilities"]
+documentation = "https://simdugas.github.io/retake/"
+# The crate holds what `cargo install retake` needs to build: the sources and the embedded
+# schemas. Tests, examples (and their recorded takes), the Python packages and the docs
+# stay in the repository.
+include = [
+    "/src/**",
+    "/schema/*.json",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE-APACHE",
+    "/LICENSE-MIT",
+]
 
 [dev-dependencies]
 brotli = "8"
