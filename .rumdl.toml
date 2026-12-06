@@ -34,10 +34,11 @@ code-blocks = false
 # A table row is one line however wide it is (the ADR decision log has long rows).
 tables = false
 
-# The README opens with a centred banner (<p align="center"><img ...></p>), which
-# Markdown cannot express; no other inline HTML is used.
+# The README opens with a centred banner and a centred row of linked badges
+# (<p align="center"> with <img> and <a>), which Markdown cannot express; no other
+# inline HTML is used.
 [MD033]
-allowed-elements = ["p", "img"]
+allowed-elements = ["p", "img", "a"]
 
 # Code blocks are fenced; the default only asks for consistency within a file.
 [MD046]

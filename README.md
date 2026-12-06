@@ -2,6 +2,14 @@
   <img src="docs/assets/banner.svg" alt="retake: a vintage film reel unwinding film that a pair of scissors is cutting" width="75%">
 </p>
 
+<p align="center">
+  <a href="https://github.com/simdugas/retake/actions/workflows/ci.yml"><img src="https://github.com/simdugas/retake/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://crates.io/crates/retake"><img src="https://img.shields.io/crates/v/retake" alt="crates.io"></a>
+  <a href="https://pypi.org/project/pytest-retake/"><img src="https://img.shields.io/pypi/v/pytest-retake" alt="PyPI"></a>
+  <img src="https://img.shields.io/badge/MSRV-1.88-blue" alt="MSRV 1.88">
+  <a href="#licence"><img src="https://img.shields.io/badge/licence-MIT%20OR%20Apache--2.0-blue" alt="Licence: MIT OR Apache-2.0"></a>
+</p>
+
 # Retake
 
 Retake records real LLM API exchanges into "take" files and replays them
