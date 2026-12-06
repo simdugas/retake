@@ -67,13 +67,14 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
    adapters recognise endpoints that create and delete resources (files, stored responses,
    sessions, batches, vector stores, containers) and append a `resource` record (ADR 0001).
    - The run summary lists resources the recording created and did not delete.
-   - **`retake cleanup`** deletes leftover resources, using the user's own credentials,
+   - **`retake reap`** (named apart from `retake clean`, which only deletes local files)
+     deletes leftover resources, using the user's own credentials,
      after confirmation (refused in headless mode unless `--yes`, as in ADR 0002). It only
      deletes IDs found in `resource` records, never anything else in the account.
    - Recordings are **not** refused for leaving resources behind: tests may create state on
      purpose and remove it in teardown.
    - **When a recording is discarded or refused, its `resource` records are first appended
-     to `_resource.take`** (ADR 0002), so `retake cleanup` can still find every resource a
+     to `_resource.take`** (ADR 0002), so `retake reap` can still find every resource a
      run created.
 
 ## Alternatives considered
@@ -93,8 +94,8 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
   which runs after Retake decides.
 - **Keep discarded recordings' resources only in the run summary,** or in a sidecar next to
   each test's take. A summary line is easily missed, and per-test sidecars scatter a
-  cleanup worklist across the tree.
-- **Track resources without a cleanup command.** Leaves users to find and delete leftovers
+  reap worklist across the tree.
+- **Track resources without a reap command.** Leaves users to find and delete leftovers
   by hand, so in practice nobody does.
 - **No error handling beyond failed tests.** A resilient agent that degrades gracefully on
   an expired key or exhausted quota passes its test, and the error becomes the recorded truth.
