@@ -52,9 +52,24 @@ jobs:
         run: cargo test --locked
 
       # Static check of the committed example takes (ADR 0010 item 6): schema, footer,
-      # guard and redaction re-scan with the current patterns. No API key, no network.
+      # blobs, guard and redaction re-scan with the current patterns. No API key, no
+      # network. Each example's takes directory is checked from the example's directory,
+      # so its own retake.toml applies, and its blobs are found in its own _blobs/.
+      # Examples whose takes are not recorded yet (no .take file) are skipped.
       - name: Check example takes
-        run: cargo run --locked --quiet -- check --takes-dir examples
+        run: |
+          set -euo pipefail
+          cargo build --locked --quiet
+          retake="$PWD/target/debug/retake"
+          for example in examples/*/; do
+            takes=.
+            [ -d "$example/takes" ] && takes=takes
+            if [ -z "$(find "$example/$takes" -name '*.take' -print -quit)" ]; then
+              echo "skipped: $example has no takes yet"
+              continue
+            fi
+            (cd "$example" && "$retake" check --takes-dir "$takes")
+          done
 
   pytest-plugin:
     name: pytest-retake (${{ matrix.os }}, Python ${{ matrix.python }})
