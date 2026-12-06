@@ -7,8 +7,9 @@
 #   everything and uploads the results as workflow artifacts, and publishes nothing.
 #
 # Only the `host` and `publish-*` jobs publish, and each requires `publishing == 'true'`:
-# a push of a `v*` tag in simdugas/retake. The publish jobs also run in the `release`
-# environment, so a required reviewer on that environment gates them.
+# a push of a `v*` tag in simdugas/retake. They also run in the `release` environment, so
+# a required reviewer on that environment gates everything public, the GitHub Release
+# included.
 #
 # The binaries, the shell installer and the Homebrew formula come from cargo-dist
 # (dist-workspace.toml); this file runs the same `dist` steps as the workflow it would
@@ -124,6 +125,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y musl-tools
+
+      # `dist build` runs `cargo build` without `--locked`; this fails if Cargo.lock is not
+      # current, so that build uses exactly the committed lock file.
+      - name: Cargo.lock is current
+        run: cargo metadata --locked --format-version 1 > /dev/null
 
       - id: build
         name: Build
@@ -302,6 +308,7 @@ jobs:
     needs: [plan, build-binaries, build-installers, check-packages]
     if: needs.plan.outputs.publishing == 'true'
     runs-on: ubuntu-24.04
+    environment: release
     permissions:
       contents: write
     steps:
@@ -366,10 +373,29 @@ jobs:
           toolchain: stable
           cache: false
 
+      # The first version is published by hand (crates.io only allows trusted publishing
+      # for an existing crate; see CONTRIBUTING.md), so skip a version already there.
+      - id: exists
+        name: Already on crates.io?
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          status=$(curl --proto '=https' --tlsv1.2 -sS -o /dev/null -w '%{http_code}' \
+            -A 'retake-release (https://github.com/simdugas/retake)' \
+            "https://crates.io/api/v1/crates/retake/${TAG#v}")
+          echo "crates.io: retake ${TAG#v}: HTTP $status"
+          case "$status" in
+            200) echo "published=true" >> "$GITHUB_OUTPUT" ;;
+            404) echo "published=false" >> "$GITHUB_OUTPUT" ;;
+            *) exit 1 ;;
+          esac
+
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        if: steps.exists.outputs.published == 'false'
         id: auth
 
       - name: cargo publish
+        if: steps.exists.outputs.published == 'false'
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: cargo publish --locked
