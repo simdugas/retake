@@ -4,18 +4,20 @@ The repository includes a small Anthropic agent, [`examples/refund/main.rs`](htt
 that uses tools to look up and refund an order, and a take recorded from it,
 [`examples/refund/_main.take`](https://github.com/simdugas/retake/blob/main/examples/refund/_main.take).
 
-From a clone of the repository (see [Installation](installation.md#from-source)), build
-Retake and the example:
+With `retake` [installed](installation.md), run the commands below from a clone of the
+repository. `cargo run --example refund` builds and runs the example, which needs Rust
+1.88 or later and a C compiler; the first run downloads and compiles its dependencies.
 
 ```sh
-cargo build --bins --examples
+git clone https://github.com/simdugas/retake
+cd retake
 ```
 
 ## Replay (no API key)
 
 ```sh
 env -u ANTHROPIC_API_KEY ANTHROPIC_MODEL=claude-haiku-5-5 \
-  ./target/debug/retake replay --takes-dir examples/refund -- ./target/debug/examples/refund
+  retake replay --takes-dir examples/refund -- cargo run -q --example refund
 ```
 
 The agent runs as usual, but every API response comes from the take:
@@ -28,8 +30,9 @@ The agent runs as usual, but every API response comes from the take:
 > (thinking)
 > [refund_order {"amount":4000,"id":100}]
 >  order 100 refunded 4000 cents
-> I refunded half of order 100: $40.00 (4000 cents) of its $80.00 total. The order had no previous refunds.
+> Order 100 has been refunded half its total: $40.00 (4000 cents) of the $80.00 order. It had no prior refunds.
 retake: replayed 3 exchange(s) from examples/refund/_main.take
+retake: matches: 3 exact, 0 with rules
 ```
 
 `ANTHROPIC_MODEL` must match the recording because the model is part of each request.
@@ -49,13 +52,12 @@ retake: replay failed: 1 request(s) had no recorded response (1 unmatched, 0 exh
 
 ```sh
 ANTHROPIC_API_KEY=... ANTHROPIC_MODEL=claude-haiku-5-5 \
-  ./target/debug/retake record --takes-dir my-takes -- ./target/debug/examples/refund
+  retake record --takes-dir my-takes -- cargo run -q --example refund
 ```
 
 This makes real, billed API calls and writes `my-takes/_main.take`. Recording over an
 existing take asks for confirmation on a terminal; elsewhere it needs `--yes` (or
 `RETAKE_ASSUME_YES=1`).
-
 
 ## More examples
 

@@ -9,8 +9,8 @@ offsets, so the text appears at the speed it was generated:
 
 ```sh
 env -u ANTHROPIC_API_KEY ANTHROPIC_MODEL=claude-haiku-5-5 \
-  ./target/debug/retake replay --pacing realtime --takes-dir examples/refund_stream \
-  -- ./target/debug/examples/refund_stream
+  retake replay --pacing realtime --takes-dir examples/refund_stream \
+  -- cargo run -q --example refund_stream
 ```
 
 ## Replay pacing

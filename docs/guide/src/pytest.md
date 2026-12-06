@@ -7,13 +7,19 @@ request to its test, so every test case gets its own take.
 version of the refund agent, using the official `anthropic` SDK: a plain test, a
 parametrized test, a refused refund and a streamed run.
 
-Record it (real, billed API calls), from the repository root. `uv run --with` installs
-`anthropic`, `pytest` and the plugin into a temporary environment; any environment with
-those three works the same way:
+In your own project, `pip install pytest-retake` installs the plugin and the `retake`
+command (see [Installation](installation.md)); then wrap your usual pytest command, e.g.
+`retake replay -- pytest tests/`.
+
+To try the example, record it (real, billed API calls) from the root of a clone of the
+repository. `uv run --with` installs `anthropic`, `pytest` and the plugin into a temporary
+environment; `--with ./python/pytest-retake` takes the plugin from the clone and builds its
+`retake-cli` dependency from source, which takes a minute or two the first time. Any
+environment with those three works the same way:
 
 ```sh
 ANTHROPIC_API_KEY=... ANTHROPIC_MODEL=claude-haiku-5-5 \
-  ./target/debug/retake record --takes-dir examples/pytest_refund/takes \
+  retake record --takes-dir examples/pytest_refund/takes \
   -- uv run --with anthropic --with pytest --with ./python/pytest-retake \
   pytest examples/pytest_refund
 ```
@@ -33,7 +39,7 @@ network, with the same model:
 
 ```sh
 env -u ANTHROPIC_API_KEY ANTHROPIC_MODEL=claude-haiku-5-5 \
-  ./target/debug/retake replay --takes-dir examples/pytest_refund/takes \
+  retake replay --takes-dir examples/pytest_refund/takes \
   -- uv run --with anthropic --with pytest --with ./python/pytest-retake \
   pytest examples/pytest_refund
 ```
