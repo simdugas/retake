@@ -88,6 +88,8 @@ A take is a JSON Lines file, one record per line:
   has no body: it is followed by one **event** record per server-sent event (event
   name, `id`, data, and a millisecond offset) and a **stream_end** record saying how the
   stream ended;
+- a **resource** record after an exchange that created or deleted an uploaded file or a
+  message batch (see [Server-side resources](#server-side-resources-and-retake-reap));
 - a **footer** with the wrapped command's exit code. A take without a footer is
   incomplete, and replay refuses it.
 
@@ -245,7 +247,8 @@ take, since its removal was only pending in memory.
 A crash, a refused recording, or a refused end-of-run finalization leaves `.partial`
 files next to the takes. They are never replayed. `retake clean --takes-dir <dir>` lists
 and removes every `*.take.partial` under the takes directory; `--dry-run` only lists them.
-`retake init` adds `*.take.partial` to `.gitignore` in the current directory, and marks
+`retake init` adds `*.take.partial` and `_resource.take` to `.gitignore` in the current
+directory, and marks
 the takes directory's blob files as binary in `.gitattributes` (`tests/takes/_blobs/**
 binary`, following `--takes-dir`), creating either file if needed; running it again changes
 nothing.
@@ -253,6 +256,72 @@ nothing.
 `retake clean` also removes blob files in `_blobs/` that no take refers to (see
 [Blobs](#blobs)); `--dry-run` lists them. If a take cannot be read, no blob is removed,
 since it could refer to any of them.
+
+`retake clean` only deletes local files. Resources a removed `.partial` created on the
+provider are first copied to `_resource.take`, so `retake reap` can still delete them.
+
+### Server-side resources and `retake reap`
+
+Some requests create state on the provider that outlives the test: uploaded files and
+message batches. While recording, Retake recognises the requests that create and delete
+these, and adds a `resource` record to the take after each successful one:
+
+```text
+{"type":"resource","exchange":0,"provider":"anthropic","kind":"file","id":"file_011CNha8iCJcU1wXNR6q4V8w","action":"created"}
+{"type":"resource","exchange":1,"provider":"anthropic","kind":"file","id":"file_011CNha8iCJcU1wXNR6q4V8w","action":"deleted"}
+```
+
+| Kind | Created by | Deleted by |
+|---|---|---|
+| `file` | `POST /v1/files` | `DELETE /v1/files/{id}` |
+| `message_batch` | `POST /v1/messages/batches` | `DELETE /v1/messages/batches/{id}` |
+
+Other Anthropic resources (skills, Managed Agents agents, sessions, environments, vaults,
+memory stores) are not tracked yet.
+
+The recording summary lists the resources the run created and did not delete. A
+recording is never refused for them: a test may keep state on purpose, or remove it in
+a teardown that runs outside Retake's view.
+
+```text
+retake: 1 resource(s) created by this recording and not deleted; `retake reap` deletes them:
+retake:   file file_011CNha8iCJcU1wXNR6q4V8w (tests/test_files.py/test_upload.take, exchange 0)
+```
+
+When a recording does not become a take (a failed test, a refused recording, a refused
+end-of-run finalization, a final scan that found a secret), when a new recording replaces
+or removes a take, and when `retake clean` removes a `.partial`, the resources it created
+and did not delete are appended to `_resource.take` in the takes directory. That file
+accumulates across runs as the worklist for `retake reap`. It describes the recording
+account, not test behaviour, so `retake init` adds it to `.gitignore`.
+
+`retake reap` lists every resource that the committed takes and `_resource.take` say was
+created and never deleted, then deletes them with your own `ANTHROPIC_API_KEY`, sent to
+the same place `retake record` sends requests (`--record-anthropic-url`, else
+`ANTHROPIC_BASE_URL`, else `https://api.anthropic.com`):
+
+```text
+$ retake reap --dry-run
+retake: 2 outstanding resource(s) in tests/takes:
+retake:   file file_011CNha8iCJcU1wXNR6q4V8w (from tests/test_files.py/test_upload.take, exchange 0)
+retake:   message_batch msgbatch_013Zva2CMHLNnXjNJJKqJ2EF (_resource.take, from tests/test_batch.py/test_submit.take, exchange 0)
+retake: dry run; nothing deleted
+```
+
+- It asks before deleting; a run without a terminal is refused unless `--yes` (or
+  `RETAKE_ASSUME_YES=1`) is given. `--dry-run` only lists.
+- It deletes only IDs found in `resource` records, never anything else in the account.
+- A resource the provider no longer has (404) counts as reaped.
+- A message batch that is still processing cannot be deleted: `reap` cancels it and tries
+  again; if it is still cancelling, it stays on the list for the next `retake reap`.
+- Reaped entries leave `_resource.take`. A reaped resource that a committed take still
+  names is marked `"action":"reaped"` there, so it is not listed again until that take is
+  re-recorded.
+
+Replay never creates anything on the provider: `resource` records are informational, the
+recorded IDs are served as recorded, and a replay run gives `reap` nothing to do. A test
+take whose requests use an ID from a `_session.take` resource record counts as a
+dependent of `_session.take` (see [Session IDs](#session-ids-and-dependent-takes)).
 
 ### Checking takes: `retake check`
 
@@ -875,14 +944,15 @@ Supported today:
 - Refusing or dropping account and transient errors while recording.
 - Detecting test takes that depend on IDs from `_session.take`, finalizing such runs at
   the end, `retake finalize` after a crash, `retake clean` and `retake init`.
+- `resource` records for uploaded files and message batches, the leftover list in the
+  recording summary, `_resource.take` and `retake reap`.
 - `retake check` and `retake ls` (with `--json`), staleness by Retake version and API
   version with `--fail-on-stale`, format versioning with `retake upgrade`, and JSON
   Schemas for takes, `retake.toml` and the `--json` output.
 
 Not done yet for test-runner
-plugins: freezing the clock at the recording time during replay, `resource` records
-(server-side resources a recording created, `_resource.take` and `retake reap`),
-`retake prune` / `retake mv` for renamed tests, plugins for other test runners, and
+plugins: freezing the clock at the recording time during replay, other server-side
+resource kinds, `retake prune` / `retake mv` for renamed tests, plugins for other test runners, and
 outcomes other than passed, failed and skipped.
 
 Roadmap, in order:
