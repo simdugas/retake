@@ -22,6 +22,7 @@ import string
 import threading
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
 
 
 def _text(body: dict) -> str:
@@ -122,19 +123,25 @@ def _batch() -> dict:
 
 
 class _Handler(BaseHTTPRequestHandler):
+    @property
+    def route(self) -> str:
+        """The request path without its query: older SDKs (e.g. 0.x, the last for Python
+        3.9) call beta endpoints as `/v1/files?beta=true`, as the real API accepts."""
+        return urlsplit(self.path).path
+
     def do_POST(self) -> None:  # noqa: N802 (http.server's naming)
         length = int(self.headers.get("content-length", 0))
         raw = self.rfile.read(length)
-        if self.path == "/v1/files":
+        if self.route == "/v1/files":
             self.server.requests.append((self.path, dict(self.headers), raw))  # type: ignore[attr-defined]
             self._upload(raw)
             return
         body = json.loads(raw)
         self.server.requests.append((self.path, dict(self.headers), body))  # type: ignore[attr-defined]
-        if self.path == "/v1/messages/batches":
+        if self.route == "/v1/messages/batches":
             self._json(200, _batch())
             return
-        if self.path != "/v1/messages":
+        if self.route != "/v1/messages":
             self.send_error(404)
             return
         text = _text(body)
@@ -168,8 +175,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.server.requests.append(("DELETE " + self.path, dict(self.headers), None))  # type: ignore[attr-defined]
         kinds = {"/v1/files/": "file_deleted", "/v1/messages/batches/": "message_batch_deleted"}
         for prefix, kind in kinds.items():
-            rest = self.path[len(prefix) :]
-            if self.path.startswith(prefix) and rest and "/" not in rest:
+            rest = self.route[len(prefix) :]
+            if self.route.startswith(prefix) and rest and "/" not in rest:
                 if rest in self.server.gone:  # type: ignore[attr-defined]
                     self._json(404, {"type": "error", "error": {"type": "not_found_error"}})
                 else:
