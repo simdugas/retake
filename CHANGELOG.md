@@ -41,5 +41,11 @@ The first release, 0.1.0, is in preparation.
   `retake reap` to delete resources recordings left behind.
 - Examples: a tool-using refund agent, its streaming variant, and a pytest suite, each with
   recorded takes.
+- Installation without Rust: prebuilt binaries for macOS (arm64, x86_64) and Linux (x86_64,
+  arm64, static musl) with a shell installer and a Homebrew formula; the `retake-cli`
+  Python wheel, which bundles the binary and which `pytest-retake` depends on; and
+  `cargo install retake`. The minimum supported Rust version is 1.88.
+- A user guide (mdBook) with the detailed documentation; the JSON Schemas' `$id`s point at
+  `https://simdugas.github.io/retake/schema/`.
 
 [Unreleased]: https://github.com/simdugas/retake/commits/main
