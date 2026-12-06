@@ -7,8 +7,8 @@
 //! - the rules across lines hold (`schema/README.md`, ADR 0012 item 5: header first,
 //!   footer last, a response after its request, `dropped` naming existing exchanges)
 //!   and the take has a footer (ADR 0001 item 4);
-//! - every blob it refers to exists and matches its hash (ADR 0009 item 5; no take format
-//!   refers to blobs yet, see [`check_blobs`]);
+//! - every blob it refers to exists in the `_blobs/` of its takes directory and matches
+//!   its hash (ADR 0009 item 5, see [`check_blobs`]);
 //! - the guard passes with the current `retake.toml` (ADR 0008 item 16);
 //! - the redaction scan with the current patterns finds no secret (ADR 0005).
 //!
