@@ -31,6 +31,14 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
   types in a test's `expect_errors` (for example `expect_errors=[529, "overloaded_error"]`
   with `pytest-retake`), or pass `--allow-errors`. `retake check` warns about existing
   takes that hold such an event, and `retake show` says how each is treated.
+- The same error types now count in the JSON body of an error response that is not
+  streamed (its `error.type`), combined with the status: the stricter of the two decides,
+  so a body can make an error stricter, never milder. A `400` with `billing_error` (a
+  credit balance too low) now refuses the recording like a `402`, and a `400` with
+  `overloaded_error` is transient; a `401` stays an account error whatever its body. A
+  body that is not JSON, or names no type, is classified by its status as before. Error
+  type names in `expect_errors` match these errors too: `"billing_error"` keeps a `400`
+  or `402` billing error.
 
 ### Fixed
 
