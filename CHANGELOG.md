@@ -38,7 +38,10 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
   `overloaded_error` is transient; a `401` stays an account error whatever its body. A
   body that is not JSON, or names no type, is classified by its status as before. Error
   type names in `expect_errors` match these errors too: `"billing_error"` keeps a `400`
-  or `402` billing error.
+  or `402` billing error, and a status still keeps every error of that status
+  (`[400]` keeps a `400` with `billing_error`). `retake check` warns (`error_body`) about
+  existing takes holding such a response that recording now refuses or drops, and
+  `retake show` says how each error response is classified.
 
 ### Fixed
 
