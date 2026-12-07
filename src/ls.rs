@@ -55,29 +55,14 @@ pub struct Entry {
     pub error: Option<String>,
 }
 
-fn display(path: &Path) -> String {
+/// `path` with `/` separators.
+pub fn display(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
 /// Lists every take under `dir`, sorted by path, aged against `now`.
 pub fn list(dir: &Path, now: SystemTime) -> anyhow::Result<Listing> {
-    anyhow::ensure!(
-        dir.is_dir(),
-        "{} is not a directory (pass --takes-dir)",
-        dir.display()
-    );
-    let list = |suffix| {
-        files_ending(dir, suffix).map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))
-    };
-    let mut paths = list(".take")?;
-    paths.extend(list(".take.zst")?);
-    // The reap worklist (ADR 0002 item 8) is not a recording; `retake reap` lists it.
-    paths.retain(|p| {
-        p.file_name()
-            .is_none_or(|n| n != crate::resource::RESOURCE_TAKE)
-    });
-    paths.sort();
-    let takes = paths
+    let takes = paths(dir)?
         .iter()
         .map(|path| {
             let rel = path.strip_prefix(dir).unwrap_or(path);
@@ -101,7 +86,29 @@ pub fn list(dir: &Path, now: SystemTime) -> anyhow::Result<Listing> {
     })
 }
 
-fn entry(path: String, take: &Take, now: SystemTime) -> Entry {
+/// Every take under `dir`, sorted: `*.take` and `*.take.zst`, without `_resource.take`.
+pub fn paths(dir: &Path) -> anyhow::Result<Vec<std::path::PathBuf>> {
+    anyhow::ensure!(
+        dir.is_dir(),
+        "{} is not a directory (pass --takes-dir)",
+        dir.display()
+    );
+    let list = |suffix| {
+        files_ending(dir, suffix).map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))
+    };
+    let mut paths = list(".take")?;
+    paths.extend(list(".take.zst")?);
+    // The reap worklist (ADR 0002 item 8) is not a recording; `retake reap` lists it.
+    paths.retain(|p| {
+        p.file_name()
+            .is_none_or(|n| n != crate::resource::RESOURCE_TAKE)
+    });
+    paths.sort();
+    Ok(paths)
+}
+
+/// What `retake ls` lists about the readable take `take`, shown as `path`.
+pub fn entry(path: String, take: &Take, now: SystemTime) -> Entry {
     let header = &take.header;
     let footer = take.footer.as_ref();
     Entry {
@@ -172,7 +179,7 @@ pub fn age(seconds: u64) -> String {
 }
 
 /// How the recording ended, for the text output.
-fn result(e: &Entry) -> String {
+pub fn result(e: &Entry) -> String {
     if let Some(error) = &e.error {
         return format!("unreadable: {error}");
     }
