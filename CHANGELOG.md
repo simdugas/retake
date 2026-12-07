@@ -22,9 +22,11 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
   recording, mostly with clients slower to read than Retake was to send. The client now
   always gets every event before the connection breaks.
 - When a client closed a stream while recording, the take could miss its last events,
-  although the client had received them, and say the client closed a stream that the
-  provider had ended. It happened rarely, on busy machines; replaying such a take broke
-  off early. The take now has every event the client received.
+  although the client had received them, or say the client closed a stream that the
+  provider had ended. When the wrapped command exited right after closing it, the take
+  could also lose the whole stream. It happened rarely, on busy machines; replaying such
+  a take broke off early or found no recorded response. The take now has every event
+  the client received.
 
 ## [0.1.0] - 2026-12-06
 
