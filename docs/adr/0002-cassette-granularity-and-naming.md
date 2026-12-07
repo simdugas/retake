@@ -24,9 +24,12 @@ which test sent a request.
    ```
 
 2. **Names are derived from the test ID by default.** The case ID is sanitized into a slug.
-   If the ID contains unsafe characters, is too long (Windows path limits), or would collide
-   with another name (case-insensitive file systems), the name becomes the slug plus a short
-   hash of the full ID.
+   If the ID contains unsafe characters or is too long (Windows path limits), the name
+   becomes the slug plus a short hash of the full ID. A name is a pure function of the
+   test ID, so a subset run names files as a full run does. Two IDs that differ only in
+   letter case would share a file on case-insensitive file systems: the proxy refuses the
+   second test to begin in the run (`409`, `retake_name_collision`) instead of hashing its
+   name, which would make names depend on which tests ran.
 
 3. **The full original test ID is stored in the header record.** Tooling relies on that ID,
    never on the file name.
@@ -35,6 +38,8 @@ which test sent a request.
 
 5. **`retake prune`** removes cassettes whose tests no longer exist. **`retake mv`** moves
    or renames cassettes when tests are moved or renamed.
+
+   *Not yet implemented.*
 
 6. **Without a plugin, recordings go to `_main.take`:**
    - It is scoped to a single `retake` invocation.
@@ -70,6 +75,9 @@ which test sent a request.
 - **One file per test function, with a section per case.** Parallel workers would write to
   the same file at once, bringing back locking and merge problems. Re-recording one case
   would touch a file shared with others.
+- **Slug plus hash for a name that collides case-insensitively** (the first version of
+  item 2). Which test got the hash would depend on which tests ran, so a subset run could
+  name a take differently from a full run.
 - **One file per run.** Huge files, every re-record touches everything, and no link between
   tests and their recordings.
 - **Appending to `_main.take` across runs.** Stale exchanges pile up, and content-based
