@@ -262,7 +262,7 @@ pub struct ReplayArgs {
 
     /// How fast recorded streams are served: `instant` (every event at once),
     /// `realtime` (at the recorded offsets), or a speed-up factor such as `4`
-    /// (four times faster than recorded).
+    /// (four times faster than recorded) or `0.5` (half as fast), at least `0.001`.
     #[arg(
         long,
         env = "RETAKE_PACING",
@@ -397,6 +397,11 @@ mod tests {
         assert_eq!(pacing(&["--pacing", "realtime"]).unwrap(), Pacing::Realtime);
         assert_eq!(pacing(&["--pacing", "4x"]).unwrap(), Pacing::Speedup(4.0));
         assert!(pacing(&["--pacing", "0"]).is_err());
+        let tiny = pacing(&["--pacing", "1e-28"]).unwrap_err().to_string();
+        assert!(
+            tiny.contains("a speed-up factor of at least 0.001"),
+            "{tiny}"
+        );
         assert!(Cli::try_parse_from(["retake", "record", "--pacing", "4", "--", "true"]).is_err());
     }
 

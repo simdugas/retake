@@ -1574,10 +1574,16 @@ fn parse_time(s: &str) -> anyhow::Result<SystemTime> {
     if !(1..=12).contains(&mo) || !(1..=31).contains(&da) || h > 23 || mi > 59 || se > 60 {
         return Err(bad());
     }
-    let days = days_from_civil(y, mo as u32, da as u32);
-    let secs = days * 86_400 + h * 3600 + mi * 60 + se;
-    let secs = u64::try_from(secs).map_err(|_| bad())?;
-    Ok(UNIX_EPOCH + Duration::from_secs(secs) + Duration::from_millis(millis))
+    // A crafted year must be an error, not an overflow.
+    let secs = days_from_civil(y, mo as u32, da as u32)
+        .and_then(|days| days.checked_mul(86_400))
+        .and_then(|s| s.checked_add(h * 3600 + mi * 60 + se))
+        .and_then(|s| u64::try_from(s).ok())
+        .ok_or_else(bad)?;
+    UNIX_EPOCH
+        .checked_add(Duration::from_secs(secs))
+        .and_then(|t| t.checked_add(Duration::from_millis(millis)))
+        .ok_or_else(bad)
 }
 
 // Civil-date conversions after Howard Hinnant's `chrono`-compatible algorithms.
@@ -1594,14 +1600,15 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (y, m, d)
 }
 
-fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
+/// `None` when the day count does not fit an `i64`.
+fn days_from_civil(y: i64, m: u32, d: u32) -> Option<i64> {
+    let y = if m <= 2 { y.checked_sub(1)? } else { y };
     let era = y.div_euclid(400);
     let yoe = y.rem_euclid(400);
     let m = i64::from(m);
     let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + i64::from(d) - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    era.checked_mul(146_097)?.checked_add(doe - 719_468)
 }
 
 #[cfg(test)]
@@ -2611,5 +2618,14 @@ mod tests {
             format_time(UNIX_EPOCH + Duration::from_secs(951_782_400)).unwrap(),
             "2000-02-29T00:00:00.000Z"
         );
+        // A crafted `recorded_at` is an error, never an overflow.
+        for s in [
+            "9999999999999999-01-01T00:00:00Z",
+            "-9999999999999999-01-01T00:00:00Z",
+            "292277026596-12-04T15:30:08Z",
+            "9223372036854775807-12-31T23:59:59.999Z",
+        ] {
+            assert!(parse_time(s).is_err(), "{s}");
+        }
     }
 }

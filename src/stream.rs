@@ -494,6 +494,13 @@ fn write_now<T>(
     }
 }
 
+/// The smallest speed-up factor `--pacing` accepts: a thousand times slower than recorded.
+pub const MIN_SPEEDUP: f64 = 0.001;
+
+/// The longest [`Pacing::delay`]: a year, far beyond any test, and small enough to add to
+/// an instant.
+const MAX_DELAY: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+
 /// How fast replay serves a recorded stream's events (ADR 0004 item 4).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Pacing {
@@ -502,19 +509,23 @@ pub enum Pacing {
     Instant,
     /// Each event at its recorded offset from the start of the response.
     Realtime,
-    /// Recorded offsets divided by this factor (finite, greater than 0); `2` is twice as
-    /// fast as recorded, `0.5` half as fast.
+    /// Recorded offsets divided by this factor (finite, at least [`MIN_SPEEDUP`]); `2`
+    /// is twice as fast as recorded, `0.5` half as fast.
     Speedup(f64),
 }
 
 impl Pacing {
-    /// How long after the response starts something recorded at `offset` is served.
+    /// How long after the response starts something recorded at `offset` is served, at
+    /// most [`MAX_DELAY`] (offsets come from the take, so they can be anything).
     pub fn delay(self, offset: Duration) -> Duration {
-        match self {
+        let delay = match self {
             Pacing::Instant => Duration::ZERO,
             Pacing::Realtime => offset,
-            Pacing::Speedup(factor) => offset.div_f64(factor),
-        }
+            Pacing::Speedup(factor) => {
+                Duration::try_from_secs_f64(offset.as_secs_f64() / factor).unwrap_or(MAX_DELAY)
+            }
+        };
+        delay.min(MAX_DELAY)
     }
 }
 
@@ -529,10 +540,10 @@ impl FromStr for Pacing {
             other => {
                 let number = other.strip_suffix('x').unwrap_or(other);
                 match number.parse::<f64>() {
-                    Ok(f) if f.is_finite() && f > 0.0 => Ok(Pacing::Speedup(f)),
+                    Ok(f) if f.is_finite() && f >= MIN_SPEEDUP => Ok(Pacing::Speedup(f)),
                     _ => Err(format!(
-                        "expected `instant`, `realtime` or a speed-up factor greater than 0 \
-                         (e.g. `4`), got {s:?}"
+                        "expected `instant`, `realtime` or a speed-up factor of at least \
+                         {MIN_SPEEDUP} (e.g. `4`, or `0.5` for half speed), got {s:?}"
                     )),
                 }
             }
@@ -636,6 +647,31 @@ mod tests {
         assert_eq!(Pacing::Realtime.delay(d), d);
         assert_eq!(Pacing::Speedup(4.0).delay(d), Duration::from_millis(200));
         assert_eq!(Pacing::Speedup(0.5).delay(d), Duration::from_millis(1600));
+        // A take's offsets are input too: no factor or offset makes the delay panic, and
+        // it stays small enough to add to the response's start.
+        let huge = Duration::from_millis(u64::MAX);
+        for p in [
+            Pacing::Realtime,
+            Pacing::Speedup(MIN_SPEEDUP),
+            Pacing::Speedup(1e300),
+        ] {
+            let delay = p.delay(huge);
+            assert!(
+                tokio::time::Instant::now().checked_add(delay).is_some(),
+                "{p}"
+            );
+        }
+    }
+
+    /// `--pacing` refuses factors so small that the delays overflow (`1e-28` panicked
+    /// replay's connection task).
+    #[test]
+    fn pacing_refuses_tiny_factors() {
+        for tiny in ["1e-28", "0.0001x", "5e-324"] {
+            let err = tiny.parse::<Pacing>().unwrap_err();
+            assert!(err.contains("at least 0.001"), "{tiny}: {err}");
+        }
+        assert_eq!("0.001x".parse(), Ok(Pacing::Speedup(0.001)));
     }
 
     struct HoldOne(Option<StreamEvent>);

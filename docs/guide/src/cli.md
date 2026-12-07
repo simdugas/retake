@@ -64,7 +64,7 @@ Options:
       --config <FILE>               Configuration file. Default: `retake.toml` in the current directory, if there is one [env: RETAKE_CONFIG=]
       --inflight-timeout <SECONDS>  How long the end of a test waits for that test's requests still in flight before dropping them (test-runner plugins only) [env: RETAKE_INFLIGHT_TIMEOUT=] [default: 120]
       --fail-on-late-requests       Fail the run when a request arrives for a test that has already ended (late requests are always rejected and listed) [env: RETAKE_FAIL_ON_LATE_REQUESTS=]
-      --pacing <PACING>             How fast recorded streams are served: `instant` (every event at once), `realtime` (at the recorded offsets), or a speed-up factor such as `4` (four times faster than recorded) [env: RETAKE_PACING=] [default: instant]
+      --pacing <PACING>             How fast recorded streams are served: `instant` (every event at once), `realtime` (at the recorded offsets), or a speed-up factor such as `4` (four times faster than recorded) or `0.5` (half as fast), at least `0.001` [env: RETAKE_PACING=] [default: instant]
       --allow-failed                Replay takes recorded from failed tests (kept with `--keep-failed`) instead of refusing them [env: RETAKE_ALLOW_FAILED=]
       --fail-on-stale               Fail the run (exit 1) when a replayed take is stale: recorded by an older Retake minor version (major from 1.0), or with a different API version header than the client sends now. Stale takes are only a warning by default [env: RETAKE_FAIL_ON_STALE=]
   -v, --verbose                     Print every difference between a recorded and a sent request that normalization rules hid, as each request is matched [env: RETAKE_VERBOSE=]

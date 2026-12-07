@@ -17,7 +17,8 @@ env -u ANTHROPIC_API_KEY ANTHROPIC_MODEL=claude-haiku-5-5 \
 
 Recorded events are sent in order. `--pacing` (or `RETAKE_PACING`) sets the timing:
 `instant` (the default), `realtime` (at the recorded offsets), or a speed-up factor such
-as `4`. A stream that the client closed during recording ends the same way on replay.
+as `4` or `0.5` (at least `0.001`). A stream that the client closed during recording
+ends the same way on replay.
 
 While recording, streamed (`"stream": true`) responses reach the command as they arrive,
 and each event is appended to the take as it completes. How a secret split across events
