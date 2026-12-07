@@ -162,8 +162,11 @@ pub struct Client {
 
 impl Client {
     pub fn new(anthropic: String, credential: Option<Credential>) -> anyhow::Result<Client> {
+        // Never follow a redirect: it would send `x-api-key` to another origin. A 3xx
+        // fails the reap like any other unexpected status.
         let http = reqwest::Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(60))
             .build()
             .map_err(|e| anyhow::anyhow!("cannot build HTTP client: {e}"))?;
@@ -375,6 +378,36 @@ fn compact(dir: &Path, plan: &Plan, settled: &BTreeSet<Key>) -> anyhow::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn redirects_are_not_followed() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let elsewhere = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&elsewhere)
+            .await;
+        let provider = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .respond_with(
+                ResponseTemplate::new(307)
+                    .insert_header("location", format!("{}/v1/files/f", elsewhere.uri())),
+            )
+            .mount(&provider)
+            .await;
+        let key = Credential::ApiKey("retake-test-token-not-real".into());
+        let client = Client::new(provider.uri(), Some(key)).unwrap();
+        let file = resource::endpoint("anthropic", "file").unwrap();
+        let reaped = client.reap(file, "file_1").await;
+        let received = elsewhere.received_requests().await.unwrap();
+        assert!(
+            received.is_empty(),
+            "the redirect target received {:?}",
+            received.first().map(|r| &r.headers)
+        );
+        assert_eq!(reaped, Reaped::Failed("the provider answered 307".into()));
+    }
 
     #[test]
     fn credentials_prefer_the_api_key_and_skip_empty_values() {

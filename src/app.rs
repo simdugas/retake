@@ -313,8 +313,13 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
     // ADR 0003 item 4, unless --allow-errors keeps everything as recorded.
     let errors = (!args.allow_errors).then(|| Arc::new(Mutex::new(ErrorTracker::new())));
 
+    // Never follow a redirect (review finding M1): the client gets the 3xx as the
+    // provider sent it, and the take records it. Following it would send `x-api-key`,
+    // which reqwest does not strip, and the body to another origin, and record the
+    // final response as if the configured upstream had answered.
     let client = reqwest::Client::builder()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| anyhow::anyhow!("cannot build HTTP client: {e}"))?;
     let takes = Arc::new(
