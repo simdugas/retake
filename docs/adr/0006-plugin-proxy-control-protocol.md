@@ -30,6 +30,12 @@ authenticated.
 3. **Authentication:** control calls send `Authorization: Bearer <RETAKE_TOKEN>`. Provider
    routes are **not** authenticated, so SDKs need no extra headers. The token is on the
    redaction list as defence in depth.
+   - The token is 128 bits from the operating system's CSPRNG, in hex, fresh for every
+     run, and is compared in constant time.
+   - A call under `/_retake/` is authorized before any of its body is read, and control
+     bodies are capped at 1 MiB (`413` beyond), so a local process without the token
+     cannot make the proxy buffer a large body. Provider-bound bodies are not limited:
+     an upload is as large as the provider allows.
 
 ### Handshake and versioning
 
@@ -56,6 +62,8 @@ authenticated.
    `freezegun` in Python, fake timers in Jest/Vitest). In record mode the helper does
    nothing. Time-dependent content that freezing cannot reach is handled by normalization
    rules (ADR 0008).
+   *Not yet implemented:* the helper. pytest-retake exposes `recorded_at` through its
+   `retake_take` fixture; nothing freezes the clock yet.
 9. **`POST /_retake/v1/test/end`** with `{id, outcome}`, where `outcome` is `passed`,
    `failed` or `skipped`. The call is **synchronous**: the plugin waits for the acknowledgement.
    - `skipped`: while recording, anything the test recorded is discarded and its previous
@@ -73,6 +81,11 @@ authenticated.
 
 11. On `end`, the proxy **waits until the test has no requests in flight**, up to the
     **in-flight timeout** (default **120 s**, configurable globally, not per test).
+    After the wrapped command exits, the proxy stops: it waits for requests still in
+    flight and for stream recorders still writing (a stream's end is written when its
+    response body is dropped, which can happen after the connection closed) within a fixed
+    **shutdown grace of 10 s**, not the in-flight timeout, since the command that would
+    finish them is gone. Whatever is still running then is dropped as in item 12.
 12. **If the timeout expires,** completed exchanges are finalized and the unfinished
     exchange is **dropped**: it is not replayed, though lines already appended to the take
     stay in the file and readers ignore them (no rewrite at finalization). Such an
@@ -87,6 +100,21 @@ authenticated.
     - `400` is used because SDKs automatically retry `408`, `409`, `429` and `5xx`.
     - Each rejection is listed in the run summary with its test ID and request path.
     - `--fail-on-late-requests` (or a `retake.toml` setting) makes them fail the run.
+      *Not yet implemented:* the `retake.toml` setting; the flag and
+      `RETAKE_FAIL_ON_LATE_REQUESTS` exist.
+    - Which work counts as a test's is the plugin's to decide. pytest-retake keeps the
+      test ID in a `contextvars` context variable: asyncio tasks and code run in a copied
+      context (`asyncio.to_thread`) act for the test that started them; a thread started
+      during a test acts for that test (the plugin wraps `Thread.start`); a
+      `ThreadPoolExecutor` job (`submit`, `map`, `run_in_executor`) acts for the test that
+      submitted it (the plugin wraps `submit`). So work that outlives its test is
+      rejected as late rather than recorded into another test's take. Work started
+      outside any test (at import, by a fixture wider than a function) acts for the test
+      running when it sends. Documented limits: work handed over by other means (a queue
+      read by a long-lived thread, `multiprocessing.pool.ThreadPool`, another library's
+      pool that does not copy the context) acts for the running test too, and a worker
+      thread one test starts lazily and later tests feed acts for the first test, so the
+      later tests' requests through it are late.
 
 ### Requests outside tests
 
@@ -100,6 +128,7 @@ authenticated.
 16. **The plugin is a no-op when `RETAKE_URL` is absent**, with a warning printed **once
     per session**. `RETAKE_REQUIRED=1` (or a `retake.toml` setting) turns this into a hard
     failure, so CI cannot accidentally run live, paid tests.
+    *Not yet implemented:* the `retake.toml` setting; `RETAKE_REQUIRED` exists.
 
 ## Alternatives considered
 
