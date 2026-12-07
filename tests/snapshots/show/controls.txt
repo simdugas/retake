@@ -1,0 +1,17 @@
+controls.take
+  test      t.py::test_\x1b]0;PWNED\x07
+  recorded  2026-12-06T12:00:00.000Z (12h ago) by Retake 0.1.0\x1b[2J\x1b[H
+  result    passed
+  stale     no
+  models    claude-\x1b[2J\x1b[H
+  exchanges 1
+
+#0 POST /v1/messages?q=\x9b31m -> 400
+   model claude-\x1b[2J\x1b[H, anthropic-version 2026-10-21\x1b]0;PWNED\x07
+   system
+     Be \x1b]0;PWNED\x07brief.
+   tools     look\x1b[2J\x1b[Hup
+   user
+     hi	there\x1b]0;PWNED\x07\x0d\x1b]52;c;Y29weQ==\x07
+     tool_use ev\x1b]0;PWNED\x07il {"key":"v\x9b2J\u001b[2J\u001b[H"}  toolu_1
+   error invalid_request_error: bad \x1b[2J\x1b[Hrequest\x08\x7f

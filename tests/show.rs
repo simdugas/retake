@@ -247,6 +247,65 @@ fn stored_content_and_truncation() {
     snapshot("stored_full", &render(&view, &full));
 }
 
+/// Terminal control sequences in a take (model output, or a take edited by hand) are
+/// shown escaped, never written to the terminal: OSC (window title, hyperlinks,
+/// clipboard), CSI (clear screen, cursor moves), C1 controls, BEL and CR, in the header,
+/// text, tool names, error messages and JSON alike.
+#[test]
+fn control_characters_are_escaped() {
+    let dir = tempfile::tempdir().unwrap();
+    let osc = "\u{1b}]0;PWNED\u{7}";
+    let csi = "\u{1b}[2J\u{1b}[H";
+    let header = json!({"type": "header", "format": 1, "test_id": format!("t.py::test_{osc}"),
+        "recorded_at": "2026-12-06T12:00:00.000Z", "retake_version": format!("0.1.0{csi}")});
+    let records = [
+        header,
+        json!({"type": "request", "exchange": 0, "provider": "anthropic", "method": "POST",
+            "path": "/v1/messages", "query": "q=\u{9b}31m",
+            "headers": [["anthropic-version", format!("2026-10-21{osc}")]],
+            "body": {"model": format!("claude-{csi}"), "system": format!("Be {osc}brief."),
+                "tools": [{"name": format!("look{csi}up"), "input_schema": {}}],
+                "messages": [{"role": "user", "content": [
+                    {"type": "text", "text": format!("hi\tthere{osc}\r\u{1b}]52;c;Y29weQ==\u{7}")},
+                    {"type": "tool_use", "id": "toolu_1", "name": format!("ev{osc}il"),
+                     "input": {"key": format!("v\u{9b}2J{csi}")}}]}]}}),
+        json!({"type": "response", "exchange": 0, "status": 400, "headers": [],
+            "body": {"type": "error", "error": {"type": "invalid_request_error",
+                "message": format!("bad {csi}request\u{8}\u{7f}")}}}),
+        json!({"type": "footer", "outcome": "passed"}),
+    ];
+    let mut text = String::new();
+    for r in &records {
+        text.push_str(&format!("{r}\n"));
+    }
+    let path = dir.path().join("controls.take");
+    std::fs::write(&path, text).unwrap();
+    let target = Target {
+        path,
+        label: "controls.take".to_owned(),
+    };
+    let view = load(&target, now()).unwrap();
+    let full = Options {
+        full: true,
+        ..Options::default()
+    };
+    let plain = render(&view, &full);
+    let control = |c: char| c.is_control() && c != '\n' && c != '\t';
+    assert!(!plain.contains(control), "{plain:?}");
+    snapshot("controls", &plain);
+    // With colours, the only escapes are Retake's own SGR sequences.
+    let colored = render(
+        &view,
+        &Options {
+            color: true,
+            ..full
+        },
+    );
+    let sgr = regex::Regex::new("\x1b\\[[0-9;]*m").unwrap();
+    let rest = sgr.replace_all(&colored, "");
+    assert!(!rest.contains(control), "{rest:?}");
+}
+
 #[test]
 fn colour_only_when_asked() {
     let dir = root().join("examples/curl");
