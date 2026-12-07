@@ -314,13 +314,23 @@ pub trait TakeWriter: Send {
     /// `.partial` it finds a secret in is deleted instead.
     fn keep(self: Box<Self>) -> anyhow::Result<Leftover>;
 
+    /// The first write that failed, if any (ADR 0003 items 2–3). The recording then
+    /// lacks part of what the run saw, so callers refuse it like a recording with account
+    /// errors ([`TakeWriter::keep`]), and [`TakeWriter::seal`] refuses it too, keeping the
+    /// `.partial` the same way. The default never fails a write.
+    fn write_error(&self) -> Option<String> {
+        None
+    }
+
     /// How many exchanges were begun so far (appended or streamed, dropped ones
     /// included).
     fn exchanges(&self) -> usize;
 
     /// Ends the recording without replacing the take yet: appends the footer and runs
     /// the final secret scan (ADR 0005 item 8). The returned [`Sealed`] renames it.
-    /// A secret found by the scan deletes the `.partial` and returns an error.
+    /// A secret found by the scan deletes the `.partial` and returns an error; after a
+    /// failed write ([`TakeWriter::write_error`]) it returns an error and keeps the
+    /// `.partial` as [`TakeWriter::keep`] does.
     ///
     /// Must honour ADR 0001 item 4, ADR 0002 item 6: append the footer record;
     /// `_main.take` is always kept, even when `run_exit != 0`.

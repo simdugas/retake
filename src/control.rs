@@ -18,7 +18,7 @@ use crate::finalize::{Pending, Step};
 use crate::matcher::{MatchStats, MatcherCtor, MatcherReport};
 use crate::naming;
 use crate::proxy::{SharedMatcher, SharedWriter};
-use crate::take::{SESSION_TEST_ID, TakeFooter, TakeHeader, TakeStore, TestOutcome};
+use crate::take::{SESSION_TEST_ID, TakeFooter, TakeHeader, TakeStore, TakeWriter, TestOutcome};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -649,11 +649,8 @@ impl Takes {
                         "test skipped; recording discarded, previous take kept".into(),
                         false,
                     )
-                } else if !verdict.refusals.is_empty() {
-                    failures.push(format!(
-                        "recording refused: {}",
-                        verdict.refusals.join("; ")
-                    ));
+                } else if let Some(reasons) = refusals(&verdict, writer.as_ref()) {
+                    failures.push(format!("recording refused: {reasons}"));
                     // Decision D4: the `.partial` is kept for debugging.
                     let kept = match writer.keep() {
                         Ok(l) => l.describe(),
@@ -931,12 +928,11 @@ impl Takes {
                 };
                 let verdict = errors.map(|e| lock(&e).verdict()).unwrap_or_default();
                 let exchanges = writer.exchanges();
-                let result = if !verdict.refusals.is_empty() {
+                let result = if let Some(reasons) = refusals(&verdict, writer.as_ref()) {
                     report.failed = true;
                     report.lines.push(format!(
-                        "recording of {} refused; previous take kept: {}",
+                        "recording of {} refused; previous take kept: {reasons}",
                         path.display(),
-                        verdict.refusals.join("; ")
                     ));
                     registry.session_note = Some("its recording was refused".into());
                     // Decision D4: the `.partial` is kept for debugging.
@@ -999,6 +995,16 @@ impl Takes {
             Sink::Replay { matcher: None, .. } => {}
         }
     }
+}
+
+/// Why a recording is refused, if it is: the account and provider errors of `verdict`
+/// (ADR 0003 item 4) and a failed write (items 2–3), which leaves it incomplete.
+pub fn refusals(verdict: &Verdict, writer: &dyn TakeWriter) -> Option<String> {
+    let mut reasons = verdict.refusals.clone();
+    if let Some(e) = writer.write_error() {
+        reasons.push(format!("a write failed: {e}"));
+    }
+    (!reasons.is_empty()).then(|| reasons.join("; "))
 }
 
 /// Reply to `GET /_retake/hello`.

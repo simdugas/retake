@@ -390,7 +390,13 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
         },
         None => Verdict::default(),
     };
-    let refused = !verdict.refusals.is_empty();
+    // ADR 0003 items 2–3: a recording with a failed write is incomplete; it is refused
+    // like one with account errors.
+    let write_failed = writer
+        .lock()
+        .ok()
+        .and_then(|w| w.as_ref().and_then(|w| w.write_error()));
+    let refused = !verdict.refusals.is_empty() || write_failed.is_some();
     // With a plugin active, an unused `_main.take` is not replaced.
     let main_unused = plugin
         && writer
@@ -479,7 +485,12 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
         for reason in &verdict.refusals {
             eprintln!("retake:   {reason}");
         }
-        eprintln!("retake: pass --allow-errors to keep the recording despite these errors");
+        if let Some(e) = &write_failed {
+            eprintln!("retake:   a write failed: {e}");
+        }
+        if !verdict.refusals.is_empty() {
+            eprintln!("retake: pass --allow-errors to keep the recording despite these errors");
+        }
     }
     if let Err(e) = finished {
         let action = if refused { "keep" } else { "finish" };

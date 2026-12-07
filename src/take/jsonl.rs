@@ -615,6 +615,9 @@ impl JsonlTakeStore {
                 .clone()
                 .unwrap_or_else(|| MAIN_TEST_ID.to_owned()),
             resources: Vec::new(),
+            write_error: None,
+            #[cfg(test)]
+            lines_until_failure: None,
         };
         let allow = self
             .policy
@@ -648,12 +651,22 @@ pub struct JsonlTakeWriter {
     test_id: String,
     /// `resource` records written so far.
     resources: Vec<ResourceRecord>,
+    /// The first write that failed ([`JsonlTakeWriter::guarded`]).
+    write_error: Option<String>,
+    /// Tests: how many more lines may be written before writes fail.
+    #[cfg(test)]
+    lines_until_failure: Option<usize>,
 }
 
 impl JsonlTakeWriter {
     fn write_line(&mut self, record: &Record) -> anyhow::Result<()> {
         // Serialize first so a failure never leaves half a line behind.
         let line = record_line(record)?;
+        #[cfg(test)]
+        if let Some(n) = &mut self.lines_until_failure {
+            anyhow::ensure!(*n > 0, "injected write failure");
+            *n -= 1;
+        }
         self.out.write_all(&line)?;
         Ok(())
     }
@@ -730,6 +743,15 @@ impl JsonlTakeWriter {
         policy.headers(headers, &mut self.placeholders())
     }
 
+    fn completed(&self, exchange: ExchangeId) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            exchange.0 < self.next_exchange && !self.open_streams.contains(&exchange.0),
+            "exchange {} is not a completed exchange",
+            exchange.0
+        );
+        Ok(())
+    }
+
     fn open_stream(&self, stream: StreamId) -> anyhow::Result<usize> {
         anyhow::ensure!(
             self.open_streams.contains(&stream.0),
@@ -740,13 +762,11 @@ impl JsonlTakeWriter {
     }
 }
 
-impl TakeWriter for JsonlTakeWriter {
-    fn append(&mut self, exchange: &Exchange) -> anyhow::Result<ExchangeId> {
+/// The writes of [`TakeWriter`], each run through [`JsonlTakeWriter::guarded`].
+impl JsonlTakeWriter {
+    fn append_now(&mut self, exchange: &Exchange, body: &Bytes) -> anyhow::Result<ExchangeId> {
         let index = self.next_exchange;
         let Exchange { request, response } = exchange;
-        let Some(body) = response.body.full() else {
-            bail!("streamed responses are recorded with begin_stream, not append");
-        };
         let request_record = self.request_record(index, request)?;
         let mut parts = Vec::new();
         let form = {
@@ -770,7 +790,7 @@ impl TakeWriter for JsonlTakeWriter {
         Ok(ExchangeId(index))
     }
 
-    fn begin_stream(
+    fn begin_stream_now(
         &mut self,
         request: &Request,
         status: u16,
@@ -793,16 +813,7 @@ impl TakeWriter for JsonlTakeWriter {
         Ok(StreamId(index))
     }
 
-    /// Redacts secrets split across events, with this take's placeholders.
-    fn event_stage(&self) -> Box<dyn crate::stream::EventStage> {
-        Box::new(crate::redact::window::RedactingStage::new(
-            Arc::new(self.policy.patterns.clone()),
-            Arc::clone(&self.placeholders),
-        ))
-    }
-
-    fn append_event(&mut self, stream: StreamId, event: &StreamEvent) -> anyhow::Result<()> {
-        let exchange = self.open_stream(stream)?;
+    fn append_event_now(&mut self, exchange: usize, event: &StreamEvent) -> anyhow::Result<()> {
         // Stages redact across events (ADR 0005 item 4); this catches anything else in
         // the event, and is a no-op on placeholders already in it.
         let mut data = StoredData::encode(event.data.as_deref());
@@ -838,8 +849,7 @@ impl TakeWriter for JsonlTakeWriter {
         Ok(())
     }
 
-    fn end_stream(&mut self, stream: StreamId, end: &StreamEnd) -> anyhow::Result<()> {
-        let exchange = self.open_stream(stream)?;
+    fn end_stream_now(&mut self, exchange: usize, end: &StreamEnd) -> anyhow::Result<()> {
         self.write_line(&Record::StreamEnd {
             exchange,
             offset_ms: to_millis(end.offset),
@@ -850,12 +860,7 @@ impl TakeWriter for JsonlTakeWriter {
         Ok(())
     }
 
-    fn drop_exchange(&mut self, dropped: ExchangeId, retry: ExchangeId) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            dropped.0 < self.next_exchange && !self.open_streams.contains(&dropped.0),
-            "exchange {} is not a completed exchange",
-            dropped.0
-        );
+    fn drop_exchange_now(&mut self, dropped: ExchangeId, retry: ExchangeId) -> anyhow::Result<()> {
         self.write_line(&Record::Dropped {
             exchange: dropped.0,
             retried_by: retry.0,
@@ -864,16 +869,11 @@ impl TakeWriter for JsonlTakeWriter {
         Ok(())
     }
 
-    fn resource(
+    fn resource_now(
         &mut self,
         exchange: ExchangeId,
         found: &Detected,
     ) -> anyhow::Result<Option<ResourceRecord>> {
-        anyhow::ensure!(
-            exchange.0 < self.next_exchange && !self.open_streams.contains(&exchange.0),
-            "exchange {} is not a completed exchange",
-            exchange.0
-        );
         // Redacted like everything else (ADR 0005); an ID never looks like a secret.
         let id = {
             let policy = Arc::clone(&self.policy);
@@ -900,6 +900,77 @@ impl TakeWriter for JsonlTakeWriter {
             test_id: Some(self.test_id.clone()),
             ..record
         }))
+    }
+}
+
+impl JsonlTakeWriter {
+    /// Runs one write. The first failure poisons the writer: the recording now lacks
+    /// something the run saw (an exchange, an event, a resource), so nothing more is
+    /// written (a later exchange could reuse the failed one's index) and
+    /// [`TakeWriter::seal`] refuses it (ADR 0003 items 2–3).
+    fn guarded<T>(&mut self, f: impl FnOnce(&mut Self) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        if let Some(e) = &self.write_error {
+            bail!(
+                "an earlier write to {} failed ({e}), so nothing more is recorded in it",
+                self.partial.display()
+            );
+        }
+        f(self).inspect_err(|e| self.write_error = Some(format!("{e:#}")))
+    }
+}
+
+impl TakeWriter for JsonlTakeWriter {
+    fn append(&mut self, exchange: &Exchange) -> anyhow::Result<ExchangeId> {
+        // Misuse writes nothing, so it does not poison the writer.
+        let Some(body) = exchange.response.body.full() else {
+            bail!("streamed responses are recorded with begin_stream, not append");
+        };
+        self.guarded(|w| w.append_now(exchange, body))
+    }
+
+    fn begin_stream(
+        &mut self,
+        request: &Request,
+        status: u16,
+        headers: &Headers,
+    ) -> anyhow::Result<StreamId> {
+        self.guarded(|w| w.begin_stream_now(request, status, headers))
+    }
+
+    /// Redacts secrets split across events, with this take's placeholders.
+    fn event_stage(&self) -> Box<dyn crate::stream::EventStage> {
+        Box::new(crate::redact::window::RedactingStage::new(
+            Arc::new(self.policy.patterns.clone()),
+            Arc::clone(&self.placeholders),
+        ))
+    }
+
+    fn append_event(&mut self, stream: StreamId, event: &StreamEvent) -> anyhow::Result<()> {
+        let exchange = self.open_stream(stream)?;
+        self.guarded(|w| w.append_event_now(exchange, event))
+    }
+
+    fn end_stream(&mut self, stream: StreamId, end: &StreamEnd) -> anyhow::Result<()> {
+        let exchange = self.open_stream(stream)?;
+        self.guarded(|w| w.end_stream_now(exchange, end))
+    }
+
+    fn drop_exchange(&mut self, dropped: ExchangeId, retry: ExchangeId) -> anyhow::Result<()> {
+        self.completed(dropped)?;
+        self.guarded(|w| w.drop_exchange_now(dropped, retry))
+    }
+
+    fn resource(
+        &mut self,
+        exchange: ExchangeId,
+        found: &Detected,
+    ) -> anyhow::Result<Option<ResourceRecord>> {
+        self.completed(exchange)?;
+        self.guarded(|w| w.resource_now(exchange, found))
+    }
+
+    fn write_error(&self) -> Option<String> {
+        self.write_error.clone()
     }
 
     fn discard(self: Box<Self>) -> anyhow::Result<()> {
@@ -938,6 +1009,16 @@ impl TakeWriter for JsonlTakeWriter {
     /// Appends the footer, syncs the `.partial` to disk and runs the final secret scan
     /// (ADR 0005 item 8); [`Sealed::commit`] renames it over `<path>` (ADR 0003 item 2).
     fn seal(mut self: Box<Self>, footer: &TakeFooter) -> anyhow::Result<Sealed> {
+        // ADR 0003 items 2–3: an incomplete recording never replaces the take.
+        if let Some(e) = self.write_error.clone() {
+            let left = match self.keep() {
+                Ok(l) => l.describe(),
+                Err(k) => format!("its .partial could not be kept: {k:#}"),
+            };
+            bail!(
+                "a write failed ({e}); the recording was refused and the previous take kept; {left}"
+            );
+        }
         let unscanned = std::mem::take(&mut self.unscanned);
         self.write_line(&Record::Footer {
             run_exit: footer.run_exit.map(stored_run_exit),
@@ -1818,6 +1899,97 @@ mod tests {
         assert!(!why.contains(SECRET));
         assert!(!partial.exists());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+    }
+
+    /// A store whose blob writes fail (`_blobs` is a file) and that moves PNG images to
+    /// blobs, with a previous take `old` at `<dir>/t.take`.
+    fn broken_blobs(dir: &Path) -> (JsonlTakeStore, PathBuf) {
+        std::fs::write(dir.join("_blobs"), "not a directory").unwrap();
+        let policy = Policy {
+            allow_unscanned: vec![MediaRange::parse("image/png").unwrap()],
+            ..Policy::builtin()
+        };
+        let path = dir.join("t.take");
+        std::fs::write(&path, "old").unwrap();
+        (
+            JsonlTakeStore::new(Arc::new(policy)).with_takes_dir(dir),
+            path,
+        )
+    }
+
+    fn image_block() -> Value {
+        serde_json::json!({"type": "base64", "media_type": "image/png",
+                           "data": BASE64.encode(b"\x89PNG\r\n\x1a\nimage")})
+    }
+
+    /// ADR 0003 items 2–3: after a failed write (append, begin_stream, append_event,
+    /// each failing on its blob here) the recording is incomplete, so it is never sealed:
+    /// the previous take stays and the `.partial` is kept like a refused one.
+    #[test]
+    fn a_failed_write_refuses_to_seal_and_keeps_the_previous_take() {
+        let mut image = exchange(1);
+        image.request.body = Bytes::from(
+            serde_json::json!({"model": "m", "messages": [{"role": "user", "content": [
+                {"type": "image", "source": image_block()}]}]})
+            .to_string(),
+        );
+        type Op = fn(&mut dyn TakeWriter, &Exchange) -> anyhow::Result<()>;
+        let ops: [(&str, Op); 3] = [
+            ("append", |w, image| w.append(image).map(|_| ())),
+            ("begin_stream", |w, image| {
+                w.begin_stream(&image.request, 200, &sse_headers())
+                    .map(|_| ())
+            }),
+            ("append_event", |w, _| {
+                let s = w.begin_stream(&exchange(2).request, 200, &sse_headers())?;
+                let data = serde_json::json!({"type": "content_block_start",
+                                              "content_block": {"source": image_block()}});
+                w.append_event(s, &stream_event(5, None, Some(&data.to_string())))
+            }),
+        ];
+        for (what, op) in ops {
+            let dir = tempfile::tempdir().unwrap();
+            let (store, path) = broken_blobs(dir.path());
+            let mut w = store.create(&path, &header(SystemTime::now())).unwrap();
+            w.append(&exchange(0)).unwrap();
+            let failed = op(w.as_mut(), &image).unwrap_err();
+            assert!(
+                format!("{failed:#}").contains("_blobs"),
+                "{what}: {failed:#}"
+            );
+            let err = format!("{:#}", w.finish(&TakeFooter::run_exit(0)).unwrap_err());
+            assert!(err.contains("a write failed"), "{what}: {err}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "old", "{what}");
+            let partial = with_suffix(&path, ".partial");
+            let take = store.load(&partial).unwrap();
+            assert_eq!(take.footer, None, "{what}: kept, never finalizable");
+        }
+    }
+
+    /// An append that fails after its request line must not leave that exchange index to
+    /// be used again: a take with a duplicate index cannot be loaded.
+    #[test]
+    fn an_append_failing_after_its_request_line_never_commits_a_duplicate_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.take");
+        std::fs::write(&path, "old").unwrap();
+        let store = JsonlTakeStore::default();
+        let mut w = store.open(&path, &header(SystemTime::now())).unwrap();
+        w.append(&exchange(0)).unwrap();
+        w.lines_until_failure = Some(1);
+        w.append(&exchange(1)).unwrap_err();
+        w.lines_until_failure = None;
+        let mut w: Box<dyn TakeWriter> = Box::new(w);
+        let _ = w.append(&exchange(2));
+        let _ = w.finish(&TakeFooter::run_exit(0));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "old",
+            "replaced by a take that loads as {:?}",
+            store.load(&path).map(|t| t.exchanges.len())
+        );
+        let partial = store.load(&with_suffix(&path, ".partial")).unwrap();
+        assert_eq!(partial.exchanges.len(), 1);
     }
 
     #[test]

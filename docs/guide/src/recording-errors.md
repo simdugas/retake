@@ -11,6 +11,11 @@ Refusal is decided when the test or run ends; the run is never stopped early.
 `--allow-errors` keeps every response as recorded. Other errors, such as `400`, are
 always kept.
 
+A write that fails while recording (a full disk, a `_blobs/` directory that cannot be
+written) refuses the recording too, whatever `--allow-errors` says, since the take would
+lack what failed to be written: the previous take stays, the `.partial` is kept the same
+way, the test fails and the run exits non-zero.
+
 | Response while recording | Default | With `--allow-errors` |
 |---|---|---|
 | `401`, `402`, `403` (account) | Refuses the recording | Kept |

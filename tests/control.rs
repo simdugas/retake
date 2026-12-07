@@ -626,3 +626,95 @@ end e t.py::test_x "$OUTCOME"
     assert!(!ok);
     assert!(e["failures"].to_string().contains("never requested"), "{e}");
 }
+
+/// ADR 0003 items 2–3: a recording with a failed write (here a blob that cannot be
+/// stored, `_blobs` being a file) is refused like one with account errors: `_main.take`,
+/// `_session.take` and the test's take each keep their previous version, their `.partial`
+/// stays for debugging, the test fails through `test/end` and the run fails.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_write_keeps_every_previous_take_and_fails_the_test() {
+    use base64::Engine;
+    let upstream = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id": "msg_1", "content": [{"type": "text", "text": "ok"}]})),
+        )
+        .mount(&upstream)
+        .await;
+    let (_dir, takes, work) = work_dirs();
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend([7u8; 64]);
+    let image = json!({"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": [
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                     "data": base64::engine::general_purpose::STANDARD.encode(&png)}}
+    ]}]});
+    std::fs::write(work.join("img.json"), image.to_string()).unwrap();
+    let script = r#"
+askimg() {
+  if [ -n "$2" ]; then set -- "$1" -H "x-retake-test: $2"; else set -- "$1"; fi
+  name=$1; shift
+  curl -sS --noproxy '*' -o "$name.json" -w '%{http_code}' -X POST \
+    "$ANTHROPIC_BASE_URL/v1/messages" -H 'x-api-key: sk-test' \
+    -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' "$@" \
+    --data-binary @img.json > "$name.status"
+}
+ask m0 "" main
+[ -n "$IMG" ] && askimg m1 ""
+ctl hello /_retake/hello
+ask s0 "" setup
+[ -n "$IMG" ] && askimg s1 ""
+begin b t.py::test_w
+ask a0 t.py::test_w one
+[ -n "$IMG" ] && askimg a1 t.py::test_w
+end e t.py::test_w passed
+"#;
+    let record = |img: bool| {
+        let mut cmd = retake("record", &takes, &work, script);
+        cmd.arg("--record-anthropic-url")
+            .arg(upstream.uri())
+            .args(["--yes", "--allow-unscanned", "image/png"])
+            .env("IMG", if img { "1" } else { "" });
+        run(sh(&mut cmd))
+    };
+    let out = record(false);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let names = ["_main.take", "_session.take", "t.py/test_w.take"];
+    let before: Vec<Vec<u8>> = names
+        .iter()
+        .map(|n| std::fs::read(takes.join(n)).unwrap())
+        .collect();
+
+    // Blobs cannot be written: every image request fails to append.
+    std::fs::write(takes.join("_blobs"), b"not a directory").unwrap();
+    let out = record(true);
+    let err = stderr(&out);
+    assert!(!out.status.success(), "{err}");
+    for name in ["m1", "s1", "a1"] {
+        assert_eq!(
+            read(&work, name).0,
+            "200",
+            "{name}: the client still gets its response"
+        );
+    }
+    let (_, e) = read(&work, "e");
+    assert!(
+        e["failures"]
+            .to_string()
+            .contains("recording refused: a write failed"),
+        "the test fails: {e}"
+    );
+    assert!(err.contains("FAILED t.py/test_w.take"), "{err}");
+    for (name, before) in names.iter().zip(&before) {
+        assert_eq!(
+            &std::fs::read(takes.join(name)).unwrap(),
+            before,
+            "{name} was replaced"
+        );
+        assert!(
+            takes.join(format!("{name}.partial")).exists(),
+            "{name}.partial is kept for debugging"
+        );
+    }
+}
