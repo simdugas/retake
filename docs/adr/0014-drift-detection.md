@@ -19,6 +19,10 @@ cannot always be paired one to one.
 
 ## Decision
 
+*Not yet implemented:* any of it. Neither `retake diff` nor `retake drift` exists, so
+none of the options, reports or exit codes below do either, and there is no
+`schema/drift-v1.schema.json`.
+
 ### Commands
 
 1. **`retake diff <dir-a> <dir-b>`** compares two sets of takes, test by test (pairing takes
