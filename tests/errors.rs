@@ -312,6 +312,141 @@ async fn allow_errors_keeps_everything() {
     }
 }
 
+/// A non-streamed error response's `error.type` is classified as an `error` event in a
+/// stream is, and the stricter of its class and the status's wins (ADR 0003 item 4): an
+/// account error type refuses whatever the status, and a type cannot make an account
+/// status milder.
+#[tokio::test(flavor = "multi_thread")]
+async fn body_error_types_make_the_class_stricter_never_milder() {
+    for (code, kind, reason) in [
+        (
+            400,
+            "billing_error",
+            "account error: #0 POST /v1/messages (400, billing_error)",
+        ),
+        (
+            400,
+            "permission_error",
+            "account error: #0 POST /v1/messages (400, permission_error)",
+        ),
+        (
+            401,
+            "invalid_request_error",
+            "account error: #0 POST /v1/messages (401)",
+        ),
+    ] {
+        let (dir, takes) = setup();
+        let server = MockServer::start().await;
+        mount(&server, "a", error(code, kind), ok()).await;
+        // Even a later success does not save it.
+        let script = post(dir.path(), "1", "a") + &post(dir.path(), "2", "a");
+        let (out, err) = run(&mut retake(&takes, &server.uri(), &script));
+        assert_eq!(status(dir.path(), "1"), code.to_string());
+        assert_refused(&takes, &out, &err, reason);
+    }
+}
+
+/// A `400` whose body says `overloaded_error` is transient: dropped when retried
+/// successfully, refusing the recording otherwise.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transient_body_error_type_is_transient_whatever_the_status() {
+    let (dir, takes) = setup();
+    let server = MockServer::start().await;
+    mount(&server, "a", error(400, "overloaded_error"), ok()).await;
+    let d = dir.path();
+    let script = post(d, "1", "a") + &post(d, "2", "a");
+    let (out, err) = run(&mut retake(&takes, &server.uri(), &script));
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert_eq!(status(d, "1"), "400");
+    assert!(
+        err.contains("#0 POST /v1/messages (400, overloaded_error) (superseded by retry #1)"),
+        "{err}"
+    );
+    let dropped: Vec<Value> = take_lines(&takes)
+        .into_iter()
+        .filter(|l| l["type"] == "dropped")
+        .collect();
+    assert_eq!(
+        dropped,
+        [json!({"type": "dropped", "exchange": 0, "retried_by": 1})]
+    );
+
+    let (dir, takes) = setup();
+    let server = MockServer::start().await;
+    mount(&server, "a", error(400, "overloaded_error"), ok()).await;
+    let (out, err) = run(&mut retake(
+        &takes,
+        &server.uri(),
+        &post(dir.path(), "1", "a"),
+    ));
+    assert_refused(
+        &takes,
+        &out,
+        &err,
+        "transient error not retried successfully: #0 POST /v1/messages (400, overloaded_error)",
+    );
+}
+
+/// A body that is not JSON, or has no `error.type`, is classified by its status alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_an_error_type_the_status_decides() {
+    let (dir, takes) = setup();
+    let server = MockServer::start().await;
+    let text = |status| {
+        ResponseTemplate::new(status)
+            .insert_header("content-type", "text/plain")
+            .set_body_string("overloaded_error billing_error")
+    };
+    let untyped = |status| {
+        ResponseTemplate::new(status)
+            .insert_header("content-type", "application/json")
+            .set_body_json(json!({"type": "error", "error": {"message": "billing_error"}}))
+    };
+    // Request errors: kept.
+    mount(&server, "a", text(400), ok()).await;
+    mount(&server, "b", untyped(400), ok()).await;
+    // Transient by status: dropped once retried.
+    mount(&server, "c", text(529), ok()).await;
+    mount(&server, "d", untyped(503), ok()).await;
+    let d = dir.path();
+    let script = post(d, "a", "a")
+        + &post(d, "b", "b")
+        + &post(d, "c1", "c")
+        + &post(d, "c2", "c")
+        + &post(d, "d1", "d")
+        + &post(d, "d2", "d");
+    let (out, err) = run(&mut retake(&takes, &server.uri(), &script));
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert_eq!(status(d, "a"), "400");
+    for line in [
+        "#2 POST /v1/messages (529) (superseded by retry #3)",
+        "#4 POST /v1/messages (503) (superseded by retry #5)",
+    ] {
+        assert!(err.contains(line), "{line}: {err}");
+    }
+    let dropped = take_lines(&takes)
+        .iter()
+        .filter(|l| l["type"] == "dropped")
+        .count();
+    assert_eq!(dropped, 2, "the 400s are kept");
+
+    // A 401 with a body that is not JSON is still an account error.
+    let (dir, takes) = setup();
+    let server = MockServer::start().await;
+    mount(&server, "a", text(401), ok()).await;
+    let (out, err) = run(&mut retake(
+        &takes,
+        &server.uri(),
+        &post(dir.path(), "1", "a"),
+    ));
+    assert_refused(
+        &takes,
+        &out,
+        &err,
+        "account error: #0 POST /v1/messages (401)",
+    );
+}
+
 /// A port with nothing listening on it: every connection is refused.
 async fn unreachable() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

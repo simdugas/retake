@@ -572,6 +572,12 @@ async fn append(ctx: &RecordContext, exchange: Exchange) {
     let counters = &ctx.state.counters;
     let what = format!("{} {}", exchange.request.method, exchange.request.path);
     let status = exchange.response.status;
+    // ADR 0003 item 4: a non-streamed error body's `error.type` counts with the status.
+    let error_type = exchange
+        .response
+        .body
+        .full()
+        .and_then(|body| crate::errors::body_error(status, body));
     let key = ctx.retry_key(&exchange.request);
     // ADR 0003 item 9: a resource it created or deleted is recorded right after it.
     let found = crate::resource::detect(&exchange);
@@ -603,13 +609,22 @@ async fn append(ctx: &RecordContext, exchange: Exchange) {
         Ok(id) => {
             bump(&counters.recorded);
             if let Some(key) = key {
+                let class = classify(status, None, error_type.as_deref());
+                // Named when it made the class stricter than the status alone.
+                let detail = match &error_type {
+                    Some(kind) if class != classify(status, None, None) => {
+                        format!("{status}, {kind}")
+                    }
+                    _ => status.to_string(),
+                };
                 ctx.track(Observed {
                     id,
                     key,
-                    class: classify(status, None, None),
+                    class,
                     status,
-                    error_type: None,
-                    what: format!("#{} {what} ({status})", id.0),
+                    error_type,
+                    streamed: false,
+                    what: format!("#{} {what} ({detail})", id.0),
                 })
                 .await;
             }

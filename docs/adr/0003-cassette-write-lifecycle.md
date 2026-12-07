@@ -32,20 +32,23 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
      since that take is stale; a failing or skipped one keeps it (ADR 0006).
 
 4. **Errors caused by the recording environment are not stored as truth.** Errors are
-   classified by status:
-   - *Account errors* (`401`, `402`, `403`, quota exhausted): the recording is **refused**.
+   classified by status and by error type (below):
+   - *Account errors* (`401`, `402`, `403`, and account error types such as
+     `billing_error` for exhausted credit): the recording is **refused**.
    - *Transient errors* (`429`, any `5xx`, streams the provider cut off (ADR 0004), and
      requests that never reached the provider because the connection failed):
      if the same request (same path, canonical body)
      is then retried successfully, the error exchange is **dropped** from the cassette and
      listed in the recording summary. If it is not retried successfully, the recording is
      refused.
-   - *Request errors* (any other `4xx`, e.g. `400`): always kept, since a test may cover them.
+   - *Request errors* (any other `4xx`, e.g. `400`): kept, since a test may cover them,
+     unless their error type is stricter.
 
-   *Errors inside a stream*: a `200` stream can carry an `error` event (e.g.
-   `overloaded_error`, the in-band equivalent of a `529`). Any `error` event anywhere in a
-   stream classifies the exchange by its error type, also when the client then closed the
-   stream:
+   *Error types*: a `200` stream can carry an `error` event (e.g. `overloaded_error`, the
+   in-band equivalent of a `529`), and a non-streamed error response (status `400` or
+   above) usually has a JSON body naming its type in `error.type` (e.g. a `400` with
+   `billing_error` when the credit balance is too low). Both are classified with one
+   table; message text is never matched:
 
    | Error type | Class |
    |---|---|
@@ -53,8 +56,17 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
    | `authentication_error`, `permission_error`, `billing_error` | Account |
    | `invalid_request_error`, `not_found_error`, `request_too_large` | Kept (request error) |
 
-   The take format is unchanged: the class is derived from the recorded events, and
-   `stream_end` keeps its meaning (ADR 0004).
+   - Any `error` event anywhere in a stream classifies the exchange by its error type,
+     also when the client then closed the stream.
+   - For a non-streamed response, the status's class and the error type's class combine
+     by severity (account, then transient, then kept, then success): the more severe
+     wins, so the body can make the class stricter, never milder. A `400` with
+     `billing_error` is an account error, a `400` with `overloaded_error` is transient,
+     and a `401` with `invalid_request_error` stays an account error. A body that is not
+     JSON, or has no `error.type`, is classified by its status alone.
+
+   The take format is unchanged: the class is derived from the recorded events and
+   bodies, and `stream_end` keeps its meaning (ADR 0004).
 
    A failed write to the take (a full disk, a `_blobs/` directory that cannot be written)
    also refuses the recording: no later write is attempted and the test fails.
@@ -72,8 +84,11 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
    error responses are not recorded and so not classified; this is left to the
    binary-content ADR. Tests opt out per status or error type with the `expect_errors`
    option in `begin` (ADR 0006), e.g. `expect_errors: [429]` keeps a real `429` and its
-   retry, and `expect_errors: [529, "overloaded_error"]` also keeps an in-band overload. In
-   `_main.take` mode, `--allow-errors` does the same for the whole run.
+   retry. An error type name matches the error however it arrives, in a stream or in a
+   non-streamed body: `expect_errors: ["overloaded_error"]` keeps a `529` with that type
+   and an in-band overload, and `["billing_error"]` a `400` or `402` billing error. A
+   status does not name an `error` event in a stream. In `_main.take` mode,
+   `--allow-errors` does the same for the whole run.
    Transient-error exchanges are appended like any other; when a retry succeeds, a `dropped`
    record marks the earlier exchange so replay ignores it (ADR 0001). No rewrite and no
    in-memory holding are needed.

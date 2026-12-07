@@ -53,8 +53,9 @@ authenticated.
    - `id`: the runner's full test ID
    - `cassette_name`: explicit name override (ADR 0002)
    - `options`: per-test settings such as `keep_failed` and `expect_errors` (statuses, and
-     error type names of `error` events inside a stream such as `"overloaded_error"`, to
-     record as-is instead of refusing or dropping them, ADR 0003)
+     error type names such as `"overloaded_error"`, of `error` events inside a stream or
+     of non-streamed error bodies, to record as-is instead of refusing or dropping them,
+     ADR 0003)
    The response to `begin` carries `recorded_at` from the test's take header (in replay
    mode), so plugins never read take files themselves.
 8. **Time freezing (opt-in).** Each plugin provides a helper that freezes the clock at

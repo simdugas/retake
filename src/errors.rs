@@ -10,9 +10,12 @@
 //!   recording is refused.
 //! - Everything else is kept as recorded: other `4xx` (request errors a test may cover)
 //!   and streams the client closed.
-//! - A stream holding an `error` event (e.g. `overloaded_error` in a `200` stream) is
-//!   classified by that error's type instead ([`error_type_class`]); the take keeps the
-//!   event as it is.
+//! - An error's type, from an `error` event in a stream ([`stream_error`]) or from the
+//!   JSON body of a non-streamed error response ([`body_error`]), is classified with one
+//!   table ([`error_type_class`]) and combined with the status's class: the more severe
+//!   wins, so a type can make the class stricter, never milder (`400` with
+//!   `billing_error` is an account error, `401` with `invalid_request_error` stays one).
+//!   Message text is never matched. The take keeps the response as it is.
 //!
 //! Superseded exchanges are not held in memory until their retry resolves: they are
 //! appended as usual, and a `dropped` record is appended once the retry succeeds
@@ -31,31 +34,39 @@ use std::sync::{Arc, Mutex};
 
 pub type SharedErrors = Arc<Mutex<ErrorTracker>>;
 
-/// How an exchange's outcome counts under ADR 0003 item 4.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How an exchange's outcome counts under ADR 0003 item 4. Ordered by severity: a later
+/// variant is more severe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ErrorClass {
     /// A successful response: resolves earlier transient errors of the same request.
     Success,
-    /// Refuses the recording.
-    Account,
-    /// Dropped if retried successfully, otherwise refuses the recording.
-    Transient,
     /// Kept as recorded, resolves nothing.
     Kept,
+    /// Dropped if retried successfully, otherwise refuses the recording.
+    Transient,
+    /// Refuses the recording.
+    Account,
 }
 
-/// Classifies a response by status and, for streams, how the stream ended and the type of
-/// its `error` event, if it has one ([`stream_error`]).
+/// Classifies a response by status and, for streams, how the stream ended, and by the
+/// type of its error, if it has one: an `error` event in a stream ([`stream_error`]) or a
+/// non-streamed error body ([`body_error`]).
 pub fn classify(
     status: u16,
     stream: Option<StreamOutcome>,
     error_type: Option<&str>,
 ) -> ErrorClass {
-    // The error event decides, also when the client then closed the stream: the error
-    // is what the provider answered.
+    // The error type decides over how a stream ended, also when the client then closed
+    // it: the error is what the provider answered. It only combines with the status,
+    // the more severe winning, so a body can make the class stricter, never milder.
     if let Some(kind) = error_type {
-        return error_type_class(kind);
+        return status_class(status, None).max(error_type_class(kind));
     }
+    status_class(status, stream)
+}
+
+/// The class of a status and, for a stream, how it ended, without any error type.
+fn status_class(status: u16, stream: Option<StreamOutcome>) -> ErrorClass {
     match (status, stream) {
         (_, Some(StreamOutcome::UpstreamError)) => ErrorClass::Transient,
         (401..=403, _) => ErrorClass::Account,
@@ -67,8 +78,9 @@ pub fn classify(
     }
 }
 
-/// The class of an `error` event inside a stream, by its error type (ADR 0003 item 4).
-/// Types not listed are transient, like an error the provider has not documented yet.
+/// The class of an error type, from an `error` event inside a stream or a non-streamed
+/// error body (ADR 0003 item 4). Types not listed are transient, like an error the
+/// provider has not documented yet.
 pub fn error_type_class(kind: &str) -> ErrorClass {
     match kind {
         "authentication_error" | "permission_error" | "billing_error" => ErrorClass::Account,
@@ -92,23 +104,29 @@ pub fn stream_error(event: Option<&str>, data: Option<&str>) -> Option<String> {
     Some(kind.to_owned())
 }
 
+/// The error type of a non-streamed error response (status `400` or above): its JSON
+/// body's `error.type`, or `None` when the body is not JSON or has none, so the status
+/// alone decides.
+pub fn body_error(status: u16, body: &[u8]) -> Option<String> {
+    if status < 400 {
+        return None;
+    }
+    let value = serde_json::from_slice::<serde_json::Value>(body).ok()?;
+    Some(value.get("error")?.get("type")?.as_str()?.to_owned())
+}
+
 /// Of two error types seen in one stream, the one that decides its class: an account
 /// error over a transient one over a kept one; the first on a tie.
 pub fn worse_error(seen: Option<String>, new: String) -> String {
-    let rank = |k: &str| match error_type_class(k) {
-        ErrorClass::Account => 2,
-        ErrorClass::Transient => 1,
-        _ => 0,
-    };
     match seen {
-        Some(old) if rank(&old) >= rank(&new) => old,
+        Some(old) if error_type_class(&old) >= error_type_class(&new) => old,
         _ => new,
     }
 }
 
 /// An error a test expects (`expect_errors` in `test/begin`, ADR 0006 item 7): a status
-/// such as `429`, or an error type of an `error` event in a stream such as
-/// `"overloaded_error"`.
+/// such as `429`, or an error type such as `"overloaded_error"`, of an `error` event in a
+/// stream or of a non-streamed error body.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(untagged)]
 pub enum ExpectedError {
@@ -149,8 +167,12 @@ pub struct Observed {
     pub class: ErrorClass,
     /// The response status, so statuses a test expects (`expect_errors`) are kept.
     pub status: u16,
-    /// The type of the stream's `error` event, which `expect_errors` can name instead.
+    /// The error's type, from the stream's `error` event or the non-streamed body, which
+    /// `expect_errors` can name instead.
     pub error_type: Option<String>,
+    /// Whether the response was streamed: an `error` event in a stream is named by its
+    /// type only, since its status (`200`) says nothing about it.
+    pub streamed: bool,
     /// For messages, e.g. `#2 POST /v1/messages (529)`.
     pub what: String,
 }
@@ -196,16 +218,15 @@ impl ErrorTracker {
         }
     }
 
-    /// Whether the test expects `exchange`'s error: an `error` event in a stream by its
-    /// type, any other error by its status.
+    /// Whether the test expects `exchange`'s error: by its error type, however it
+    /// arrived, or by its status, except for an `error` event in a stream, which is named
+    /// by its type only.
     fn expects(&self, exchange: &Observed) -> bool {
-        self.expected
-            .iter()
-            .any(|e| match (e, &exchange.error_type) {
-                (ExpectedError::Type(want), Some(kind)) => want == kind,
-                (ExpectedError::Status(want), None) => *want == exchange.status,
-                _ => false,
-            })
+        let in_stream = exchange.streamed && exchange.error_type.is_some();
+        self.expected.iter().any(|e| match e {
+            ExpectedError::Type(want) => exchange.error_type.as_ref() == Some(want),
+            ExpectedError::Status(want) => !in_stream && *want == exchange.status,
+        })
     }
 
     /// Records a completed exchange. Returns the earlier transient errors it supersedes,
@@ -308,6 +329,7 @@ mod tests {
                 ErrorClass::Kept => 400,
             },
             error_type: None,
+            streamed: false,
             what: format!("#{id}"),
         }
     }
@@ -383,6 +405,60 @@ mod tests {
             worse_error(Some("billing_error".into()), "api_error".into()),
             "billing_error"
         );
+    }
+
+    #[test]
+    fn body_error_types_combine_with_the_status_by_severity() {
+        use ErrorClass::*;
+        for (status, kind, want) in [
+            (400, "billing_error", Account),
+            (400, "overloaded_error", Transient),
+            (400, "invalid_request_error", Kept),
+            (401, "invalid_request_error", Account),
+            (401, "overloaded_error", Account),
+            (402, "billing_error", Account),
+            (429, "invalid_request_error", Transient),
+            (429, "permission_error", Account),
+            (529, "overloaded_error", Transient),
+            (500, "not_found_error", Transient),
+            (404, "not_found_error", Kept),
+            (413, "request_too_large", Kept),
+        ] {
+            assert_eq!(classify(status, None, Some(kind)), want, "{status} {kind}");
+        }
+        let typed = |kind: &str| format!(r#"{{"type":"error","error":{{"type":"{kind}"}}}}"#);
+        assert_eq!(
+            body_error(400, typed("billing_error").as_bytes()).as_deref(),
+            Some("billing_error")
+        );
+        assert_eq!(body_error(399, typed("billing_error").as_bytes()), None);
+        assert_eq!(body_error(200, typed("billing_error").as_bytes()), None);
+        assert_eq!(body_error(400, b"billing_error"), None, "not JSON");
+        assert_eq!(body_error(400, br#"{"error":{"message":"x"}}"#), None);
+        assert_eq!(body_error(400, br#"{"error":"billing_error"}"#), None);
+        assert_eq!(body_error(400, br#"{"error":{"type":1}}"#), None);
+    }
+
+    #[test]
+    fn expected_error_types_keep_body_errors_and_statuses_still_work() {
+        use ExpectedError::{Status, Type};
+        let body = |id, status, kind: &str, class| Observed {
+            status,
+            error_type: Some(kind.to_owned()),
+            ..observed(id, "{}", class)
+        };
+        for expected in [vec![Type("overloaded_error".into())], vec![Status(529)]] {
+            let mut t = ErrorTracker::expecting(expected.clone());
+            t.observe(body(0, 529, "overloaded_error", ErrorClass::Transient));
+            assert_eq!(t.verdict(), Verdict::default(), "{expected:?}");
+        }
+        let mut t = ErrorTracker::expecting(vec![Type("billing_error".into())]);
+        t.observe(body(0, 400, "billing_error", ErrorClass::Account));
+        t.observe(body(1, 402, "billing_error", ErrorClass::Account));
+        assert_eq!(t.verdict(), Verdict::default());
+        let mut t = ErrorTracker::expecting(vec![Type("api_error".into())]);
+        t.observe(body(0, 529, "overloaded_error", ErrorClass::Transient));
+        assert_eq!(t.verdict().refusals.len(), 1);
     }
 
     #[test]
@@ -492,6 +568,7 @@ mod tests {
         let in_band = |id, kind: &str| Observed {
             status: 200,
             error_type: Some(kind.to_owned()),
+            streamed: true,
             ..observed(id, "{}", ErrorClass::Transient)
         };
         let mut t = ErrorTracker::expecting(expected);

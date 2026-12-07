@@ -393,6 +393,7 @@ impl StreamRecorder {
             class: classify(self.status, Some(outcome), self.error_type.as_deref()),
             status: self.status,
             error_type: self.error_type.clone(),
+            streamed: true,
             what: format!("#{} {} ({detail})", self.id.0, self.what),
         })
     }

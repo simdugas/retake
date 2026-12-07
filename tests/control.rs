@@ -861,3 +861,51 @@ end e t.py::test_x passed
         }
     }
 }
+
+/// ADR 0006 item 7: an error type name in `expect_errors` also keeps a non-streamed error
+/// whose body has that `error.type`, whatever its status; the status still works too.
+#[tokio::test(flavor = "multi_thread")]
+async fn expect_errors_names_match_error_types_in_bodies() {
+    let error = |status: u16, kind: &str| {
+        ResponseTemplate::new(status)
+            .insert_header("content-type", "application/json")
+            .set_body_json(json!({"type": "error", "error": {"type": kind, "message": "x"}}))
+    };
+    let script = r#"
+ctl hello /_retake/hello
+ctl b /_retake/v1/test/begin "{\"id\":\"t.py::test_x\",\"options\":{\"expect_errors\":$EXPECT}}"
+ask a t.py::test_x one
+end e t.py::test_x passed
+"#;
+    for (status, kind, expect, kept) in [
+        (529, "overloaded_error", r#"["overloaded_error"]"#, true),
+        (529, "overloaded_error", "[529]", true),
+        (529, "overloaded_error", r#"["api_error"]"#, false),
+        (400, "billing_error", r#"["billing_error"]"#, true),
+        (402, "billing_error", r#"["billing_error"]"#, true),
+        (400, "billing_error", "[400]", true),
+        (400, "billing_error", "[402]", false),
+    ] {
+        let upstream = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .respond_with(error(status, kind))
+            .mount(&upstream)
+            .await;
+        let (_dir, takes, work) = work_dirs();
+        let mut cmd = retake("record", &takes, &work, script);
+        cmd.arg("--record-anthropic-url")
+            .arg(upstream.uri())
+            .env("EXPECT", expect);
+        let out = run(sh(&mut cmd));
+        let what = format!("{status} {kind}, expecting {expect}");
+        let (_, e) = read(&work, "e");
+        assert_eq!(out.status.success(), kept, "{what}: {}", stderr(&out));
+        if kept {
+            assert_eq!(e["failures"], json!([]), "{what}");
+            assert_eq!(e["result"], "recorded 1 exchange(s)", "{what}");
+        } else {
+            assert_ne!(e["failures"], json!([]), "{what}: {e}");
+        }
+    }
+}
