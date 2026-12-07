@@ -58,6 +58,16 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
   process could make it hold an arbitrarily large body in memory. The token is now
   checked first, and control call bodies are limited to 1 MiB. Requests to the provider
   have no limit, as before.
+- With pytest-retake, a request from work that outlived its test (an asyncio task, a
+  thread, or a thread-pool job the test started) was recorded into the take of the test
+  running at the time, or into `_session.take` between tests. It now keeps the ID of
+  the test that started it, so Retake rejects it as a late request and lists it at the
+  end of the run (`--fail-on-late-requests` fails the run). Threads and thread-pool jobs
+  started during a test act for that test; work started outside tests still follows the
+  test that is running.
+- `retake show` wrote control characters from a take to the terminal as they were, so a
+  take could change the terminal's title, clear its screen, or add links. They are now
+  shown escaped, as `\x1b`.
 
 ## [0.1.0] - 2026-12-06
 
