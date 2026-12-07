@@ -496,3 +496,68 @@ fn check_enforces_exchange_ordering_and_dropped_references() {
         ]
     );
 }
+
+/// A stream exchange whose events end with an `error` event of `kind`.
+fn error_stream(n: usize, kind: &str) -> String {
+    let request = json!({"type": "request", "exchange": n, "provider": "anthropic",
+        "method": "POST", "path": "/v1/messages", "headers": [],
+        "body": {"model": "claude-test", "stream": true, "messages": [{"role": "user", "content": "hi"}]}});
+    let response = json!({"type": "response", "exchange": n, "status": 200,
+        "headers": [["content-type", "text/event-stream"]], "stream": true});
+    let start = json!({"type": "event", "exchange": n, "offset_ms": 0, "event": "message_start",
+        "data": {"type": "message_start"}});
+    let error = json!({"type": "event", "exchange": n, "offset_ms": 1, "event": "error",
+        "data": {"type": "error", "error": {"type": kind, "message": "m"}}});
+    let end = json!({"type": "stream_end", "exchange": n, "offset_ms": 2, "outcome": "complete"});
+    format!("{request}\n{response}\n{start}\n{error}\n{end}\n")
+}
+
+/// ADR 0003 item 4 (decision IE5): takes recorded before in-band errors were classified
+/// may hold a transient or account `error` event; `retake check` warns about them, never
+/// fails, and stays quiet about kept request errors and dropped exchanges.
+#[test]
+fn check_warns_about_error_events_that_recording_now_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    let footer = "{\"type\":\"footer\",\"run_exit\":0}\n";
+    write(
+        &takes,
+        "_main.take",
+        &format!(
+            "{}\n{}{}{}{{\"type\":\"dropped\",\"exchange\":1,\"retried_by\":2}}\n{footer}",
+            header("_main", current()),
+            error_stream(0, "billing_error"),
+            error_stream(1, "overloaded_error"),
+            error_stream(2, "invalid_request_error"),
+        ),
+    );
+    write(
+        &takes,
+        "t/x.take",
+        &format!(
+            "{}\n{}{{\"type\":\"footer\",\"outcome\":\"passed\"}}\n",
+            header("t::x", current()),
+            error_stream(0, "overloaded_error"),
+        ),
+    );
+    let out = run(retake(dir.path())
+        .arg("check")
+        .arg("--takes-dir")
+        .arg(&takes));
+    let text = stdout(&out);
+    assert_eq!(out.status.code(), Some(0), "warnings only: {text}");
+    for expected in [
+        "/_main.take:5: warning: error_event: exchange 0 has a billing_error event in its \
+         stream, an account error",
+        "/t/x.take:5: warning: error_event: exchange 0 has an overloaded_error event in its \
+         stream, a transient error",
+        "0 error(s), 2 warning(s)",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in\n{text}");
+    }
+    let out = run(retake(dir.path())
+        .args(["check", "--json", "--takes-dir"])
+        .arg(&takes));
+    let report = json_output(&out, retake::schema::check_v1());
+    assert_eq!(report["warnings"], 2);
+}

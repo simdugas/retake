@@ -13,8 +13,8 @@
 //! - the redaction scan with the current patterns finds no secret (ADR 0005).
 //!
 //! It also reports, as warnings: stray `.partial` files, takes recorded from failing or
-//! unfinished runs, streams that never ended, and takes stale by Retake version (ADR 0010
-//! item 4). Errors make it exit 1; warnings do not, unless `--fail-on-stale` applies to
+//! unfinished runs, streams that never ended, streams holding a transient or account
+//! `error` event (ADR 0003 item 4), and takes stale by Retake version (ADR 0010 item 4). Errors make it exit 1; warnings do not, unless `--fail-on-stale` applies to
 //! a stale take.
 
 use crate::exchange::ResponseBody;
@@ -244,6 +244,20 @@ fn check_take(path: &Path, policy: &Arc<Policy>, blobs: &BlobDir, findings: &mut
         );
         add(None, warn, "unfinished_stream", msg);
     }
+    // ADR 0003 item 4 (decision IE5): recorded before in-band errors were classified.
+    for (line, exchange, kind, class) in error_events(&bytes) {
+        let article = if kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
+            "an"
+        } else {
+            "a"
+        };
+        let msg = format!(
+            "exchange {exchange} has {article} {kind} event in its stream, {class}; recording \
+             now refuses it or drops it when retried; re-record the take, or keep such errors \
+             with expect_errors or --allow-errors"
+        );
+        add(Some(line), warn, "error_event", msg);
+    }
     if let Some(reason) = crate::staleness::by_version(take.header.retake_version.as_deref()) {
         add(None, warn, "stale", reason);
     }
@@ -325,6 +339,47 @@ fn lines_ok(
 /// record's `exchange` and `retried_by` name exchanges that exist (have a request
 /// somewhere in the take). The reader tolerates other orders; `retake check` does not.
 /// Returns (line, problem) pairs. Lines are already known to be valid records.
+/// The `error` events of exchanges not dropped whose type recording refuses or drops
+/// (account and transient errors), as (line, exchange, error type, class).
+fn error_events(bytes: &[u8]) -> Vec<(usize, u64, String, &'static str)> {
+    use crate::errors::{ErrorClass, error_type_class, stream_error};
+    let records: Vec<(usize, Value)> = bytes
+        .split(|b| *b == b'\n')
+        .enumerate()
+        .filter_map(|(n, l)| Some((n + 1, serde_json::from_slice(l.trim_ascii()).ok()?)))
+        .collect();
+    let field = |v: &Value, k: &str| v.get(k).and_then(Value::as_u64);
+    let dropped: BTreeSet<u64> = records
+        .iter()
+        .filter(|(_, v)| v["type"] == "dropped")
+        .filter_map(|(_, v)| field(v, "exchange"))
+        .collect();
+    let mut found = Vec::new();
+    for (line, v) in &records {
+        let Some(exchange) = field(v, "exchange").filter(|e| !dropped.contains(e)) else {
+            continue;
+        };
+        if v["type"] != "event" {
+            continue;
+        }
+        let data = match (v.get("data"), v.get("data_text").and_then(Value::as_str)) {
+            (Some(d), _) => Some(d.to_string()),
+            (None, Some(t)) => Some(t.to_owned()),
+            (None, None) => None,
+        };
+        let Some(kind) = stream_error(v["event"].as_str(), data.as_deref()) else {
+            continue;
+        };
+        let class = match error_type_class(&kind) {
+            ErrorClass::Account => "an account error",
+            ErrorClass::Transient => "a transient error",
+            _ => continue,
+        };
+        found.push((*line, exchange, kind, class));
+    }
+    found
+}
+
 fn exchange_references(bytes: &[u8]) -> Vec<(usize, String)> {
     let records: Vec<(usize, Value)> = bytes
         .split(|b| *b == b'\n')
