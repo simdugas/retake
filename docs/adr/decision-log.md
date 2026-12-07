@@ -321,3 +321,17 @@ Planning only: nothing is published until the owner says so.
 | IE3 | Take format | Unchanged: the class is derived from the recorded events; `stream_end` outcomes keep their meaning | Accepted → ADR 0003 #4, 0004 #5 |
 | IE4 | Opting out | `expect_errors` accepts error type names as well as statuses, e.g. `[529, "overloaded_error"]`; without a plugin, `--allow-errors` | Accepted → ADR 0003 #4, 0006 #7 |
 | IE5 | Existing takes | `retake check` warns (never errors) on in-band transient or account errors; `retake show` marks error events | Accepted |
+
+## ADR follow-ups after 0.1.0 (2026-12-06)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| AF1 | Compatible additions to JSON contracts | Within a contract version (`check-v1`, `ls-v1`, ...), new enum values and new optional fields are compatible; consumers must ignore unknown values; removing or renaming needs a new version | Accepted → ADR 0011 #8 |
+| AF2 | Error types in non-streamed error bodies | One classification for streamed and non-streamed responses: a non-streamed error response's JSON `error.type` is classified with the in-stream table; message text is never matched | Accepted → ADR 0003 #4 |
+| AF3 | Status class and error type class | Combined by severity (account > transient > kept > success); a body can only make the class stricter: `401` with `invalid_request_error` stays account, `400` with `billing_error` is account, `400` with `overloaded_error` is transient | Accepted → ADR 0003 #4 |
+| AF4 | Error type names in `expect_errors` | Match the error however it arrives, in a stream or in a non-streamed body: `"overloaded_error"` keeps a `529` with that type, `"billing_error"` a `400` or `402` billing error | Accepted → ADR 0003 #4, 0006 #7 |
+| AF5 | `retake show` | Read-only and offline; built from the stored records; view model apart from renderers (`--html` later); takes named by file, path, or test ID; no `--json`; elision only in renderers, announced, undone by `--full`; take strings escaped | Accepted → ADR 0015 |
+| AF6 | Accepted items not built in 0.1.0 | A per-item note, *Not yet implemented*, with the same wording everywhere; the ADRs stay Accepted | Accepted → ADRs 0001, 0002, 0006, 0007, 0008, 0014 |
+| AF7 | Case-insensitive name collisions | The second test is refused in the run (`retake_name_collision`) instead of slug + hash; names stay a pure function of the test ID | Accepted → ADR 0002 #2 |
+| AF8 | Waiting after the wrapped command exits | A fixed 10 s shutdown grace, not `--inflight-timeout`; stopping also waits for stream recorders within it | Accepted → ADR 0003 #6, 0006 #11 |
+| AF9 | Homebrew | The formula is attached to the GitHub Release; no tap | Accepted → ADR 0013 #1 |
