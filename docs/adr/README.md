@@ -21,5 +21,6 @@ Status values: Proposed → Accepted → (Superseded by NNNN | Deprecated).
 | [0012](0012-json-schemas.md) | JSON Schemas | Accepted |
 | [0013](0013-release-and-distribution.md) | Release and distribution | Accepted |
 | [0014](0014-drift-detection.md) | Drift detection | Accepted |
+| [0015](0015-retake-show.md) | `retake show` | Accepted |
 
 Working notes and open questions: [decision-log.md](decision-log.md).
