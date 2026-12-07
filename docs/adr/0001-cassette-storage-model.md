@@ -37,7 +37,9 @@ Several forces pull against each other:
    per exchange. Record types (the full schema is defined separately):
    - `header`: format version and cassette metadata (one per file, first line), including
      `recorded_at`, the wall-clock time the recording started (used to freeze time on
-     replay, ADR 0006)
+     replay, ADR 0006). The `.partial` a refused recording leaves for debugging also has
+     an optional `refused` field, the redacted reason, so that it is never finalized
+     (ADR 0003 #4); a take never has it
    - `request`: method, path, allow-listed headers (ADR 0005), body
    - `response`: status, allow-listed headers (ADR 0005), and body for non-streamed responses
    - `event`: one stream event (see ADR 0004)
@@ -61,9 +63,15 @@ Several forces pull against each other:
    at the conversation level. Readable raw `git diff` or GitHub PR diffs are not a goal.
    Fine-grained records keep raw diffs tolerable as a side effect.
 
+   *Not yet implemented:* `retake diff` (ADR 0014). `retake show` (ADR 0015) prints one
+   take readably in the meantime.
+
 6. **Compression is optional and explicit**: `--compress zstd` writes `.take.zst`. Readers
    detect the format by both magic bytes and file extension; **magic bytes win** when they
    disagree. There is no automatic compression threshold.
+
+   *Not yet implemented.* Retake writes only `.take` files; a take whose bytes start
+   with the zstd magic number is refused as not supported yet.
 
 7. **No size cap** on cassettes. **No content de-duplication** inside a cassette; zstd
    removes most repetition. **Git LFS** is documented as an option, not configured by Retake.
