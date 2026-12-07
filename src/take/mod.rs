@@ -162,6 +162,9 @@ pub struct Take {
     /// `None` when the take has no footer: it is incomplete (ADR 0001 item 4), e.g. the
     /// recording crashed or the file was cut short.
     pub footer: Option<TakeFooter>,
+    /// Why the recording was refused, in the `.partial` a refused recording leaves
+    /// ([`TakeWriter::keep`]); `None` everywhere else.
+    pub refused: Option<String>,
     /// Streamed exchanges whose stream never ended (no end record). They are left out of
     /// [`Take::exchanges`]: an exchange still in flight when the recording ended is
     /// dropped (ADR 0003 item 6, ADR 0006 item 12).
@@ -309,10 +312,12 @@ pub trait TakeWriter: Send {
     fn discard(self: Box<Self>) -> anyhow::Result<()>;
 
     /// Abandons a refused recording but keeps `<path>.partial` for debugging, without a
-    /// footer, so it can never be finalized (ADR 0003 item 4, decision D4). The take at
-    /// `<path>` is untouched. The final secret scan (ADR 0005 item 8) still runs: a
-    /// `.partial` it finds a secret in is deleted instead.
-    fn keep(self: Box<Self>) -> anyhow::Result<Leftover>;
+    /// footer and marked refused for `reason`, so it can never be finalized (ADR 0003
+    /// item 4, decision D4): `retake finalize` refuses it, and [`Take::refused`] says
+    /// why. The take at `<path>` is untouched. The final secret scan (ADR 0005 item 8)
+    /// still runs: a `.partial` it finds a secret in is deleted instead, as is one that
+    /// cannot be marked.
+    fn keep(self: Box<Self>, reason: &str) -> anyhow::Result<Leftover>;
 
     /// The first write that failed, if any (ADR 0003 items 2–3). The recording then
     /// lacks part of what the run saw, so callers refuse it like a recording with account

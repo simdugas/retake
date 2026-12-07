@@ -5,7 +5,8 @@ any `5xx`, a stream the provider cut off, or a request that failed to reach the 
 which the client sees as a `502`) is dropped from the take if the same request is then
 retried successfully, and refuses the recording otherwise. A refused recording leaves the
 previous take in place and exits non-zero; its new recording stays as
-`<name>.take.partial`, without a footer, for debugging (the summary names it), unless the
+`<name>.take.partial`, without a footer and with the reason in its header (`"refused"`),
+for debugging (the summary names it; `retake finalize` never completes it), unless the
 [final scan](redaction.md#final-scan) finds a secret in it, in which case it is deleted.
 Refusal is decided when the test or run ends; the run is never stopped early.
 `--allow-errors` keeps every response as recorded. Other errors, such as `400`, are

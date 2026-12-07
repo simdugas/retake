@@ -111,14 +111,22 @@ pub fn run(dir: &Path, policy: &Arc<Policy>, fail_on_stale: bool) -> anyhow::Res
         check_take(take, policy, &BlobDir::within(dir, take), &mut findings);
     }
     for partial in &partials {
+        // Decision D4: a refused recording says so in its header.
+        let message = match crate::take::jsonl::refused(partial) {
+            Ok(Some(why)) => format!(
+                "leftover .partial file of a refused recording ({why}), kept for debugging; \
+                 it is never finalized; `retake clean` removes it"
+            ),
+            _ => "leftover .partial file (a crash, an unfinished end-of-run finalization, \
+                  or a recording an older Retake refused); `retake clean` removes it"
+                .to_owned(),
+        };
         findings.push(Finding {
             path: display(partial),
             line: None,
             severity: Severity::Warning,
             kind: "partial",
-            message: "leftover .partial file (a crash, a refused recording or an unfinished \
-                      end-of-run finalization); `retake clean` removes it"
-                .to_owned(),
+            message,
         });
     }
     let count = |s| findings.iter().filter(|f| f.severity == s).count();

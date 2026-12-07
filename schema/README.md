@@ -60,7 +60,9 @@ Rules a reader applies but that do not make a take invalid:
 - a streamed exchange without a `stream_end` was still in flight when the recording
   stopped; it is not replayed;
 - a take without a footer may end with a cut-off line or a request without a response
-  (a crash mid-write); these are dropped when reading.
+  (a crash mid-write); these are dropped when reading;
+- a header with `refused` marks the `.partial` a refused recording leaves for debugging;
+  it has no footer, and `retake finalize` refuses it instead of completing it.
 
 ## Resource records and `_resource.take`
 

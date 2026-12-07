@@ -407,11 +407,16 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
     // debugging, unless the final secret scan finds a secret in it.
     let mut leftover = None;
     let finished = match writer.lock().ok().and_then(|mut w| w.take()) {
-        Some(w) if refused => tokio::task::spawn_blocking(move || w.keep())
-            .await
-            .map_err(|e| anyhow::anyhow!("take writer panicked: {e}"))
-            .and_then(|r| r)
-            .map(|l| leftover = Some(l)),
+        Some(w) if refused => {
+            let mut reasons = verdict.refusals.clone();
+            reasons.extend(write_failed.iter().map(|e| format!("a write failed: {e}")));
+            let reason = reasons.join("; ");
+            tokio::task::spawn_blocking(move || w.keep(&reason))
+                .await
+                .map_err(|e| anyhow::anyhow!("take writer panicked: {e}"))
+                .and_then(|r| r)
+                .map(|l| leftover = Some(l))
+        }
         Some(w) if main_unused => tokio::task::spawn_blocking(move || w.discard())
             .await
             .map_err(|e| anyhow::anyhow!("take writer panicked: {e}"))

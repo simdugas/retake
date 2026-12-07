@@ -41,8 +41,10 @@ with `"run_exit": null`, since the run never exited; replay warns that the recor
 did not finish, as it does for a non-zero exit), then renames every finished
 `.partial` that run wrote, if every dependent is among them. Unfinished `.partial` files
 (tests that never ended, refused recordings) and ones from earlier runs are left in place
-and listed. A passing test that made no requests in the crashed run keeps its previous
-take, since its removal was only pending in memory.
+and listed. A refused recording's `.partial` says so in its header, so a refused
+`_session.take.partial` is never completed: `retake finalize` then finalizes nothing,
+leaves the previous takes as they are and exits 1. A passing test that made no requests
+in the crashed run keeps its previous take, since its removal was only pending in memory.
 
 ## Leftover `.partial` files
 

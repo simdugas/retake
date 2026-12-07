@@ -10,7 +10,7 @@
 use crate::control::SESSION_TAKE;
 use crate::dependents::{self, Dependent};
 use crate::leftovers;
-use crate::take::{Sealed, TakeFooter, TakeStore};
+use crate::take::{Sealed, Take, TakeFooter, TakeStore};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -146,7 +146,8 @@ pub fn end_of_run(
 /// `retake finalize`: the end-of-run step for the `.partial` files a crashed run left in
 /// `dir`. Dependents are found from the committed takes, as at the start of that run.
 /// `_session.take.partial` is completed if the crash left it without a footer (its
-/// footer then has `"run_exit": null`, since the run never exited). Other `.partial`
+/// footer then has `"run_exit": null`, since the run never exited); one a refused
+/// recording left (decision D4) refuses the whole step. Other `.partial`
 /// files take part when they are sealed (have a footer) and were started no earlier than
 /// `_session.take.partial`, i.e. by the same run.
 ///
@@ -171,6 +172,22 @@ pub fn from_disk(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Outcome> {
         }
         return Ok(out);
     }
+    // Decision D4: a refused recording is kept for debugging, never finalized.
+    if let Ok(Take {
+        refused: Some(why), ..
+    }) = store.load(&session_partial)
+    {
+        out.failed = true;
+        out.lines.push(format!(
+            "nothing finalized: {SESSION_TAKE}.partial is a refused recording ({why}), \
+             not a crashed one, and a refused recording is never finalized; the previous \
+             takes are unchanged"
+        ));
+        out.lines.push(
+            "re-record to replace them; `retake clean` removes the leftover .partial files".into(),
+        );
+        return Ok(out);
+    }
     let found = dependents::find(store, dir)?;
     out.lines.extend(found.warnings);
 
@@ -192,9 +209,10 @@ pub fn from_disk(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Outcome> {
         );
         let reason = match store.load(&partial) {
             Err(e) => Some(format!("unreadable: {e:#}")),
-            Ok(t) if t.footer.is_none() => {
-                Some("unfinished (the test never ended) or refused".to_owned())
-            }
+            Ok(Take {
+                refused: Some(why), ..
+            }) => Some(format!("refused: {why}")),
+            Ok(t) if t.footer.is_none() => Some("unfinished (the test never ended)".to_owned()),
             Ok(t) if t.header.recorded_at < started => Some("from an earlier run".to_owned()),
             Ok(_) => None,
         };
@@ -304,5 +322,57 @@ mod tests {
         );
         assert!(!d.join("t.py/gone.take").exists());
         assert!(leftovers::partials(d).unwrap().is_empty());
+    }
+
+    /// Decision D4: `retake finalize` completes a crashed `_session.take.partial`, but
+    /// never a refused one, and tells the refused leftovers apart from unfinished ones.
+    #[test]
+    fn from_disk_completes_crashed_partials_and_refuses_refused_ones() {
+        use crate::take::TakeHeader;
+        use crate::take::jsonl::JsonlTakeStore;
+        use std::time::SystemTime;
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let store = JsonlTakeStore::default();
+        let open = |name: &str| {
+            std::fs::create_dir_all(d.join(name).parent().unwrap()).unwrap();
+            let header = TakeHeader::new(SystemTime::now(), Some(name.to_owned()));
+            store.create(&d.join(name), &header).unwrap()
+        };
+        // A crash: writers dropped without a footer.
+        drop(open(SESSION_TAKE));
+        drop(open("t.py/unfinished.take"));
+        open("t.py/refused.take")
+            .keep("account error: #0 (401)")
+            .unwrap();
+        let out = from_disk(&store, d).unwrap();
+        assert!(!out.failed, "{:?}", out.lines);
+        let text = out.lines.join("\n");
+        assert!(
+            text.contains(
+                "left in place: t.py/refused.take.partial (refused: account error: #0 (401))"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("left in place: t.py/unfinished.take.partial (unfinished"),
+            "{text}"
+        );
+        assert!(
+            d.join(SESSION_TAKE).exists(),
+            "the crashed one is finalized"
+        );
+
+        // The same with a refused `_session.take.partial`: nothing is finalized.
+        std::fs::remove_file(d.join(SESSION_TAKE)).unwrap();
+        open(SESSION_TAKE).keep("account error: #0 (401)").unwrap();
+        let out = from_disk(&store, d).unwrap();
+        assert!(out.failed);
+        assert!(
+            out.lines[0].contains("_session.take.partial is a refused recording"),
+            "{:?}",
+            out.lines
+        );
+        assert!(!d.join(SESSION_TAKE).exists());
     }
 }

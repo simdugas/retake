@@ -121,6 +121,11 @@ enum Record {
         /// `--allow-unscanned` media ranges in force while recording (ADR 0005 item 9).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         allow_unscanned: Vec<String>,
+        /// Why the recording was refused: set, by rewriting this line, only in the
+        /// `.partial` a refused recording leaves for debugging, so that it is never
+        /// finalized (ADR 0003 item 4, decision D4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refused: Option<String>,
     },
     Request {
         exchange: usize,
@@ -536,6 +541,14 @@ impl TakeStore for JsonlTakeStore {
                 .with_context(|| format!("{}: line {}", partial.display(), n + 1))?;
             match &record {
                 Record::Footer { .. } => return Ok(()),
+                Record::Header {
+                    refused: Some(why), ..
+                } => bail!(
+                    "{} is the recording of a run that refused it ({why}); a refused \
+                     recording can never be finalized: re-record it, or remove it with \
+                     `retake clean`",
+                    partial.display()
+                ),
                 Record::Header {
                     allow_unscanned, ..
                 } if !allow_unscanned.is_empty() => bail!(
@@ -982,13 +995,39 @@ impl TakeWriter for JsonlTakeWriter {
         stashed
     }
 
-    fn keep(mut self: Box<Self>) -> anyhow::Result<Leftover> {
+    fn keep(mut self: Box<Self>, reason: &str) -> anyhow::Result<Leftover> {
         self.stash_resources()?;
-        self.out.flush()?;
-        self.out.get_ref().sync_all()?;
-        let findings = self.final_scan()?;
-        let JsonlTakeWriter { partial, out, .. } = *self;
+        // A failed flush (e.g. after a failed write) still keeps what reached the disk.
+        let flushed = self
+            .out
+            .flush()
+            .and_then(|()| self.out.get_ref().sync_all());
+        let reason = {
+            let policy = Arc::clone(&self.policy);
+            policy.text(reason, &mut self.placeholders())
+        };
+        let JsonlTakeWriter {
+            partial,
+            out,
+            policy,
+            ..
+        } = *self;
         drop(out);
+        // Unmarked, it would look like a crash's leftover, which `retake finalize`
+        // completes; better gone than finalizable.
+        if let Err(e) = flushed
+            .map_err(anyhow::Error::from)
+            .and_then(|()| mark_refused(&partial, &reason))
+        {
+            std::fs::remove_file(&partial)
+                .with_context(|| format!("cannot remove {}", partial.display()))?;
+            return Ok(Leftover::Deleted(format!(
+                "it could not be marked as refused ({e:#}), so it was deleted"
+            )));
+        }
+        let file =
+            File::open(&partial).with_context(|| format!("cannot reread {}", partial.display()))?;
+        let findings = crate::redact::scan::scan(&policy.patterns, BufReader::new(file))?;
         if findings.is_empty() {
             return Ok(Leftover::Kept(partial));
         }
@@ -1011,7 +1050,7 @@ impl TakeWriter for JsonlTakeWriter {
     fn seal(mut self: Box<Self>, footer: &TakeFooter) -> anyhow::Result<Sealed> {
         // ADR 0003 items 2–3: an incomplete recording never replaces the take.
         if let Some(e) = self.write_error.clone() {
-            let left = match self.keep() {
+            let left = match self.keep(&format!("a write failed: {e}")) {
                 Ok(l) => l.describe(),
                 Err(k) => format!("its .partial could not be kept: {k:#}"),
             };
@@ -1069,6 +1108,7 @@ fn header_record(header: &TakeHeader, allow_unscanned: Vec<String>) -> anyhow::R
         // ADR 0011 item 5: always the Retake writing it, whatever `header` says.
         retake_version: Some(super::format::RETAKE_VERSION.to_owned()),
         allow_unscanned,
+        refused: None,
     })
 }
 
@@ -1096,6 +1136,43 @@ fn check_schema(record: &Record) -> anyhow::Result<()> {
     match crate::schema::take_record(FORMAT_VERSION) {
         Some(v) => crate::schema::debug_check(v, "take record", record),
         None => Ok(()),
+    }
+}
+
+/// Rewrites the header of the `.partial` at `partial` with `refused` set (decision D4),
+/// leaving every other line as it is.
+fn mark_refused(partial: &Path, reason: &str) -> anyhow::Result<()> {
+    let bytes =
+        std::fs::read(partial).with_context(|| format!("cannot reread {}", partial.display()))?;
+    let end = bytes
+        .iter()
+        .position(|b| *b == b'\n')
+        .map_or(bytes.len(), |i| i + 1);
+    let mut header: Record = serde_json::from_slice(bytes[..end].trim_ascii())
+        .with_context(|| format!("{}: line 1", partial.display()))?;
+    let Record::Header { refused, .. } = &mut header else {
+        bail!("{}: line 1 is not a header", partial.display());
+    };
+    *refused = Some(reason.to_owned());
+    let mut out = record_line(&header)?;
+    out.extend_from_slice(&bytes[end..]);
+    let tmp = with_suffix(partial, ".refusing");
+    let mut file =
+        File::create(&tmp).with_context(|| format!("cannot create {}", tmp.display()))?;
+    file.write_all(&out)
+        .and_then(|()| file.sync_all())
+        .with_context(|| format!("cannot write {}", tmp.display()))?;
+    std::fs::rename(&tmp, partial).with_context(|| format!("cannot replace {}", partial.display()))
+}
+
+/// Why the recording at `partial` (a `.partial` file) was refused, if its header says it
+/// was (decision D4). Reads the first line only.
+pub fn refused(partial: &Path) -> anyhow::Result<Option<String>> {
+    let mut line = Vec::new();
+    BufReader::new(File::open(partial)?).read_until(b'\n', &mut line)?;
+    match serde_json::from_slice(line.trim_ascii())? {
+        Record::Header { refused, .. } => Ok(refused),
+        _ => bail!("line 1 is not a header"),
     }
 }
 
@@ -1138,6 +1215,7 @@ fn parse(mut reader: impl BufRead, blobs: Option<&BlobDir>) -> anyhow::Result<Ta
     let mut dropped: BTreeMap<usize, usize> = BTreeMap::new();
     let mut resources = Vec::new();
     let mut footer = None;
+    let mut refused = None;
     let mut allow_unscanned = Vec::new();
     let mut format = FORMAT_VERSION;
 
@@ -1177,7 +1255,9 @@ fn parse(mut reader: impl BufRead, blobs: Option<&BlobDir>) -> anyhow::Result<Ta
                 recorded_at,
                 retake_version,
                 allow_unscanned: allowed,
+                refused: why,
             } => {
+                refused = why;
                 allow_unscanned = allowed
                     .iter()
                     .map(|r| MediaRange::parse(r))
@@ -1379,6 +1459,7 @@ fn parse(mut reader: impl BufRead, blobs: Option<&BlobDir>) -> anyhow::Result<Ta
         allow_unscanned,
         exchanges,
         footer,
+        refused,
         unfinished_streams,
         dropped_exchanges,
         resources,
@@ -1882,17 +1963,34 @@ mod tests {
         let mut w = store.create(&path, &header(SystemTime::now())).unwrap();
         w.append(&exchange(1)).unwrap();
         let partial = with_suffix(&path, ".partial");
-        assert_eq!(w.keep().unwrap(), Leftover::Kept(partial.clone()));
+        assert_eq!(
+            w.keep(&format!("account error: #0 (401) {SECRET}"))
+                .unwrap(),
+            Leftover::Kept(partial.clone())
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
         let take = store.load(&partial).unwrap();
         assert_eq!(take.footer, None, "never finalizable");
         assert_eq!(take.exchanges.len(), 1);
+        // Marked, redacted, so that `retake finalize` can tell it from a crash's.
+        let why = "account error: #0 (401) <redacted:anthropic-api-key:1>";
+        assert_eq!(take.refused.as_deref(), Some(why));
+        assert_eq!(refused(&partial).unwrap().as_deref(), Some(why));
+        let marked = std::fs::read(&partial).unwrap();
+        let err = format!(
+            "{:#}",
+            store
+                .complete(&partial, &TakeFooter::unfinished_run())
+                .unwrap_err()
+        );
+        assert!(err.contains("can never be finalized"), "{err}");
+        assert_eq!(std::fs::read(&partial).unwrap(), marked, "left as it is");
 
         let mut w = store.open(&path, &header(SystemTime::now())).unwrap();
         w.out
             .write_all(format!("{{\"leak\":\"{SECRET}\"}}\n").as_bytes())
             .unwrap();
-        let Leftover::Deleted(why) = Box::new(w).keep().unwrap() else {
+        let Leftover::Deleted(why) = Box::new(w).keep("refused").unwrap() else {
             panic!("a .partial holding a secret is deleted")
         };
         assert!(why.contains("anthropic-api-key"), "{why}");
@@ -1963,6 +2061,13 @@ mod tests {
             let partial = with_suffix(&path, ".partial");
             let take = store.load(&partial).unwrap();
             assert_eq!(take.footer, None, "{what}: kept, never finalizable");
+            assert!(
+                take.refused.unwrap().starts_with("a write failed: "),
+                "{what}"
+            );
+            store
+                .complete(&partial, &TakeFooter::unfinished_run())
+                .unwrap_err();
         }
     }
 
@@ -2447,7 +2552,7 @@ mod tests {
         };
         take("a.take", "file_a", false).discard().unwrap();
         take("b.take", "file_b", true).discard().unwrap();
-        take("c.take", "file_c", false).keep().unwrap();
+        take("c.take", "file_c", false).keep("refused").unwrap();
         let (_, stashed) = crate::resource::read(&worklist).unwrap();
         let got: Vec<(&str, Option<&str>)> = stashed
             .iter()

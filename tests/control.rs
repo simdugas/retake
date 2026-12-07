@@ -718,3 +718,58 @@ end e t.py::test_w passed
         );
     }
 }
+
+/// ADR 0003 item 4 (decision D4): a refused recording's `.partial` can never be
+/// finalized. `_session.take` refused by a 401 must not become a take through
+/// `retake finalize`, while a crashed one still can.
+#[tokio::test(flavor = "multi_thread")]
+async fn finalize_refuses_a_refused_session_partial() {
+    let upstream = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+            "type": "error",
+            "error": {"type": "authentication_error", "message": "invalid x-api-key"}
+        })))
+        .mount(&upstream)
+        .await;
+    let (_dir, takes, work) = work_dirs();
+    let script = "ctl hello /_retake/hello\nask s \"\" setup\n";
+    let mut cmd = retake("record", &takes, &work, script);
+    cmd.arg("--record-anthropic-url").arg(upstream.uri());
+    let out = run(sh(&mut cmd));
+    let err = stderr(&out);
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains("_session.take refused"), "{err}");
+    let partial = takes.join("_session.take.partial");
+    assert!(partial.exists());
+
+    let finalize = |takes: &Path| {
+        let out = Command::new(env!("CARGO_BIN_EXE_retake"))
+            .args(["finalize", "--takes-dir"])
+            .arg(takes)
+            .output()
+            .unwrap();
+        (out.status.code(), stderr(&out))
+    };
+    let (code, err) = finalize(&takes);
+    eprintln!("--- retake finalize ---\n{err}");
+    assert!(
+        !takes.join("_session.take").exists(),
+        "a refused recording became a take"
+    );
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("refused"), "{err}");
+    assert!(partial.exists(), "kept for debugging until `retake clean`");
+
+    let check = Command::new(env!("CARGO_BIN_EXE_retake"))
+        .args(["check", "--takes-dir"])
+        .arg(&takes)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&check.stdout);
+    assert!(
+        text.contains("refused recording (account error: #0 POST /v1/messages (401))"),
+        "{text}"
+    );
+}

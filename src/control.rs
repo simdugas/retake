@@ -652,7 +652,7 @@ impl Takes {
                 } else if let Some(reasons) = refusals(&verdict, writer.as_ref()) {
                     failures.push(format!("recording refused: {reasons}"));
                     // Decision D4: the `.partial` is kept for debugging.
-                    let kept = match writer.keep() {
+                    let kept = match writer.keep(&reasons) {
                         Ok(l) => l.describe(),
                         Err(e) => format!("its .partial could not be kept: {e:#}"),
                     };
@@ -937,7 +937,7 @@ impl Takes {
                     registry.session_note = Some("its recording was refused".into());
                     // Decision D4: the `.partial` is kept for debugging.
                     writer
-                        .keep()
+                        .keep(&reasons)
                         .map(|l| report.lines.push(format!("  {}", l.describe())))
                 } else if exchanges == 0 && deferred {
                     // Removed at the end of the run (ADR 0007 item 12).
