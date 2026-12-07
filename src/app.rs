@@ -350,7 +350,9 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
         Arc::clone(&setup.policy),
     ));
 
-    eprintln!("retake: Recording Anthropic traffic via {destination}");
+    // The destination as printed: it may hold a key in its userinfo.
+    let shown = setup.policy.printable(&destination);
+    eprintln!("retake: Recording Anthropic traffic via {shown}");
     let code = match run_command(&state, &args.common.command, &[]).await? {
         child::Exit::Exited(code) => code,
         // The command never ran, so it made no requests: there is nothing to record,
@@ -425,7 +427,7 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
         path.display().to_string()
     };
     let mut summary = format!(
-        "retake: recorded {} exchange(s) to {target} (Anthropic traffic via {destination})",
+        "retake: recorded {} exchange(s) to {target} (Anthropic traffic via {shown})",
         Counters::get(&c.recorded),
     );
     for (n, what) in [

@@ -177,6 +177,11 @@ impl Client {
         })
     }
 
+    /// The destination as it may be printed: without the userinfo, which can hold a key.
+    pub fn destination(&self) -> String {
+        crate::redact::policy::without_userinfo(&self.anthropic)
+    }
+
     async fn send(&self, (method, path): (&str, &str), id: &str) -> Result<u16, String> {
         let url = format!("{}{}", self.anthropic, resource::fill(path, id));
         let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
@@ -189,7 +194,12 @@ impl Client {
             Some(Credential::AuthToken(token)) => request.bearer_auth(token),
             None => request,
         };
-        let resp = request.send().await.map_err(|e| format!("{e}"))?;
+        // Without the URL, which can hold a key in its userinfo; the destination is shown
+        // before anything is deleted.
+        let resp = request
+            .send()
+            .await
+            .map_err(|e| e.without_url().to_string())?;
         Ok(resp.status().as_u16())
     }
 
@@ -289,7 +299,7 @@ pub async fn run(
             let prompt = format!(
                 "retake: delete these {} resource(s) via {}? [y/N] ",
                 plan.outstanding.len(),
-                client.anthropic
+                client.destination()
             );
             if !crate::guard::confirm(&prompt, input, out)? {
                 writeln!(out, "retake: nothing deleted")?;
@@ -378,6 +388,23 @@ fn compact(dir: &Path, plan: &Plan, settled: &BTreeSet<Key>) -> anyhow::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_destination_and_errors_never_show_its_userinfo() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let secret = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ_-xyz";
+        let client = Client::new(format!("http://user:{secret}@127.0.0.1:{port}"), None).unwrap();
+        assert_eq!(client.destination(), format!("http://127.0.0.1:{port}"));
+        let file = resource::endpoint("anthropic", "file").unwrap();
+        let Reaped::Failed(why) = client.reap(file, "file_1").await else {
+            panic!("nothing listens on {port}");
+        };
+        assert!(!why.contains(&secret[13..]), "{why}");
+    }
 
     #[tokio::test]
     async fn redirects_are_not_followed() {

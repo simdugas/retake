@@ -8,6 +8,8 @@ use crate::config::{Config, ExtraHeader};
 use crate::exchange::{Headers, Provider, Request};
 use crate::headers;
 use crate::matcher::rules::MatchRules;
+use regex::Regex;
+use std::sync::LazyLock;
 
 #[derive(Debug, Clone, Default)]
 pub struct Policy {
@@ -89,6 +91,12 @@ impl Policy {
             .unwrap_or_else(|| text.to_owned())
     }
 
+    /// `text` as it may be printed or sent in an error message: the userinfo of every
+    /// URL in it removed, and the rest redacted with placeholders numbered within `text`.
+    pub fn printable(&self, text: &str) -> String {
+        self.text(&without_userinfo(text), &mut Placeholders::default())
+    }
+
     /// `request` as stored. `allow` is the opt-in in force (the run's when recording, the
     /// take's when matching).
     pub fn request(
@@ -144,5 +152,34 @@ impl Policy {
             placeholders,
             unscanned,
         )
+    }
+}
+
+/// `scheme://user:password@` in a URL: the userinfo runs to the last `@` before the
+/// path, query, fragment or the end of the URL.
+static USERINFO: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/?#]*@").expect("valid regex"));
+
+/// `text` with the userinfo of every URL in it removed.
+pub fn without_userinfo(text: &str) -> String {
+    USERINFO.replace_all(text, "${1}").into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn printable_drops_userinfo_and_redacts() {
+        let policy = Policy::builtin();
+        assert_eq!(
+            policy.printable("via https://u:p@ss@host:1/v1?x=1 and http://h/a@b"),
+            "via https://host:1/v1?x=1 and http://h/a@b"
+        );
+        assert_eq!(
+            policy.printable("for url (http://h/v1?key=AIzaSyA1234567890abcdefghijklmnopqrstuv)"),
+            "for url (http://h/v1?key=<redacted:google-api-key:1>)"
+        );
+        assert_eq!(policy.printable("http://127.0.0.1:9"), "http://127.0.0.1:9");
     }
 }

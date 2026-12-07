@@ -737,12 +737,17 @@ fn upstream_error(
     e: &reqwest::Error,
 ) -> axum::response::Response {
     bump(&ctx.state.counters.upstream_errors);
-    eprintln!("retake: upstream request to {url} failed: {e}");
+    // Both name the URL (`e` does too), which can hold a key in its userinfo or query.
+    let policy = &ctx.state.policy;
+    eprintln!(
+        "retake: {}",
+        policy.printable(&format!("upstream request to {url} failed: {e}"))
+    );
     ctx.track_unreached(request);
     error_response(
         StatusCode::BAD_GATEWAY,
         "retake_upstream_error",
-        &format!("Retake could not reach the provider: {e}"),
+        &policy.printable(&format!("Retake could not reach the provider: {e}")),
     )
 }
 
