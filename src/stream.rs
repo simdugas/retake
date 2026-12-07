@@ -19,7 +19,7 @@
 //! is on disk, while the stage holds it.
 
 use crate::connection::{Breaker, interrupt};
-use crate::errors::{Observed, RetryKey, SharedErrors, classify};
+use crate::errors::{Observed, RetryKey, SharedErrors, classify, stream_error, worse_error};
 use crate::exchange::{Headers, RecordedStream, Request, StreamEnd, StreamEvent, StreamOutcome};
 use crate::proxy::{ProxyState, SharedWriter, bump};
 use crate::sse::SseParser;
@@ -163,6 +163,8 @@ pub struct StreamRecorder {
     writes: Arc<Writes>,
     /// The write in progress ends the stream with this outcome.
     ending: Option<StreamOutcome>,
+    /// The type of the stream's `error` event, the worst if several (ADR 0003 item 4).
+    error_type: Option<String>,
     /// Dropped after `Drop` has written.
     _live: Live,
 }
@@ -264,6 +266,7 @@ impl StreamRecorder {
                 done: false,
                 writes: Arc::default(),
                 ending: None,
+                error_type: None,
                 _live: live,
             }),
             Err(e) => {
@@ -283,6 +286,9 @@ impl StreamRecorder {
         let offset = self.started.elapsed();
         let mut ready = Vec::new();
         for sse in parsed {
+            if let Some(kind) = stream_error(sse.event.as_deref(), sse.data.as_deref()) {
+                self.error_type = Some(worse_error(self.error_type.take(), kind));
+            }
             let event = StreamEvent {
                 offset,
                 event: sse.event,
@@ -373,15 +379,18 @@ impl StreamRecorder {
         if outcome != StreamOutcome::Complete {
             bump(&self.ctx.state.counters.interrupted_streams);
         }
-        let detail = match outcome {
+        let mut detail = match outcome {
             StreamOutcome::Complete => self.status.to_string(),
             StreamOutcome::UpstreamError => "stream cut off by the provider".to_owned(),
             StreamOutcome::ClientClosed => "stream closed by the client".to_owned(),
         };
+        if let Some(kind) = &self.error_type {
+            detail.push_str(&format!(", {kind} in the stream"));
+        }
         Some(Observed {
             id: self.id.exchange(),
             key: self.retry_key.take()?,
-            class: classify(self.status, Some(outcome)),
+            class: classify(self.status, Some(outcome), self.error_type.as_deref()),
             status: self.status,
             what: format!("#{} {} ({detail})", self.id.0, self.what),
         })

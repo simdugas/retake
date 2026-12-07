@@ -496,8 +496,13 @@ async fn error_event_mid_stream_exits_non_zero() {
     let api = MockApi::start(overloaded).await;
 
     let recorded = run(
-        retake("record", &takes, &["--record-anthropic-url", &api.uri])
-            .env("ANTHROPIC_API_KEY", API_KEY),
+        // Kept with --allow-errors: an in-band overload is a transient error.
+        retake(
+            "record",
+            &takes,
+            &["--record-anthropic-url", &api.uri, "--allow-errors"],
+        )
+        .env("ANTHROPIC_API_KEY", API_KEY),
     );
     assert_eq!(recorded.status.code(), Some(1), "the example's exit status");
     assert_eq!(stdout(&recorded), "> refund half of order 100\n> Let me\n");

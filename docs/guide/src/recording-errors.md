@@ -23,6 +23,13 @@ way, the test fails and the run exits non-zero.
 | `429`, any `5xx`, a cut-off stream, a failed connection (`502`), then a successful retry | Dropped; the retry is kept | Kept |
 | The same, never retried successfully | Refuses the recording | Kept |
 | Other errors, such as `400` | Kept | Kept |
+| An `error` event in a `200` stream: `overloaded_error`, `api_error`, `rate_limit_error` or a type not listed here | As a `529`: dropped if retried successfully, otherwise refuses | Kept |
+| An `error` event of type `authentication_error`, `permission_error` or `billing_error` | Refuses the recording | Kept |
+| An `error` event of type `invalid_request_error`, `not_found_error` or `request_too_large` | Kept | Kept |
+
+A stream can report an error in the middle, as an `error` event after the `200` status
+(the provider's overload is the common case). The event's error type decides, as in the
+table; the take stores the stream as it was, event included.
 
 `--allow-errors` (`RETAKE_ALLOW_ERRORS`) applies to the whole run. With the pytest plugin,
 `@pytest.mark.retake(expect_errors=[429])` keeps the listed statuses for one test; see the

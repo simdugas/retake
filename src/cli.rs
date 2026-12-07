@@ -222,9 +222,11 @@ pub struct RecordArgs {
     )]
     pub record_anthropic_url: Option<String>,
 
-    /// Keep every error response as recorded. By default account errors (401, 402, 403)
-    /// refuse the recording, and transient errors (429, any 5xx, streams the provider
-    /// cut off) are dropped when retried successfully and otherwise refuse it.
+    /// Keep every error response as recorded. By default account errors (401, 402, 403,
+    /// and `authentication_error`, `permission_error` or `billing_error` events in a
+    /// stream) refuse the recording, and transient errors (429, any 5xx, streams the
+    /// provider cut off, and other `error` events in a stream except request errors) are
+    /// dropped when retried successfully and otherwise refuse it.
     #[arg(
         long,
         env = "RETAKE_ALLOW_ERRORS",

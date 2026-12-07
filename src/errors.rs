@@ -10,6 +10,9 @@
 //!   recording is refused.
 //! - Everything else is kept as recorded: other `4xx` (request errors a test may cover)
 //!   and streams the client closed.
+//! - A stream holding an `error` event (e.g. `overloaded_error` in a `200` stream) is
+//!   classified by that error's type instead ([`error_type_class`]); the take keeps the
+//!   event as it is.
 //!
 //! Superseded exchanges are not held in memory until their retry resolves: they are
 //! appended as usual, and a `dropped` record is appended once the retry succeeds
@@ -41,8 +44,18 @@ pub enum ErrorClass {
     Kept,
 }
 
-/// Classifies a response by status and, for streams, how the stream ended.
-pub fn classify(status: u16, stream: Option<StreamOutcome>) -> ErrorClass {
+/// Classifies a response by status and, for streams, how the stream ended and the type of
+/// its `error` event, if it has one ([`stream_error`]).
+pub fn classify(
+    status: u16,
+    stream: Option<StreamOutcome>,
+    error_type: Option<&str>,
+) -> ErrorClass {
+    if let Some(kind) = error_type
+        && stream != Some(StreamOutcome::ClientClosed)
+    {
+        return error_type_class(kind);
+    }
     match (status, stream) {
         (_, Some(StreamOutcome::UpstreamError)) => ErrorClass::Transient,
         (401..=403, _) => ErrorClass::Account,
@@ -51,6 +64,45 @@ pub fn classify(status: u16, stream: Option<StreamOutcome>) -> ErrorClass {
         (_, Some(StreamOutcome::ClientClosed)) => ErrorClass::Kept,
         (0..=399, _) => ErrorClass::Success,
         _ => ErrorClass::Kept,
+    }
+}
+
+/// The class of an `error` event inside a stream, by its error type (ADR 0003 item 4).
+/// Types not listed are transient, like an error the provider has not documented yet.
+pub fn error_type_class(kind: &str) -> ErrorClass {
+    match kind {
+        "authentication_error" | "permission_error" | "billing_error" => ErrorClass::Account,
+        "invalid_request_error" | "not_found_error" | "request_too_large" => ErrorClass::Kept,
+        _ => ErrorClass::Transient,
+    }
+}
+
+/// The error type of a stream event that is an `error` event (`event: error`, or data
+/// with `"type": "error"`): its `error.type`, or `"unknown"` when it has none.
+pub fn stream_error(event: Option<&str>, data: Option<&str>) -> Option<String> {
+    let value = data.and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok());
+    let typed = value.as_ref().and_then(|v| v.get("type")?.as_str()) == Some("error");
+    if event != Some("error") && !typed {
+        return None;
+    }
+    let kind = value
+        .as_ref()
+        .and_then(|v| v.get("error")?.get("type")?.as_str())
+        .unwrap_or("unknown");
+    Some(kind.to_owned())
+}
+
+/// Of two error types seen in one stream, the one that decides its class: an account
+/// error over a transient one over a kept one; the first on a tie.
+pub fn worse_error(seen: Option<String>, new: String) -> String {
+    let rank = |k: &str| match error_type_class(k) {
+        ErrorClass::Account => 2,
+        ErrorClass::Transient => 1,
+        _ => 0,
+    };
+    match seen {
+        Some(old) if rank(&old) >= rank(&new) => old,
+        _ => new,
     }
 }
 
@@ -262,8 +314,52 @@ mod tests {
             (599, None, Transient),
             (600, None, Kept),
         ] {
-            assert_eq!(classify(status, stream), want, "{status} {stream:?}");
+            assert_eq!(classify(status, stream, None), want, "{status} {stream:?}");
         }
+    }
+
+    #[test]
+    fn classifies_error_events_by_type() {
+        use ErrorClass::*;
+        use StreamOutcome::*;
+        for (kind, want) in [
+            ("overloaded_error", Transient),
+            ("api_error", Transient),
+            ("rate_limit_error", Transient),
+            ("unknown", Transient),
+            ("authentication_error", Account),
+            ("permission_error", Account),
+            ("billing_error", Account),
+            ("invalid_request_error", Kept),
+            ("not_found_error", Kept),
+            ("request_too_large", Kept),
+        ] {
+            for outcome in [Complete, UpstreamError] {
+                assert_eq!(classify(200, Some(outcome), Some(kind)), want, "{kind}");
+            }
+        }
+        let e = |event, data| stream_error(event, data);
+        let overloaded = r#"{"type":"error","error":{"type":"overloaded_error"}}"#;
+        assert_eq!(
+            e(Some("error"), Some(overloaded)).as_deref(),
+            Some("overloaded_error")
+        );
+        assert_eq!(
+            e(None, Some(overloaded)).as_deref(),
+            Some("overloaded_error")
+        );
+        assert_eq!(e(Some("error"), Some("oops")).as_deref(), Some("unknown"));
+        assert_eq!(e(Some("ping"), Some(r#"{"type":"ping"}"#)), None);
+        assert_eq!(e(None, None), None);
+        assert_eq!(worse_error(None, "api_error".into()), "api_error");
+        assert_eq!(
+            worse_error(Some("invalid_request_error".into()), "api_error".into()),
+            "api_error"
+        );
+        assert_eq!(
+            worse_error(Some("billing_error".into()), "api_error".into()),
+            "billing_error"
+        );
     }
 
     #[test]

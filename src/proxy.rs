@@ -606,7 +606,7 @@ async fn append(ctx: &RecordContext, exchange: Exchange) {
                 ctx.track(Observed {
                     id,
                     key,
-                    class: classify(status, None),
+                    class: classify(status, None, None),
                     status,
                     what: format!("#{} {what} ({status})", id.0),
                 })

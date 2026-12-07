@@ -30,6 +30,8 @@ enum Step {
     Wait(Arc<Notify>),
     /// Close the connection without ending the chunked body (an upstream failure).
     Abort,
+    /// As the only step: answer with this status and JSON body instead of a stream.
+    Reply(u16, &'static str),
 }
 
 fn send(s: &str) -> Step {
@@ -112,6 +114,16 @@ async fn serve(mut socket: TcpStream, script: Vec<Step>) {
         buf.extend_from_slice(&chunk[..n]);
     }
 
+    if let [Step::Reply(status, body)] = script.as_slice() {
+        let reply = format!(
+            "HTTP/1.1 {status} Error\r\ncontent-type: application/json\r\n\
+             content-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = socket.write_all(reply.as_bytes()).await;
+        let _ = socket.shutdown().await;
+        return;
+    }
     let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream; charset=utf-8\r\n\
                 request-id: req_stream\r\nx-internal-trace: abc\r\n\
                 transfer-encoding: chunked\r\nconnection: close\r\n\r\n";
@@ -131,6 +143,7 @@ async fn serve(mut socket: TcpStream, script: Vec<Step>) {
             Step::Sleep(d) => tokio::time::sleep(d).await,
             Step::Wait(gate) => gate.notified().await,
             Step::Abort => return,
+            Step::Reply(..) => unreachable!("only as the only step"),
         }
     }
     let _ = socket.write_all(b"0\r\n\r\n").await;
@@ -516,7 +529,10 @@ async fn mid_stream_error_event_round_trips() {
     ])
     .await;
     let rec = dir.path().join("rec.sse");
-    let out = run(&mut record_cmd(&takes, &upstream.uri, &stream_post(&rec)));
+    // Kept with --allow-errors (its variable): an in-band overload is a transient error
+    // (ADR 0003 #4).
+    let out =
+        run(record_cmd(&takes, &upstream.uri, &stream_post(&rec)).env("RETAKE_ALLOW_ERRORS", "1"));
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(curl_exit(&rec), "0");
 
@@ -784,4 +800,127 @@ async fn cut_off_stream_without_retry_refuses_the_recording() {
     );
     // Decision D4: kept for debugging.
     assert!(takes.join("_main.take.partial").exists());
+}
+
+fn error_event(kind: &str) -> String {
+    format!(
+        "event: error\ndata: {{\"type\":\"error\",\"error\":{{\"type\":\"{kind}\",\
+         \"message\":\"m\"}}}}\n\n"
+    )
+}
+
+/// ADR 0003 item 4: an `error` event in a `200` stream classifies the exchange by its
+/// error type: transient and account errors refuse the recording, request errors are
+/// kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn error_events_in_a_stream_are_classified_by_type() {
+    for (kind, refusal) in [
+        (
+            "overloaded_error",
+            Some("transient error not retried successfully"),
+        ),
+        (
+            "api_error",
+            Some("transient error not retried successfully"),
+        ),
+        (
+            "rate_limit_error",
+            Some("transient error not retried successfully"),
+        ),
+        (
+            "some_future_error",
+            Some("transient error not retried successfully"),
+        ),
+        ("authentication_error", Some("account error")),
+        ("permission_error", Some("account error")),
+        ("billing_error", Some("account error")),
+        ("invalid_request_error", None),
+        ("not_found_error", None),
+        ("request_too_large", None),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let takes = dir.path().join("takes");
+        let upstream = SseUpstream::start(vec![
+            send(MESSAGE_START),
+            Step::Send(error_event(kind).into()),
+        ])
+        .await;
+        let rec = dir.path().join("rec.sse");
+        let out = run(&mut record_cmd(&takes, &upstream.uri, &stream_post(&rec)));
+        let err = stderr(&out);
+        match refusal {
+            Some(refusal) => {
+                assert_eq!(out.status.code(), Some(1), "{kind}: {err}");
+                assert!(
+                    err.contains(&format!(
+                        "{refusal}: #0 POST /v1/messages (200, {kind} in the stream)"
+                    )),
+                    "{kind}: {err}"
+                );
+                assert!(!takes.join("_main.take").exists(), "{kind}");
+            }
+            None => {
+                assert_eq!(out.status.code(), Some(0), "{kind}: {err}");
+                assert!(takes.join("_main.take").exists(), "{kind}");
+            }
+        }
+    }
+}
+
+/// An in-band overload is dropped when the same request is retried successfully.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_in_band_overload_retried_successfully_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    let upstream = SseUpstream::start_many(vec![
+        vec![send(MESSAGE_START), send(OVERLOADED)],
+        vec![send(MESSAGE_START), send(MESSAGE_STOP)],
+    ])
+    .await;
+    let (first, retry) = (dir.path().join("first.sse"), dir.path().join("retry.sse"));
+    let script = stream_post(&first) + &stream_post(&retry);
+    let out = run(&mut record_cmd(&takes, &upstream.uri, &script));
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(
+        err.contains(
+            "#0 POST /v1/messages (200, overloaded_error in the stream) (superseded by retry #1)"
+        ),
+        "{err}"
+    );
+    let lines = take_lines(&takes);
+    assert_eq!(
+        records(&lines, "dropped"),
+        [&json!({"type": "dropped", "exchange": 0, "retried_by": 1})]
+    );
+}
+
+/// An in-band overload is no successful retry of an earlier `529`.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_in_band_overload_does_not_resolve_an_earlier_529() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    let (first, retry) = (dir.path().join("first.sse"), dir.path().join("retry.sse"));
+    let upstream = SseUpstream::start_many(vec![
+        vec![Step::Reply(
+            529,
+            r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
+        )],
+        vec![send(MESSAGE_START), send(OVERLOADED)],
+    ])
+    .await;
+    let script = stream_post(&first) + &stream_post(&retry);
+    let out = run(&mut record_cmd(&takes, &upstream.uri, &script));
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("not retried successfully: #0 POST /v1/messages (529)"),
+        "{err}"
+    );
+    assert!(
+        err.contains(
+            "not retried successfully: #1 POST /v1/messages (200, overloaded_error in the stream)"
+        ),
+        "{err}"
+    );
 }
