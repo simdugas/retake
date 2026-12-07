@@ -128,6 +128,7 @@ tolerance = 1e-9                                  # numeric tolerance, see item 
 18. **Rules that never fire are not reported.**
 19. **`retake diff` shows normalized values only.** Differences hidden by rules do not
     appear in diffs; `--verbose` replay output is where they can be inspected.
+    *Not yet implemented:* `retake diff` (ADR 0014).
 
 ## Alternatives considered
 
