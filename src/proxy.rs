@@ -35,6 +35,10 @@ use tokio::task::JoinHandle;
 /// How long to wait for in-flight requests after the wrapped command exits.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
+/// The largest control-call body read (`/_retake/`); control bodies are a few hundred
+/// bytes. Provider-bound bodies have no limit.
+const CONTROL_BODY_LIMIT: usize = 1024 * 1024;
+
 /// Upstream base URLs, without trailing slash.
 #[derive(Debug, Clone)]
 pub struct Upstreams {
@@ -215,19 +219,14 @@ async fn handle(
     // Every connection comes through `BreakableListener` (see `Proxy::start`).
     debug_assert!(breaker.is_some(), "connection without a breaker");
 
+    if parts.uri.path().starts_with("/_retake/") {
+        return control_call(&state, &parts, body).await;
+    }
+    // Provider-bound bodies have no limit: an upload is as large as the provider allows.
     let body = match axum::body::to_bytes(body, usize::MAX).await {
         Ok(b) => b,
-        Err(e) => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "retake_bad_request",
-                &format!("could not read request body: {e}"),
-            );
-        }
+        Err(e) => return unreadable_body(&e),
     };
-    if parts.uri.path().starts_with("/_retake/") {
-        return control::handle(&state.takes, &parts, &body).await;
-    }
 
     let Some((provider, path)) = route(parts.uri.path()) else {
         return error_response(
@@ -751,6 +750,56 @@ fn upstream_error(
     )
 }
 
+/// A call under `/_retake/`: refused without the run's token before its body is read,
+/// and refused with 413 once the body passes [`CONTROL_BODY_LIMIT`], so a local process
+/// cannot make the proxy buffer an unbounded body.
+async fn control_call(
+    state: &ProxyState,
+    parts: &axum::http::request::Parts,
+    body: Body,
+) -> axum::response::Response {
+    use futures_util::StreamExt;
+    if let Some(refused) = control::unauthorized(&state.takes, parts) {
+        return refused;
+    }
+    let too_large = || {
+        error_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "retake_bad_request",
+            &format!("control call bodies are limited to {CONTROL_BODY_LIMIT} bytes"),
+        )
+    };
+    let announced = parts
+        .headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if announced.is_some_and(|n| n > CONTROL_BODY_LIMIT as u64) {
+        return too_large();
+    }
+    let mut read = Vec::new();
+    let mut frames = body.into_data_stream();
+    while let Some(frame) = frames.next().await {
+        let frame = match frame {
+            Ok(f) => f,
+            Err(e) => return unreadable_body(&e),
+        };
+        if read.len() + frame.len() > CONTROL_BODY_LIMIT {
+            return too_large();
+        }
+        read.extend_from_slice(&frame);
+    }
+    control::handle(&state.takes, parts, &read).await
+}
+
+fn unreadable_body(e: &axum::Error) -> axum::response::Response {
+    error_response(
+        StatusCode::BAD_REQUEST,
+        "retake_bad_request",
+        &format!("could not read request body: {e}"),
+    )
+}
+
 fn internal_error(message: &str) -> axum::response::Response {
     eprintln!("retake: internal error: {message}");
     error_response(
@@ -780,6 +829,95 @@ fn error_response(status: StatusCode, error_type: &str, message: &str) -> axum::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A replay proxy with no takes, whose control token is `token`.
+    async fn control_proxy(token: &str) -> (Proxy, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = Arc::new(Policy::builtin());
+        let backends = crate::app::Backends::production(Arc::clone(&policy), dir.path());
+        let takes = Takes::new(
+            control::Kind::Replay {
+                store: backends.store,
+                matcher: backends.matcher,
+                allow_failed: false,
+            },
+            dir.path().to_owned(),
+            Sink::Replay {
+                matcher: None,
+                missing: "no take".into(),
+            },
+            Duration::from_secs(1),
+            token.to_owned(),
+        );
+        let mode = Mode::Replay {
+            pacing: crate::stream::Pacing::Instant,
+            verbose: false,
+        };
+        let state = Arc::new(ProxyState::new(mode, Arc::new(takes), policy));
+        (Proxy::start(state).await.unwrap(), dir)
+    }
+
+    /// Sends `head` and then `body` (and nothing more, the request may stay unfinished)
+    /// to `proxy`, and returns the response's status line. The 30 s bound only turns a
+    /// proxy that never answers into a failure; a passing run never waits on it.
+    async fn status_line(proxy: &Proxy, head: &str, body: &[u8]) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut conn = tokio::net::TcpStream::connect(proxy.addr()).await.unwrap();
+        conn.write_all(head.as_bytes()).await.unwrap();
+        conn.write_all(body).await.unwrap();
+        let mut got = Vec::new();
+        let read = async {
+            let mut buf = [0u8; 1024];
+            while !got.windows(2).any(|w| w == b"\r\n") {
+                let n = conn.read(&mut buf).await.unwrap();
+                assert!(n > 0, "closed without a response");
+                got.extend_from_slice(&buf[..n]);
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(30), read)
+            .await
+            .expect("no response while the request body is unfinished");
+        let text = String::from_utf8_lossy(&got);
+        text.lines().next().unwrap().to_owned()
+    }
+
+    #[tokio::test]
+    async fn control_calls_are_authorized_before_their_body_is_read() {
+        let (proxy, _dir) = control_proxy("right").await;
+        // Announces a 1 GB body and sends one byte of it.
+        let head = "POST /_retake/test/begin HTTP/1.1\r\nhost: x\r\n\
+                    authorization: Bearer wrong\r\ncontent-type: application/json\r\n\
+                    content-length: 1000000000\r\n\r\n";
+        assert_eq!(
+            status_line(&proxy, head, b"{").await,
+            "HTTP/1.1 401 Unauthorized"
+        );
+    }
+
+    #[tokio::test]
+    async fn control_bodies_are_capped() {
+        let (proxy, _dir) = control_proxy("right").await;
+        // Announced too large: refused before any of it is read.
+        let head = "POST /_retake/test/begin HTTP/1.1\r\nhost: x\r\n\
+                    authorization: Bearer right\r\ncontent-type: application/json\r\n\
+                    content-length: 1048577\r\n\r\n";
+        assert_eq!(
+            status_line(&proxy, head, b"{").await,
+            "HTTP/1.1 413 Payload Too Large"
+        );
+        // Chunked, with no length announced: refused once it passes the cap. The final
+        // chunk is never sent.
+        let head = "POST /_retake/test/begin HTTP/1.1\r\nhost: x\r\n\
+                    authorization: Bearer right\r\ncontent-type: application/json\r\n\
+                    transfer-encoding: chunked\r\n\r\n";
+        let mut body = format!("{:x}\r\n", CONTROL_BODY_LIMIT + 1).into_bytes();
+        body.extend(std::iter::repeat_n(b' ', CONTROL_BODY_LIMIT + 1));
+        body.extend_from_slice(b"\r\n");
+        assert_eq!(
+            status_line(&proxy, head, &body).await,
+            "HTTP/1.1 413 Payload Too Large"
+        );
+    }
 
     #[test]
     fn routes_provider_prefixes() {

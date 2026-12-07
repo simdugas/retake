@@ -1047,19 +1047,27 @@ fn parse<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Refusal> {
         .map_err(|e| Refusal(400, "retake_bad_request", format!("invalid body: {e}")))
 }
 
+/// The 401 for a control call without the run's token, or `None` when it has it. The
+/// proxy checks it before reading the body.
+pub fn unauthorized(takes: &Takes, parts: &axum::http::request::Parts) -> Option<HttpResponse> {
+    let header = parts.headers.get(axum::http::header::AUTHORIZATION);
+    (!bearer_matches(header.map(|v| v.as_bytes()), &takes.token)).then(|| {
+        refusal_response(Refusal(
+            401,
+            "retake_unauthorized",
+            "control calls need `Authorization: Bearer $RETAKE_TOKEN`".into(),
+        ))
+    })
+}
+
 /// Serves a request under `/_retake/` (ADR 0006 items 1–9).
 pub async fn handle(
     takes: &Arc<Takes>,
     parts: &axum::http::request::Parts,
     body: &[u8],
 ) -> HttpResponse {
-    let header = parts.headers.get(axum::http::header::AUTHORIZATION);
-    if !bearer_matches(header.map(|v| v.as_bytes()), &takes.token) {
-        return refusal_response(Refusal(
-            401,
-            "retake_unauthorized",
-            "control calls need `Authorization: Bearer $RETAKE_TOKEN`".into(),
-        ));
+    if let Some(refused) = unauthorized(takes, parts) {
+        return refused;
     }
     let method = parts.method.as_str();
     let result = match (method, parts.uri.path()) {
