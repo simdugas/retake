@@ -167,6 +167,7 @@ authenticated.
   leaked background tasks become visible.
 - Negative: a protocol to maintain and version across several plugin languages; a hung
   proxy fails tests after the timeout; record runs are slower by one round trip per test.
-- Follow-ups: outcomes beyond `passed`/`failed` (skipped, expected failure); final name of
-  the test-ID header; environment variable names; JSON schemas for each message; a
-  conformance suite that every plugin must pass.
+- Follow-ups: JSON schemas for each message; a conformance suite that every plugin must
+  pass. Settled since: outcomes beyond `passed` and `failed` (`skipped`, and an expected
+  failure mapped to `failed`, item 9), the test-ID header's name (`X-Retake-Test`, item
+  10), and the environment variable names (`RETAKE_URL`, `RETAKE_TOKEN`, item 2).
