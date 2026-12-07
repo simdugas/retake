@@ -1,7 +1,7 @@
 # gitleaks configuration: the default rules, plus an allow-list for the deliberately fake
-# secrets that Retake's redaction tests use. Each entry is the exact fake value, so any other
+# secrets that Retake's tests use. Each entry is the exact fake value, so any other
 # secret, in these files or elsewhere, is still reported.
-# Run: gitleaks git .   (all history)   or   gitleaks dir .   (working tree)
+# Run: gitleaks git .   (all history; CI does)   or   gitleaks dir .   (working tree)
 
 [extend]
 useDefault = true
@@ -21,3 +21,7 @@ regexes = ['''-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC''']
 [[allowlists]]
 description = "Fake bearer token in the CLI header tests"
 regexes = ['''tok-SECRET''']
+
+[[allowlists]]
+description = "Fake control token in the bearer comparison tests"
+regexes = ['''0123456789abcdef0123456789abcdef''']
