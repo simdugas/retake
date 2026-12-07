@@ -145,6 +145,10 @@ impl RecordContext {
 ///
 /// A write error is reported once; the recorder then stops writing, the stream is left
 /// unfinished in the take (readers drop it) and the client still gets every byte.
+///
+/// Writes run on the blocking pool, one at a time. The recorder can be dropped (the
+/// client went away) while one is still queued there; it then still runs, and `Drop`
+/// waits for it and ends the stream after it, never before (ADR 0004 item 6).
 pub struct StreamRecorder {
     ctx: RecordContext,
     id: StreamId,
@@ -156,6 +160,58 @@ pub struct StreamRecorder {
     stage: Box<dyn EventStage>,
     /// `stream_end` was written, or writing failed: nothing more to do.
     done: bool,
+    writes: Arc<Writes>,
+    /// The write in progress ends the stream with this outcome.
+    ending: Option<StreamOutcome>,
+}
+
+/// The state of a recorder's write on the blocking pool.
+#[derive(Default)]
+struct Writes {
+    slot: std::sync::Mutex<WriteSlot>,
+    landed: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct WriteSlot {
+    running: bool,
+    /// The result of the last write, until someone takes it.
+    result: Option<anyhow::Result<()>>,
+}
+
+impl Writes {
+    fn slot(&self) -> std::sync::MutexGuard<'_, WriteSlot> {
+        self.slot.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Waits until no write is running; returns the last write's result if nobody
+    /// took it yet.
+    fn wait(&self) -> Option<anyhow::Result<()>> {
+        let mut slot = self.slot();
+        while slot.running {
+            slot = self.landed.wait(slot).unwrap_or_else(|e| e.into_inner());
+        }
+        slot.result.take()
+    }
+}
+
+/// Hands a write's result to its [`Writes`] when dropped: after the write ran, or
+/// without it if it panicked or the blocking pool dropped it unrun (runtime shutdown),
+/// so that nobody waits for it forever.
+struct Landing(Arc<Writes>, Option<anyhow::Result<()>>);
+
+impl Drop for Landing {
+    fn drop(&mut self) {
+        let result = self.1.take().unwrap_or_else(|| {
+            Err(anyhow::anyhow!(
+                "the write did not run to the end (take writer panicked or shutting down)"
+            ))
+        });
+        let mut slot = self.0.slot();
+        slot.running = false;
+        slot.result = Some(result);
+        self.0.landed.notify_all();
+    }
 }
 
 impl StreamRecorder {
@@ -187,6 +243,8 @@ impl StreamRecorder {
                 parser: SseParser::new(),
                 stage,
                 done: false,
+                writes: Arc::default(),
+                ending: None,
             }),
             Err(e) => {
                 report_write_error(&ctx.state, &what, &e);
@@ -217,17 +275,38 @@ impl StreamRecorder {
             return;
         }
         let id = self.id;
-        let result = with_writer(&self.ctx.writer, move |w| {
-            ready.iter().try_for_each(|e| w.append_event(id, e))
-        })
-        .await;
+        let result = self
+            .write(move |w| ready.iter().try_for_each(|e| w.append_event(id, e)))
+            .await;
         self.check(result);
+    }
+
+    /// Runs `f` on the take writer on the blocking pool. If this future is dropped
+    /// first, `f` still runs, and `Drop` takes its result.
+    async fn write(
+        &mut self,
+        f: impl FnOnce(&mut dyn TakeWriter) -> anyhow::Result<()> + Send + 'static,
+    ) -> anyhow::Result<()> {
+        self.writes.slot().running = true;
+        // Moved into the task, so it lands even if the task is dropped unrun.
+        let landing = Landing(Arc::clone(&self.writes), None);
+        let writer = Arc::clone(&self.ctx.writer);
+        let task = tokio::task::spawn_blocking(move || {
+            let mut landing = landing;
+            landing.1 = Some(write_now(&writer, f));
+        });
+        let _ = task.await; // a panic lands as an error
+        self.writes
+            .wait()
+            .unwrap_or_else(|| Err(anyhow::anyhow!("the write's result was lost")))
     }
 
     /// Ends the stream with `outcome`: flushes the stage and appends `stream_end`.
     pub async fn end(&mut self, outcome: StreamOutcome) {
         if let Some(write) = self.prepare_end(outcome) {
-            let result = with_writer(&self.ctx.writer, write).await;
+            self.ending = Some(outcome);
+            let result = self.write(write).await;
+            self.ending = None;
             if let Some(observed) = self.finish(result, outcome) {
                 self.ctx.track(observed).await;
             }
@@ -306,7 +385,26 @@ impl Drop for StreamRecorder {
     /// the proxy is shutting down). Runs inside the async runtime, so it writes
     /// synchronously; it is one short append.
     fn drop(&mut self) {
-        if self.done || self.ctx.state.abandoned.load(Ordering::SeqCst) {
+        if self.ctx.state.abandoned.load(Ordering::SeqCst) {
+            return;
+        }
+        // A write may still be queued, its future dropped with the body: it holds events
+        // (perhaps ones the client already has) or the stream's end. Wait for it, so the
+        // end is written after it; this blocks for one write at most.
+        if let Some(result) = self.writes.wait() {
+            match self.ending.take() {
+                Some(outcome) => {
+                    if let Some(observed) = self.finish(result, outcome) {
+                        self.ctx.track_sync(observed);
+                    }
+                    return;
+                }
+                None => {
+                    self.check(result);
+                }
+            }
+        }
+        if self.done {
             return;
         }
         let outcome = StreamOutcome::ClientClosed;
@@ -357,17 +455,23 @@ pub async fn with_writer<T: Send + 'static>(
     f: impl FnOnce(&mut dyn TakeWriter) -> anyhow::Result<T> + Send + 'static,
 ) -> anyhow::Result<T> {
     let writer = Arc::clone(writer);
-    tokio::task::spawn_blocking(move || {
-        let mut guard = writer
-            .lock()
-            .map_err(|_| anyhow::anyhow!("take writer is unusable after an earlier panic"))?;
-        match guard.as_mut() {
-            Some(w) => f(w.as_mut()),
-            None => Err(TakeClosed.into()),
-        }
-    })
-    .await
-    .unwrap_or_else(|e| Err(anyhow::anyhow!("take writer panicked: {e}")))
+    tokio::task::spawn_blocking(move || write_now(&writer, f))
+        .await
+        .unwrap_or_else(|e| Err(anyhow::anyhow!("take writer panicked: {e}")))
+}
+
+/// Runs `f` on the take writer, on this thread.
+fn write_now<T>(
+    writer: &SharedWriter,
+    f: impl FnOnce(&mut dyn TakeWriter) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let mut guard = writer
+        .lock()
+        .map_err(|_| anyhow::anyhow!("take writer is unusable after an earlier panic"))?;
+    match guard.as_mut() {
+        Some(w) => f(w.as_mut()),
+        None => Err(TakeClosed.into()),
+    }
 }
 
 /// How fast replay serves a recorded stream's events (ADR 0004 item 4).
@@ -679,5 +783,153 @@ mod tests {
             );
             assert_eq!(body, expected.as_bytes(), "{outcome:?}");
         }
+    }
+
+    /// A recorder writing a real JSONL take at `dir/_main.take` (with its redacting
+    /// stage), and the path of the file being written.
+    fn jsonl_recorder_context(dir: &std::path::Path) -> (RecordContext, std::path::PathBuf) {
+        use crate::control::{Kind, Sink, Takes};
+        use crate::take::{TakeHeader, TakeStore, jsonl::JsonlTakeStore};
+        let policy = Arc::new(crate::redact::policy::Policy::builtin());
+        let store = Arc::new(JsonlTakeStore::new(Arc::clone(&policy)));
+        let path = dir.join("_main.take");
+        let header = TakeHeader::new(std::time::SystemTime::now(), None);
+        let writer: SharedWriter = Arc::new(std::sync::Mutex::new(Some(
+            store.create(&path, &header).unwrap(),
+        )));
+        let sink = Sink::Record {
+            writer: Arc::clone(&writer),
+            errors: None,
+        };
+        let kind = Kind::Record {
+            store,
+            allow_errors: true,
+            keep_failed: false,
+        };
+        let takes = Takes::new(
+            kind,
+            dir.to_owned(),
+            sink,
+            Duration::from_secs(1),
+            "t".into(),
+        );
+        let mode = crate::proxy::Mode::Replay {
+            pacing: Pacing::Instant,
+            verbose: false,
+        };
+        let state = Arc::new(ProxyState::new(mode, Arc::new(takes), policy));
+        let ctx = RecordContext {
+            writer,
+            state,
+            errors: None,
+        };
+        (ctx, dir.join("_main.take.partial"))
+    }
+
+    /// Records `first` (written at once), then queues `last(recorder)` behind a busy
+    /// one-thread blocking pool, as on a loaded machine, and drops it there: the client
+    /// went away and the body holding the recorder is dropped. Returns the event names
+    /// and `stream_end` outcomes in the take.
+    fn drop_while_queued<F, Fut>(first: &'static [u8], last: F) -> (Vec<String>, Vec<String>)
+    where
+        F: FnOnce(StreamRecorder) -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (ctx, partial) = jsonl_recorder_context(dir.path());
+        rt.block_on(async move {
+            let request = Request {
+                provider: crate::exchange::Provider::Anthropic,
+                method: "POST".into(),
+                path: "/v1/messages".into(),
+                query: None,
+                headers: Vec::new(),
+                body: bytes::Bytes::from_static(b"{}"),
+            };
+            let started = Instant::now();
+            let mut recorder = StreamRecorder::begin(ctx, request, 200, Vec::new(), started)
+                .await
+                .unwrap();
+            recorder.chunk(first).await;
+
+            // Occupy the only blocking thread, so the next write waits in the queue.
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            let (gate_tx, gate_rx) = std::sync::mpsc::channel::<()>();
+            let busy = tokio::task::spawn_blocking(move || {
+                started_tx.send(()).unwrap();
+                let _ = gate_rx.recv();
+            });
+            started_rx.recv().unwrap();
+            let mut queued = Box::pin(last(recorder));
+            let timeout = tokio::time::timeout(Duration::from_millis(20), &mut queued);
+            assert!(timeout.await.is_err(), "the write is queued");
+            // Free the blocking thread a little later, from elsewhere: dropping the
+            // recorder may wait for its queued write.
+            let opener = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                gate_tx.send(()).unwrap();
+            });
+            drop(queued);
+            opener.join().unwrap();
+            busy.await.unwrap();
+            // Let anything still queued run.
+            tokio::task::spawn_blocking(|| ()).await.unwrap();
+        });
+
+        let text = std::fs::read_to_string(partial).unwrap();
+        eprintln!("{text}");
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let field = |kind: &str, name: &str| -> Vec<String> {
+            lines
+                .iter()
+                .filter(|l| l["type"] == kind)
+                .map(|l| l[name].as_str().unwrap().to_owned())
+                .collect()
+        };
+        (field("event", "event"), field("stream_end", "outcome"))
+    }
+
+    const START: &[u8] = b"event: message_start\ndata: {\"type\":\"message_start\"}\n\n";
+
+    /// A text delta, which the redacting stage holds back, and an error event behind it.
+    const DELTA_AND_ERROR: &[u8] = b"event: content_block_delta\ndata: {\"type\":\
+        \"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\
+        \"text\":\"Let me\"}}\n\nevent: error\ndata: {\"type\":\"error\"}\n\n";
+
+    /// The provider ended the stream, and the client went away while that end (with the
+    /// events the redacting stage held back) waited to be written: everything is
+    /// written, and the stream ends as the provider ended it (ADR 0004 item 6).
+    #[test]
+    fn a_recorder_dropped_while_its_end_is_queued_still_records_every_event() {
+        let (events, ends) = drop_while_queued(START, |mut recorder| async move {
+            recorder.chunk(DELTA_AND_ERROR).await;
+            recorder.end(StreamOutcome::Complete).await;
+        });
+        assert_eq!(events, ["message_start", "content_block_delta", "error"]);
+        assert_eq!(ends, ["complete"]);
+    }
+
+    /// The client went away while events were waiting to be written: they are written,
+    /// then the stream ends as closed by the client.
+    #[test]
+    fn a_recorder_dropped_while_events_are_queued_still_records_them() {
+        let (events, ends) = drop_while_queued(START, |mut recorder| async move {
+            recorder
+                .chunk(
+                    b"event: message_delta\ndata: {\"type\":\"message_delta\"}\n\n\
+                      event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+                )
+                .await;
+        });
+        assert_eq!(events, ["message_start", "message_delta", "message_stop"]);
+        assert_eq!(ends, ["client_closed"]);
     }
 }
