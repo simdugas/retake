@@ -33,7 +33,9 @@ table, also when the client closed the stream after it; the take stores the stre
 it was, event included.
 
 `--allow-errors` (`RETAKE_ALLOW_ERRORS`) applies to the whole run. With the pytest plugin,
-`@pytest.mark.retake(expect_errors=[429])` keeps the listed statuses for one test; see the
+`@pytest.mark.retake(expect_errors=[429])` keeps the listed statuses for one test, and
+error types name `error` events in a stream: `expect_errors=[529, "overloaded_error"]`
+keeps an overload whether it comes as a status or in the stream; see the
 plugin's [README](https://github.com/simdugas/retake/blob/main/python/pytest-retake/README.md#per-test-settings).
 
 Dropped and refused exchanges are listed in the recording summary. A refused recording's

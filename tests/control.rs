@@ -817,3 +817,47 @@ fn replay_warns_about_unfinished_streams_in_every_take() {
         );
     }
 }
+
+/// ADR 0006 item 7: `expect_errors` in `test/begin` takes error type names of `error`
+/// events in a stream as well as statuses; an expected type is kept, others still
+/// refuse.
+#[tokio::test(flavor = "multi_thread")]
+async fn expect_errors_accepts_error_type_names() {
+    let upstream = MockServer::start().await;
+    let sse = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\"}}\n\n\
+               event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n";
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream"))
+        .mount(&upstream)
+        .await;
+    let (_dir, takes, work) = work_dirs();
+    let script = r#"
+ctl hello /_retake/hello
+ctl b /_retake/v1/test/begin "{\"id\":\"t.py::test_x\",\"options\":{\"expect_errors\":$EXPECT}}"
+ask a t.py::test_x one
+end e t.py::test_x passed
+"#;
+    for (expect, kept) in [(r#"[529, "overloaded_error"]"#, true), ("[529]", false)] {
+        let mut cmd = retake("record", &takes, &work, script);
+        cmd.arg("--record-anthropic-url")
+            .arg(upstream.uri())
+            .env("EXPECT", expect);
+        let out = run(sh(&mut cmd));
+        let (status, b) = read(&work, "b");
+        assert_eq!(status, "200", "{expect}: {b}");
+        let (_, e) = read(&work, "e");
+        assert_eq!(out.status.success(), kept, "{expect}: {}", stderr(&out));
+        if kept {
+            assert_eq!(e["failures"], json!([]), "{expect}");
+            assert_eq!(e["result"], "recorded 1 exchange(s)");
+        } else {
+            assert!(
+                e["failures"]
+                    .to_string()
+                    .contains("overloaded_error in the stream"),
+                "{expect}: {e}"
+            );
+        }
+    }
+}

@@ -106,6 +106,16 @@ pub fn worse_error(seen: Option<String>, new: String) -> String {
     }
 }
 
+/// An error a test expects (`expect_errors` in `test/begin`, ADR 0006 item 7): a status
+/// such as `429`, or an error type of an `error` event in a stream such as
+/// `"overloaded_error"`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(untagged)]
+pub enum ExpectedError {
+    Status(u16),
+    Type(String),
+}
+
 /// What makes two requests "the same request" for retries: method, path, query and the
 /// canonical body (JSON parsed and re-serialized with sorted keys; other bodies as-is).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,6 +149,8 @@ pub struct Observed {
     pub class: ErrorClass,
     /// The response status, so statuses a test expects (`expect_errors`) are kept.
     pub status: u16,
+    /// The type of the stream's `error` event, which `expect_errors` can name instead.
+    pub error_type: Option<String>,
     /// For messages, e.g. `#2 POST /v1/messages (529)`.
     pub what: String,
 }
@@ -157,8 +169,8 @@ pub struct ErrorTracker {
     pending: Vec<Pending>,
     account: Vec<String>,
     dropped: Vec<String>,
-    /// Statuses kept as recorded (`expect_errors` in `test/begin`, ADR 0006 item 7).
-    expected: Vec<u16>,
+    /// Errors kept as recorded (`expect_errors` in `test/begin`, ADR 0006 item 7).
+    expected: Vec<ExpectedError>,
 }
 
 /// The tracker's conclusion at the end of the run.
@@ -175,22 +187,32 @@ impl ErrorTracker {
         ErrorTracker::default()
     }
 
-    /// A tracker that keeps responses with any of `statuses` as recorded, like
-    /// `--allow-errors` does for every status (ADR 0003 item 4).
-    pub fn expecting(statuses: Vec<u16>) -> ErrorTracker {
+    /// A tracker that keeps the `expected` errors as recorded, like `--allow-errors` does
+    /// for every error (ADR 0003 item 4).
+    pub fn expecting(expected: Vec<ExpectedError>) -> ErrorTracker {
         ErrorTracker {
-            expected: statuses,
+            expected,
             ..ErrorTracker::default()
         }
+    }
+
+    /// Whether the test expects `exchange`'s error: an `error` event in a stream by its
+    /// type, any other error by its status.
+    fn expects(&self, exchange: &Observed) -> bool {
+        self.expected
+            .iter()
+            .any(|e| match (e, &exchange.error_type) {
+                (ExpectedError::Type(want), Some(kind)) => want == kind,
+                (ExpectedError::Status(want), None) => *want == exchange.status,
+                _ => false,
+            })
     }
 
     /// Records a completed exchange. Returns the earlier transient errors it supersedes,
     /// which the caller marks dropped in the take.
     pub fn observe(&mut self, exchange: Observed) -> Vec<ExchangeId> {
         let class = match exchange.class {
-            ErrorClass::Account | ErrorClass::Transient
-                if self.expected.contains(&exchange.status) =>
-            {
+            ErrorClass::Account | ErrorClass::Transient if self.expects(&exchange) => {
                 ErrorClass::Kept
             }
             class => class,
@@ -285,6 +307,7 @@ mod tests {
                 ErrorClass::Success => 200,
                 ErrorClass::Kept => 400,
             },
+            error_type: None,
             what: format!("#{id}"),
         }
     }
@@ -452,12 +475,40 @@ mod tests {
 
     #[test]
     fn expected_statuses_are_kept() {
-        let mut t = ErrorTracker::expecting(vec![529, 401]);
+        use ExpectedError::Status;
+        let mut t = ErrorTracker::expecting(vec![Status(529), Status(401)]);
         t.observe(observed(0, "{}", ErrorClass::Transient));
         t.observe(observed(1, "{}", ErrorClass::Account));
         assert_eq!(t.verdict(), Verdict::default());
-        let mut t = ErrorTracker::expecting(vec![429]);
+        let mut t = ErrorTracker::expecting(vec![Status(429)]);
         t.observe(observed(0, "{}", ErrorClass::Transient));
         assert_eq!(t.verdict().refusals.len(), 1, "529 is not expected");
+    }
+
+    #[test]
+    fn expected_error_types_are_kept() {
+        let expected: Vec<ExpectedError> =
+            serde_json::from_str(r#"[529, "overloaded_error"]"#).unwrap();
+        let in_band = |id, kind: &str| Observed {
+            status: 200,
+            error_type: Some(kind.to_owned()),
+            ..observed(id, "{}", ErrorClass::Transient)
+        };
+        let mut t = ErrorTracker::expecting(expected);
+        t.observe(observed(0, "{}", ErrorClass::Transient));
+        t.observe(in_band(1, "overloaded_error"));
+        assert_eq!(t.verdict(), Verdict::default());
+        t.observe(in_band(2, "api_error"));
+        assert_eq!(
+            t.verdict().refusals,
+            ["transient error not retried successfully: #2"]
+        );
+        let mut t = ErrorTracker::expecting(vec![ExpectedError::Status(200)]);
+        t.observe(in_band(0, "overloaded_error"));
+        assert_eq!(
+            t.verdict().refusals.len(),
+            1,
+            "an error event is named by type"
+        );
     }
 }

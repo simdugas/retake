@@ -12,7 +12,7 @@ import pytest
 import pytest_retake
 from pytest_retake import _httpx
 from pytest_retake._protocol import RetakeError, encode_test_id, pick_version
-from pytest_retake.plugin import _outcome
+from pytest_retake.plugin import _marker_settings, _outcome
 
 
 def test_encodes_test_ids_as_ascii():
@@ -55,6 +55,12 @@ def report(when, outcome, xfail=False):
 )
 def test_outcome(phases, want):
     assert _outcome([report(*p) for p in phases]) == want
+
+
+def test_expect_errors_takes_statuses_and_error_type_names():
+    marker = SimpleNamespace(args=(), kwargs={"expect_errors": [529, "429", "overloaded_error"]})
+    item = SimpleNamespace(get_closest_marker=lambda name: marker)
+    assert _marker_settings(item) == (None, {"expect_errors": [529, 429, "overloaded_error"]})
 
 
 CLIENT_MODULES = [pytest.param(m, id=m) for m in _httpx.MODULES]

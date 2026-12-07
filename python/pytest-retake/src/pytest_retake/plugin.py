@@ -36,7 +36,8 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "retake(name=None, *, keep_failed=False, expect_errors=()): Retake settings for "
         "this test: an explicit take name (a /-separated path without .take, relative to "
-        "the takes directory), keeping its take if it fails, HTTP statuses to record as-is.",
+        "the takes directory), keeping its take if it fails, HTTP statuses and error "
+        "types of error events in a stream to record as-is.",
     )
     url = os.environ.get("RETAKE_URL", "").strip()
     if not url:
@@ -73,7 +74,11 @@ def _marker_settings(item: pytest.Item) -> tuple[str | None, dict[str, Any]]:
         options["keep_failed"] = True
     expect = marker.kwargs.get("expect_errors")
     if expect:
-        options["expect_errors"] = [int(s) for s in expect]
+        # Statuses (429, or "429") and error types of `error` events in a stream
+        # ("overloaded_error"), ADR 0006 item 7.
+        options["expect_errors"] = [
+            e if isinstance(e, str) and not e.strip().isdigit() else int(e) for e in expect
+        ]
     return name, options
 
 

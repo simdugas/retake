@@ -13,7 +13,7 @@
 //! `/_retake/v1/test/end`) is in [`handle`].
 
 use crate::dependents::Dependent;
-use crate::errors::{ErrorTracker, SharedErrors, Verdict};
+use crate::errors::{ErrorTracker, ExpectedError, SharedErrors, Verdict};
 use crate::finalize::{Pending, Step};
 use crate::matcher::{MatchStats, MatcherCtor, MatcherReport};
 use crate::naming;
@@ -337,7 +337,7 @@ impl Takes {
         &self,
         name: &Path,
         test_id: &str,
-        expect_errors: Vec<u16>,
+        expect_errors: Vec<ExpectedError>,
     ) -> Result<(Sink, Option<SystemTime>), Refusal> {
         let path = self.dir.join(name);
         let unusable = |e: anyhow::Error| {
@@ -454,9 +454,10 @@ pub struct BeginOptions {
     /// Keep this test's take even if it fails, like `--keep-failed`.
     #[serde(default)]
     pub keep_failed: bool,
-    /// Statuses recorded as-is instead of refusing or dropping them (ADR 0003 item 4).
+    /// Statuses, and error types of `error` events in a stream, recorded as-is instead of
+    /// refusing or dropping them (ADR 0003 item 4, ADR 0006 item 7).
     #[serde(default)]
-    pub expect_errors: Vec<u16>,
+    pub expect_errors: Vec<ExpectedError>,
 }
 
 /// Reply to `test/begin`.

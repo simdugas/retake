@@ -44,6 +44,7 @@ short hash.
 @pytest.mark.retake("refund/partial-half")  # explicit take name (no .take)
 @pytest.mark.retake(keep_failed=True)  # keep this test's take if it fails
 @pytest.mark.retake(expect_errors=[429])  # record real 429s and their retries
+@pytest.mark.retake(expect_errors=[529, "overloaded_error"])  # overloads, also in a stream
 def test_partial(): ...
 ```
 

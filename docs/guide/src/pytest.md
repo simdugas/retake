@@ -49,6 +49,10 @@ With the plugin:
   `test_refund.py/test_refund_amount/case-quarter.take`. IDs with unsafe characters, or
   too long, get a short hash. `@pytest.mark.retake("some/name")` sets a name explicitly.
   The full test ID is in the take's header.
+- `@pytest.mark.retake(expect_errors=[...])` records the listed errors as they are
+  instead of refusing or dropping them: statuses such as `429`, and error types of
+  `error` events in a stream such as `"overloaded_error"` (see
+  [Errors while recording](recording-errors.md)).
 - A test that fails while recording leaves its previous take in place; the new
   recording is discarded. `--keep-failed` keeps it, marked `"outcome":"failed"` in the
   footer, and replay refuses such a take unless `--allow-failed` is given.
