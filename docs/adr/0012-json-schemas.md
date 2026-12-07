@@ -50,8 +50,9 @@ written by people and scripts.
    output versions. `retake.toml` has a single schema that changes with the release rule in
    ADR 0011 #6–7.
 
-7. **Editor support for `retake.toml`**: the README shows how to associate the schema
-   (e.g. a Taplo directive or settings entry), so editors autocomplete and validate it.
+7. **Editor support for `retake.toml`**: the guide (its JSON Schemas page) shows how to
+   associate the schema (e.g. a Taplo directive or settings entry), so editors
+   autocomplete and validate it.
 
 ## Alternatives considered
 
@@ -73,5 +74,5 @@ written by people and scripts.
   can build on; `retake.toml` gets editor completion; CI catches schema drift.
 - Negative: four schemas to maintain by hand; cross-line rules live in prose and code rather
   than in the schema.
-- Follow-ups: the stable `$id` host (e.g. a documentation site or a tagged repository URL)
-  is chosen at release.
+- Follow-ups: none. The stable `$id` host is the documentation site on GitHub Pages
+  (ADR 0013 #5), e.g. `https://simdugas.github.io/retake/schema/take-v1.schema.json`.
