@@ -29,7 +29,8 @@ way, the test fails and the run exits non-zero.
 
 A stream can report an error in the middle, as an `error` event after the `200` status
 (the provider's overload is the common case). The event's error type decides, as in the
-table; the take stores the stream as it was, event included.
+table, also when the client closed the stream after it; the take stores the stream as
+it was, event included.
 
 `--allow-errors` (`RETAKE_ALLOW_ERRORS`) applies to the whole run. With the pytest plugin,
 `@pytest.mark.retake(expect_errors=[429])` keeps the listed statuses for one test; see the

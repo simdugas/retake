@@ -51,9 +51,9 @@ pub fn classify(
     stream: Option<StreamOutcome>,
     error_type: Option<&str>,
 ) -> ErrorClass {
-    if let Some(kind) = error_type
-        && stream != Some(StreamOutcome::ClientClosed)
-    {
+    // The error event decides, also when the client then closed the stream: the error
+    // is what the provider answered.
+    if let Some(kind) = error_type {
         return error_type_class(kind);
     }
     match (status, stream) {
@@ -334,7 +334,7 @@ mod tests {
             ("not_found_error", Kept),
             ("request_too_large", Kept),
         ] {
-            for outcome in [Complete, UpstreamError] {
+            for outcome in [Complete, UpstreamError, ClientClosed] {
                 assert_eq!(classify(200, Some(outcome), Some(kind)), want, "{kind}");
             }
         }

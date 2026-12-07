@@ -924,3 +924,55 @@ async fn an_in_band_overload_does_not_resolve_an_earlier_529() {
         "{err}"
     );
 }
+
+/// ADR 0003 item 4: the error event decides the class even when the client then closed
+/// the stream. The client is killed once it has the error event; the upstream then sends
+/// more, so the proxy finds the client gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_error_event_decides_even_when_the_client_then_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    let gate = Arc::new(Notify::new());
+    let mut script = vec![
+        send(MESSAGE_START),
+        send(OVERLOADED),
+        Step::Wait(Arc::clone(&gate)),
+    ];
+    script.extend((0..500).flat_map(|_| [send(PING), sleep(10)]));
+    let upstream = SseUpstream::start(script).await;
+    let d = dir.path();
+    let rec = d.join("rec.sse");
+    let curl = stream_post(&rec);
+    let curl = curl.split(" > ").next().unwrap();
+    let script = format!(
+        "cd '{d}'\n{curl} > /dev/null &\npid=$!\n\
+         until grep -q overloaded_error '{rec}' 2>/dev/null; do sleep 0.01; done\n\
+         kill $pid\ntouch killed\nuntil [ -e done ]; do sleep 0.01; done\n",
+        d = d.display(),
+        rec = rec.display(),
+    );
+    let mut child = record_cmd(&takes, &upstream.uri, &script)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for(&mut child, "the client to be killed", || {
+        d.join("killed").exists()
+    });
+    gate.notify_one();
+    let partial = takes.join("_main.take.partial");
+    wait_for(&mut child, "the proxy to find the client gone", || {
+        std::fs::read_to_string(&partial).is_ok_and(|t| t.contains("client_closed"))
+    });
+    std::fs::write(d.join("done"), "").unwrap();
+    let out = child.wait_with_output().unwrap();
+    let err = stderr(&out);
+    eprintln!("{err}");
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains(
+            "transient error not retried successfully: #0 POST /v1/messages (stream closed \
+             by the client, overloaded_error in the stream)"
+        ),
+        "{err}"
+    );
+}
