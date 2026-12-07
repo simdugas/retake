@@ -1711,6 +1711,7 @@ dependencies = [
  "clap",
  "flate2",
  "futures-util",
+ "getrandom 0.4.3",
  "jsonschema",
  "libc",
  "regex",

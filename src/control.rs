@@ -157,25 +157,31 @@ pub struct Takes {
     deferred: Option<Vec<Dependent>>,
 }
 
-/// A fresh per-run token: 128 bits from two randomly seeded std hashers (the standard
-/// library seeds them from the OS). It only has to be unguessable by other local users
-/// for the length of one run.
+/// A fresh per-run token: 128 bits from the operating system's CSPRNG, in hex. It is the
+/// only authentication of the control endpoints (ADR 0006 item 3).
 pub fn new_token() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let mut out = String::with_capacity(32);
-    for salt in 0..2u8 {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u8(salt);
-        h.write_u128(
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0),
-        );
-        h.write_u32(std::process::id());
-        out.push_str(&format!("{:016x}", h.finish()));
+    let mut bytes = [0u8; 16];
+    // The OS generator does not fail on supported platforms once the process runs; if
+    // it does, no run can be authenticated, so stop.
+    getrandom::fill(&mut bytes).expect("the operating system's random number generator failed");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Whether `header` is `Bearer <token>`, compared in constant time: how long the check
+/// takes does not depend on how much of the token a caller guessed.
+fn bearer_matches(header: Option<&[u8]>, token: &str) -> bool {
+    let Some(header) = header else {
+        return false;
+    };
+    let expected = format!("Bearer {token}");
+    if header.len() != expected.len() {
+        return false;
     }
-    out
+    let diff = header
+        .iter()
+        .zip(expected.as_bytes())
+        .fold(0u8, |acc, (a, b)| acc | (a ^ b));
+    std::hint::black_box(diff) == 0
 }
 
 /// Decodes the test-ID header: the test ID as UTF-8 with `%XX` escapes (plugins escape
@@ -1047,12 +1053,8 @@ pub async fn handle(
     parts: &axum::http::request::Parts,
     body: &[u8],
 ) -> HttpResponse {
-    let expected = format!("Bearer {}", takes.token);
-    let authorized = parts
-        .headers
-        .get(axum::http::header::AUTHORIZATION)
-        .is_some_and(|v| v.as_bytes() == expected.as_bytes());
-    if !authorized {
+    let header = parts.headers.get(axum::http::header::AUTHORIZATION);
+    if !bearer_matches(header.map(|v| v.as_bytes()), &takes.token) {
         return refusal_response(Refusal(
             401,
             "retake_unauthorized",
@@ -1125,9 +1127,30 @@ mod tests {
 
     #[test]
     fn tokens_are_long_and_fresh() {
-        let (a, b) = (new_token(), new_token());
-        assert_eq!(a.len(), 32);
-        assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
-        assert_ne!(a, b);
+        let tokens: std::collections::HashSet<String> = (0..1000).map(|_| new_token()).collect();
+        assert_eq!(tokens.len(), 1000);
+        for t in &tokens {
+            assert_eq!(t.len(), 32);
+            assert!(t.bytes().all(|c| c.is_ascii_hexdigit()), "{t}");
+        }
+    }
+
+    #[test]
+    fn bearer_must_match_exactly() {
+        let token = "retake-test-token-not-real";
+        let ok = format!("Bearer {token}");
+        assert!(bearer_matches(Some(ok.as_bytes()), token));
+        assert!(!bearer_matches(None, token));
+        for bad in [
+            String::new(),
+            "Bearer ".to_owned(),
+            ok[..ok.len() - 1].to_owned(),
+            format!("{ok}l"),
+            format!("{}L", &ok[..ok.len() - 1]),
+            format!("bearer {token}"),
+            token.to_owned(),
+        ] {
+            assert!(!bearer_matches(Some(bad.as_bytes()), token), "{bad:?}");
+        }
     }
 }

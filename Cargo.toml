@@ -41,6 +41,9 @@ brotli-decompressor = "6"
 clap = { version = "4", features = ["derive", "env"] }
 flate2 = "1"
 futures-util = { version = "0.3", default-features = false }
+# The control token (ADR 0006 item 3) comes from the OS CSPRNG. Already in the tree
+# through jsonschema (ahash).
+getrandom = "0.4.3"
 # `retake check` validates takes against schema/ (ADR 0012 item 1). No HTTP or file
 # resolution: the schemas are embedded and self-contained.
 jsonschema = { version = "0.64", default-features = false, features = ["arbitrary-precision"] }
