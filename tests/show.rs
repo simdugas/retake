@@ -183,6 +183,31 @@ fn interrupted_streams_and_retries() {
     );
 }
 
+/// Non-streamed error responses, each with how recording classifies it: by its status
+/// and its body's error type, the stricter winning.
+#[test]
+fn error_bodies_are_classified() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut records = Vec::new();
+    for (n, status, kind) in [
+        (0, 400, "billing_error"),
+        (1, 400, "overloaded_error"),
+        (2, 401, "invalid_request_error"),
+        (3, 529, "overloaded_error"),
+        (4, 400, "invalid_request_error"),
+    ] {
+        records.push(request(n, kind, false));
+        records.push(json!({"type": "response", "exchange": n, "status": status,
+            "headers": [], "body": {"type": "error", "error": {"type": kind, "message": "m"}}}));
+    }
+    records.push(json!({"type": "footer", "outcome": "passed"}));
+    let target = write_take(dir.path(), "errors.take", &records);
+    snapshot(
+        "error_bodies",
+        &render(&load(&target, now()).unwrap(), &Options::default()),
+    );
+}
+
 /// Blob and withheld content (as references, a missing blob marked), decoded text
 /// documents, text and multipart bodies, long text and thinking, and an earlier history.
 #[test]

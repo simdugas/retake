@@ -37,7 +37,7 @@ edge.take
    dropped: retried by #4, not replayed
    user
      rate limited
-   error rate_limit_error: Slow down
+   error rate_limit_error: Slow down (a transient error)
 
 #4 POST /v1/messages -> 200
    model claude-test, anthropic-version 2026-10-21

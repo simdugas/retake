@@ -60,11 +60,15 @@ For each exchange, numbered as in the take file:
   messages after the last assistant turn that the request answers. The earlier messages
   repeat what the previous exchanges showed;
 - the reply: its text, tool calls (name and input as compact JSON), tool results,
-  thinking, the stop reason, and token usage. An API error shows its type and message;
+  thinking, the stop reason, and token usage. An API error shows its type, its message,
+  and how recording classifies it by its status and error type (see
+  [Errors while recording](recording-errors.md)): `an account error`, `a transient
+  error`, or `a request error, kept`, noting the status's own class when the error type
+  made it stricter;
 - for a stream, the reply assembled from its events, the number of events, and how the
   stream ended: `complete`, `upstream_error` (the provider connection failed; an `error`
-  event the provider sent is shown), `client_closed`, or `unfinished` (still in flight
-  when the recording stopped);
+  event the provider sent is shown, with how recording classifies its type),
+  `client_closed`, or `unfinished` (still in flight when the recording stopped);
 - exchanges that replay skips: those dropped for a successful retry, streams that never
   ended, and a request without a response;
 - other bodies as compact JSON or text. Images, documents, and files stored in a blob or

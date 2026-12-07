@@ -561,3 +561,67 @@ fn check_warns_about_error_events_that_recording_now_refuses() {
     let report = json_output(&out, retake::schema::check_v1());
     assert_eq!(report["warnings"], 2);
 }
+
+/// A non-streamed exchange answered with `status` and an error body of `kind`.
+fn error_body(n: usize, status: u16, kind: &str) -> String {
+    let request = json!({"type": "request", "exchange": n, "provider": "anthropic",
+        "method": "POST", "path": "/v1/messages", "headers": [],
+        "body": {"model": "claude-test", "messages": [{"role": "user", "content": "hi"}]}});
+    let response = json!({"type": "response", "exchange": n, "status": status, "headers": [],
+        "body": {"type": "error", "error": {"type": kind, "message": "m"}}});
+    format!("{request}\n{response}\n")
+}
+
+/// ADR 0003 item 4: takes recorded before non-streamed error bodies were classified by
+/// their `error.type` may hold one that makes the exchange transient or account where its
+/// status alone did not; `retake check` warns about them, never fails, and stays quiet
+/// when the status already decided, about kept request errors, and about dropped
+/// exchanges.
+#[test]
+fn check_warns_about_error_bodies_that_recording_now_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    write(
+        &takes,
+        "_main.take",
+        &format!(
+            "{}\n{}{}{}{}{}{}{}{{\"type\":\"dropped\",\"exchange\":5,\"retried_by\":6}}\n\
+             {{\"type\":\"footer\",\"run_exit\":0}}\n",
+            header("_main", current()),
+            error_body(0, 400, "billing_error"),
+            error_body(1, 400, "overloaded_error"),
+            error_body(2, 401, "invalid_request_error"),
+            error_body(3, 529, "overloaded_error"),
+            error_body(4, 400, "invalid_request_error"),
+            error_body(5, 400, "api_error"),
+            exchange(6, "hi", "ok"),
+        ),
+    );
+    let out = run(retake(dir.path())
+        .arg("check")
+        .arg("--takes-dir")
+        .arg(&takes));
+    let text = stdout(&out);
+    assert_eq!(out.status.code(), Some(0), "warnings only: {text}");
+    for expected in [
+        "/_main.take:3: warning: error_body: exchange 0 has a 400 response with error type \
+         billing_error, an account error (by its status alone, a request error)",
+        "/_main.take:5: warning: error_body: exchange 1 has a 400 response with error type \
+         overloaded_error, a transient error (by its status alone, a request error)",
+        "0 error(s), 2 warning(s)",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in\n{text}");
+    }
+    let out = run(retake(dir.path())
+        .args(["check", "--json", "--takes-dir"])
+        .arg(&takes));
+    let report = json_output(&out, retake::schema::check_v1());
+    assert_eq!(report["warnings"], 2);
+    let kinds: Vec<&Value> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| &f["kind"])
+        .collect();
+    assert_eq!(kinds, [&json!("error_body"), &json!("error_body")]);
+}

@@ -1,0 +1,38 @@
+errors.take
+  test      t.py::test_edge
+  recorded  2026-12-06T12:00:00.000Z (12h ago) by Retake 0.1.0
+  result    passed
+  stale     no
+  models    claude-test
+  exchanges 5
+  unscanned allowed for image/*; no part stored unscanned
+
+#0 POST /v1/messages -> 400
+   model claude-test, anthropic-version 2026-10-21
+   user
+     billing_error
+   error billing_error: m (an account error; by its status alone, a request error)
+
+#1 POST /v1/messages -> 400
+   model claude-test, anthropic-version 2026-10-21
+   user
+     overloaded_error
+   error overloaded_error: m (a transient error; by its status alone, a request error)
+
+#2 POST /v1/messages -> 401
+   model claude-test, anthropic-version 2026-10-21
+   user
+     invalid_request_error
+   error invalid_request_error: m (an account error)
+
+#3 POST /v1/messages -> 529
+   model claude-test, anthropic-version 2026-10-21
+   user
+     overloaded_error
+   error overloaded_error: m (a transient error)
+
+#4 POST /v1/messages -> 400
+   model claude-test, anthropic-version 2026-10-21
+   user
+     invalid_request_error
+   error invalid_request_error: m (a request error, kept)

@@ -557,9 +557,33 @@ fn render_exchange(out: &mut Out, e: &ExchangeView) {
         match &r.payload {
             Payload::Message(m) => message(out, m),
             Payload::Stream(s) => stream(out, s),
+            Payload::Error(err) => body_error(out, r.status, err),
             other => payload(out, 3, "response", other),
         }
     }
+}
+
+/// A non-streamed error response, with how recording classifies it (ADR 0003 item 4):
+/// by its status and its error type, the stricter winning.
+fn body_error(out: &mut Out, status: u16, e: &ApiError) {
+    use crate::errors::{ErrorClass, classify};
+    let kind = (status >= 400 && !e.kind.is_empty()).then_some(e.kind.as_str());
+    let by_status = classify(status, None, None);
+    let class = match classify(status, None, kind) {
+        ErrorClass::Success => return api_error(out, 3, e),
+        ErrorClass::Kept => "a request error, kept".to_owned(),
+        c if c != by_status => format!(
+            "{}; by its status alone, {}",
+            c.described(),
+            by_status.described()
+        ),
+        c => c.described().to_owned(),
+    };
+    let line = out.paint(
+        Style::Red,
+        &format!("error {}: {} ({class})", e.kind, e.message),
+    );
+    out.line(3, &line);
 }
 
 fn request(out: &mut Out, r: &MessagesRequest) {

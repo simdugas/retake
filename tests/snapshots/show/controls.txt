@@ -14,4 +14,4 @@ controls.take
    user
      hi	there\x1b]0;PWNED\x07\x0d\x1b]52;c;Y29weQ==\x07
      tool_use ev\x1b]0;PWNED\x07il {"key":"v\x9b2J\u001b[2J\u001b[H"}  toolu_1
-   error invalid_request_error: bad \x1b[2J\x1b[Hrequest\x08\x7f
+   error invalid_request_error: bad \x1b[2J\x1b[Hrequest\x08\x7f (a request error, kept)

@@ -14,9 +14,12 @@
 //!
 //! It also reports, as warnings: stray `.partial` files, takes recorded from failing or
 //! unfinished runs, streams that never ended, streams holding a transient or account
-//! `error` event (ADR 0003 item 4), and takes stale by Retake version (ADR 0010 item 4). Errors make it exit 1; warnings do not, unless `--fail-on-stale` applies to
+//! `error` event and non-streamed error responses whose body's error type makes them
+//! transient or account where their status alone did not (ADR 0003 item 4), and takes
+//! stale by Retake version (ADR 0010 item 4). Errors make it exit 1; warnings do not, unless `--fail-on-stale` applies to
 //! a stale take.
 
+use crate::errors::ErrorClass;
 use crate::exchange::ResponseBody;
 use crate::leftovers::{PARTIAL_SUFFIX, files_ending};
 use crate::matcher::content::ContentMatcher;
@@ -258,6 +261,17 @@ fn check_take(path: &Path, policy: &Arc<Policy>, blobs: &BlobDir, findings: &mut
         );
         add(Some(line), warn, "error_event", msg);
     }
+    // ADR 0003 item 4: recorded before non-streamed error bodies were classified.
+    for (line, exchange, status, kind, class, by_status) in error_bodies(&bytes) {
+        let msg = format!(
+            "exchange {exchange} has a {status} response with error type {kind}, {} (by its \
+             status alone, {}); recording now refuses it or drops it when retried; re-record \
+             the take, or keep such errors with expect_errors or --allow-errors",
+            class.described(),
+            by_status.described(),
+        );
+        add(Some(line), warn, "error_body", msg);
+    }
     if let Some(reason) = crate::staleness::by_version(take.header.retake_version.as_deref()) {
         add(None, warn, "stale", reason);
     }
@@ -335,14 +349,9 @@ fn lines_ok(
     ok
 }
 
-/// ADR 0012 item 5: a `response` follows its exchange's `request`, and a `dropped`
-/// record's `exchange` and `retried_by` name exchanges that exist (have a request
-/// somewhere in the take). The reader tolerates other orders; `retake check` does not.
-/// Returns (line, problem) pairs. Lines are already known to be valid records.
-/// The `error` events of exchanges not dropped whose type recording refuses or drops
-/// (account and transient errors), as (line, exchange, error type, class).
-fn error_events(bytes: &[u8]) -> Vec<(usize, u64, String, &'static str)> {
-    use crate::errors::{ErrorClass, error_type_class, stream_error};
+/// The records of a take that `exchange` names and that are not dropped, as (line,
+/// exchange, record). Lines are already known to be valid records.
+fn kept_records(bytes: &[u8]) -> Vec<(usize, u64, Value)> {
     let records: Vec<(usize, Value)> = bytes
         .split(|b| *b == b'\n')
         .enumerate()
@@ -354,11 +363,53 @@ fn error_events(bytes: &[u8]) -> Vec<(usize, u64, String, &'static str)> {
         .filter(|(_, v)| v["type"] == "dropped")
         .filter_map(|(_, v)| field(v, "exchange"))
         .collect();
+    records
+        .into_iter()
+        .filter(|(_, v)| v["type"] != "dropped")
+        .filter_map(|(line, v)| {
+            let exchange = field(&v, "exchange").filter(|e| !dropped.contains(e))?;
+            Some((line, exchange, v))
+        })
+        .collect()
+}
+
+/// The non-streamed error responses of exchanges not dropped whose body's error type
+/// makes recording refuse or drop them (account and transient errors) where their status
+/// alone did not, as (line, exchange, status, error type, class, class by status).
+fn error_bodies(bytes: &[u8]) -> Vec<(usize, u64, u16, String, ErrorClass, ErrorClass)> {
+    use crate::errors::{body_error, classify};
     let mut found = Vec::new();
-    for (line, v) in &records {
-        let Some(exchange) = field(v, "exchange").filter(|e| !dropped.contains(e)) else {
+    for (line, exchange, v) in kept_records(bytes) {
+        if v["type"] != "response" {
+            continue;
+        }
+        let Some(status) = v.get("status").and_then(Value::as_u64) else {
             continue;
         };
+        let Ok(status) = u16::try_from(status) else {
+            continue;
+        };
+        let Some(body) = v.get("body") else {
+            continue;
+        };
+        let Some(kind) = body_error(status, body.to_string().as_bytes()) else {
+            continue;
+        };
+        let class = classify(status, None, Some(&kind));
+        let by_status = classify(status, None, None);
+        if matches!(class, ErrorClass::Account | ErrorClass::Transient) && class != by_status {
+            found.push((line, exchange, status, kind, class, by_status));
+        }
+    }
+    found
+}
+
+/// The `error` events of exchanges not dropped whose type recording refuses or drops
+/// (account and transient errors), as (line, exchange, error type, class).
+fn error_events(bytes: &[u8]) -> Vec<(usize, u64, String, &'static str)> {
+    use crate::errors::{error_type_class, stream_error};
+    let mut found = Vec::new();
+    for (line, exchange, v) in kept_records(bytes) {
         if v["type"] != "event" {
             continue;
         }
@@ -375,11 +426,15 @@ fn error_events(bytes: &[u8]) -> Vec<(usize, u64, String, &'static str)> {
             ErrorClass::Transient => "a transient error",
             _ => continue,
         };
-        found.push((*line, exchange, kind, class));
+        found.push((line, exchange, kind, class));
     }
     found
 }
 
+/// ADR 0012 item 5: a `response` follows its exchange's `request`, and a `dropped`
+/// record's `exchange` and `retried_by` name exchanges that exist (have a request
+/// somewhere in the take). The reader tolerates other orders; `retake check` does not.
+/// Returns (line, problem) pairs. Lines are already known to be valid records.
 fn exchange_references(bytes: &[u8]) -> Vec<(usize, String)> {
     let records: Vec<(usize, Value)> = bytes
         .split(|b| *b == b'\n')

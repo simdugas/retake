@@ -48,6 +48,18 @@ pub enum ErrorClass {
     Account,
 }
 
+impl ErrorClass {
+    /// The class as messages name it, e.g. "an account error".
+    pub fn described(self) -> &'static str {
+        match self {
+            ErrorClass::Success => "a success",
+            ErrorClass::Kept => "a request error",
+            ErrorClass::Transient => "a transient error",
+            ErrorClass::Account => "an account error",
+        }
+    }
+}
+
 /// Classifies a response by status and, for streams, how the stream ended, and by the
 /// type of its error, if it has one: an `error` event in a stream ([`stream_error`]) or a
 /// non-streamed error body ([`body_error`]).
