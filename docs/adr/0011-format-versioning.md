@@ -50,7 +50,10 @@ scripts across versions.
 7. **`retake.toml` has no version key.** Unknown keys are already an error. Breaking changes
    follow item 6's release rule and come with error messages that say what replaces what.
 8. **The `--json` output of `retake check` and `retake ls` carries `"version": 1`** and
-   follows item 1: only breaking changes raise it.
+   follows item 1: only breaking changes raise it. Within one version of a JSON contract
+   (`check-v1`, `ls-v1`, and any later one), new enum values and new optional fields are
+   compatible additions; consumers must ignore values and fields they do not know.
+   Removing or renaming a field or a value needs a new version.
 9. **The control protocol keeps its own versioning** (ADR 0006 #4–#6).
 
 ## Alternatives considered
