@@ -34,6 +34,9 @@ Several earlier decisions constrain this:
    messages, and re-recording from a given turn. They are **not** used to choose which
    exchange to serve, so a wrong derivation can mislead a diff but never serve a wrong
    response.
+   *Not yet implemented:* conversation derivation and what uses it (`retake diff`,
+   re-recording from a given turn). Mismatch errors name the closest candidate by
+   message prefix (item 8) without it.
 
 ### Choosing an exchange
 
@@ -55,6 +58,7 @@ Several earlier decisions constrain this:
    - In shared takes (`_main.take`, `_session.take`), a **warning** is reported, since
      subset runs and unused fixtures leave exchanges unused legitimately.
      `--fail-on-unused-shared` makes it a failure for full-suite runs.
+     *Not yet implemented:* `--fail-on-unused-shared`.
 
 ### IDs issued by the provider
 
