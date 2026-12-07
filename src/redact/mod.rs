@@ -282,6 +282,45 @@ mod tests {
         assert!(!ph.redact_json(&set, &mut v));
     }
 
+    const KEY: &str = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ_-xyz";
+    const SLACK: &str = "xoxb-123456789012-1234567890123-AbCdEfGhIjKl";
+
+    fn with_bearer() -> PatternSet {
+        PatternSet::new(
+            vec![Pattern::user("bearer", r"Bearer [A-Za-z0-9._-]{8,40}", None).unwrap()],
+            BUILTINS.iter().map(Pattern::builtin).collect(),
+        )
+    }
+
+    #[test]
+    fn overlapping_secrets_leave_nothing_in_clear() {
+        let set = with_bearer();
+        let mut ph = Placeholders::default();
+        let out = ph
+            .redact(&set, &format!("Authorization: Bearer {KEY} end"))
+            .unwrap();
+        assert_eq!(out, "Authorization: <redacted:bearer:1> end");
+        let out = ph.redact(&set, &format!("{SLACK}-{GH} end")).unwrap();
+        assert_eq!(out, "<redacted:slack-token:1> end");
+    }
+
+    #[test]
+    fn overlapping_secrets_still_match_on_replay() {
+        let set = with_bearer();
+        let real = json!({"h": format!("Bearer {KEY}"), "t": format!("{SLACK}-{GH}"),
+                          "u": format!("{SLACK}-{GH}")});
+        let mut recorded = real.clone();
+        Placeholders::default().redact_json(&set, &mut recorded);
+        assert_eq!(
+            normalize_json(&set, real.clone()),
+            normalize_json(&set, recorded.clone())
+        );
+        // A different GitHub token after the same Slack token is a different secret.
+        let other = json!({"h": format!("Bearer {KEY}"), "t": format!("{SLACK}-{GH}"),
+                           "u": format!("{SLACK}-{GH2}")});
+        assert_ne!(normalize_json(&set, other), normalize_json(&set, recorded));
+    }
+
     #[test]
     fn recorded_placeholders_and_real_values_normalize_alike() {
         let set = set();

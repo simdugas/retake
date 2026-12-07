@@ -79,8 +79,10 @@ response = [{ name = "x-ratelimit-remaining" }]
   (`+`, `*`, `{n,}`) is refused when the file loads unless it declares `max_len`; a
   pattern that can match the empty string is refused. A match longer than a declared
   `max_len` is still redacted when it is in view, but may slip past the stream window;
-  the final scan then fails the recording. When two patterns overlap, the earliest match
-  wins, then the longest, then user patterns over built-ins.
+  the final scan then fails the recording. When matches of two patterns overlap, the
+  whole stretch they cover becomes one placeholder, so no part of either secret is left
+  in clear. It is named after the earliest match, then the longest, then user patterns
+  over built-ins.
 - **Headers** extend the allow-lists. Each added request header declares whether it
   counts for replay matching (`match = true` compares its value exactly, after
   redaction). Credential headers and cookies (`authorization`, `x-api-key`, `cookie`,

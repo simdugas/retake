@@ -226,3 +226,77 @@ fn escape_widening() {
     assert_eq!(widen_escapes(hay, 0, 8, 0), (0, 12));
     assert_eq!(widen_escapes(hay, 0, 2, 0), (0, 2));
 }
+
+const SLACK: &str = "xoxb-123456789012-1234567890123-AbCdEfGhIjKl";
+const GH: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+
+/// Runs `events` through a stage with `set`.
+fn run_with(set: PatternSet, events: Vec<StreamEvent>) -> Vec<StreamEvent> {
+    let mut s = RedactingStage::new(Arc::new(set), Arc::default());
+    let mut out = Vec::new();
+    for e in events {
+        s.push(e, &mut out);
+    }
+    s.finish(&mut out);
+    out
+}
+
+/// One text delta per `size` bytes of `text`, then the block's stop.
+fn deltas(text: &str, size: usize) -> Vec<StreamEvent> {
+    let at: Vec<usize> = (size..text.len()).step_by(size).collect();
+    let mut events: Vec<_> = split(text, &at).iter().map(|p| text_delta(0, p)).collect();
+    events.push(stop(0));
+    events
+}
+
+/// The released events as take records, for the final scan.
+fn as_take(out: &[StreamEvent]) -> String {
+    out.iter()
+        .map(|e| {
+            format!(
+                "{}\n",
+                json!({"type": "event", "exchange": 0, "data": data(e)})
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn overlapping_builtins_split_across_events() {
+    let text = format!("t {SLACK}-{GH} u");
+    for size in [1, 3, 7, 40] {
+        let out = run(deltas(&text, size));
+        let joined = pieces(&out, 0, "text").concat();
+        assert_eq!(joined, "t <redacted:slack-token:1> u", "{size}-byte deltas");
+        let findings = crate::redact::scan::scan(&SET, as_take(&out).as_bytes()).unwrap();
+        assert!(findings.is_empty(), "{findings:?}");
+    }
+}
+
+#[test]
+fn a_chain_of_overlaps_longer_than_the_window_is_redacted() {
+    // Two 8-byte patterns that overlap by one byte, chained well past the window (16).
+    let set = || {
+        PatternSet::new(
+            vec![
+                Pattern::user("p1", r"A[0-9]{7}", None).unwrap(),
+                Pattern::user("p2", r"9[A-Z]{7}", None).unwrap(),
+            ],
+            Vec::new(),
+        )
+    };
+    let chain = format!("A000000{}9CCCCCCC", "9CCCCCCA000000".repeat(10));
+    let text = format!("x {chain} y");
+    let placeholder = regex::Regex::new(r"<redacted:p[12]:[0-9]+>").unwrap();
+    for size in [1, 2, 5, 13, 200] {
+        let out = run_with(set(), deltas(&text, size));
+        let joined = pieces(&out, 0, "text").concat();
+        assert_eq!(
+            placeholder.replace_all(&joined, ""),
+            "x  y",
+            "{size}-byte deltas: {joined}"
+        );
+        let findings = crate::redact::scan::scan(&set(), as_take(&out).as_bytes()).unwrap();
+        assert!(findings.is_empty(), "{findings:?}");
+    }
+}

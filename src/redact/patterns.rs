@@ -193,25 +193,25 @@ impl PatternSet {
         self.patterns.iter().map(|p| p.max_len).max().unwrap_or(0)
     }
 
-    /// Non-overlapping matches in `hay` that start at or after `from`, in order. Text
-    /// before `from` is context only (for `\b`). Overlaps are resolved in one pass: the
-    /// earliest start wins, then the longest match, then the earlier pattern.
+    /// The spans to redact in `hay` that start at or after `from`, in order. Text before
+    /// `from` is context only (for `\b`). Overlapping matches are merged into one span
+    /// covering their union, so no part of a longer secret is left in clear when a
+    /// shorter match overlaps it. The span is named after its first match: the earliest
+    /// start, then the longest, then the earlier pattern (user patterns come first).
     pub fn find(&self, hay: &str, from: usize) -> Vec<Found> {
         self.find_in(hay, from, hay.len() + 1)
     }
 
-    /// [`PatternSet::find`] for matches starting before `until`.
+    /// [`PatternSet::find`] for spans starting before `until`. A span starting before
+    /// `until` still takes in the matches after `until` that overlap it.
     pub fn find_in(&self, hay: &str, from: usize, until: usize) -> Vec<Found> {
         let mut all = Vec::new();
         for (index, p) in self.patterns.iter().enumerate() {
             let mut at = from;
-            while at <= hay.len() && at < until {
+            while at <= hay.len() {
                 let Some(m) = p.regex.find_at(hay, at) else {
                     break;
                 };
-                if m.start() >= until {
-                    break;
-                }
                 if m.is_empty() {
                     // Patterns cannot match empty (checked at load); be safe anyway.
                     at = next_char(hay, m.end());
@@ -226,13 +226,15 @@ impl PatternSet {
             }
         }
         all.sort_by_key(|f| (f.start, std::cmp::Reverse(f.end), f.pattern));
-        let mut chosen: Vec<Found> = Vec::new();
+        let mut spans: Vec<Found> = Vec::new();
         for f in all {
-            if chosen.last().is_none_or(|last| f.start >= last.end) {
-                chosen.push(f);
+            match spans.last_mut() {
+                Some(last) if f.start < last.end => last.end = last.end.max(f.end),
+                _ if f.start >= until => break,
+                _ => spans.push(f),
             }
         }
-        chosen
+        spans
     }
 }
 
@@ -355,6 +357,53 @@ mod tests {
         assert_eq!(
             names(&set, "AKIAIOSFODNN7EXAMPLE"),
             ["mine=AKIAIOSFODNN7EXAMPLE"]
+        );
+    }
+
+    const KEY: &str = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ_-xyz";
+    const SLACK: &str = "xoxb-123456789012-1234567890123-AbCdEfGhIjKl";
+    const GH: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+
+    #[test]
+    fn overlapping_matches_are_redacted_as_their_union() {
+        // A bounded user pattern that ends inside a longer built-in match.
+        let user = vec![Pattern::user("bearer", r"Bearer [A-Za-z0-9._-]{8,40}", None).unwrap()];
+        let set = PatternSet::new(user, BUILTINS.iter().map(Pattern::builtin).collect());
+        let text = format!("Authorization: Bearer {KEY} end");
+        assert_eq!(names(&set, &text), [format!("bearer=Bearer {KEY}")]);
+        // Two built-ins: the Slack token's character class runs into `-ghp`, and the
+        // GitHub token starts there.
+        let text = format!("{SLACK}-{GH} end");
+        assert_eq!(
+            names(&builtins(), &text),
+            [format!("slack-token={SLACK}-{GH}")]
+        );
+    }
+
+    #[test]
+    fn a_chain_of_overlaps_is_one_span() {
+        let user = vec![
+            Pattern::user("p1", r"A[0-9]{7}", None).unwrap(),
+            Pattern::user("p2", r"9[A-Z]{7}", None).unwrap(),
+        ];
+        let set = PatternSet::new(user, Vec::new());
+        let chain = format!("A000000{}9CCCCCCC", "9CCCCCCA000000".repeat(3));
+        let text = format!("x {chain} y");
+        assert_eq!(names(&set, &text), [format!("p1={chain}")]);
+    }
+
+    #[test]
+    fn a_match_starting_before_until_takes_the_overlaps_after_it() {
+        let text = format!("{SLACK}-{GH} end");
+        let found = builtins().find_in(&text, 0, 1);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].start, found[0].end),
+            (0, SLACK.len() + 1 + GH.len())
+        );
+        assert!(
+            builtins().find_in(&text, 1, SLACK.len() + 1).is_empty(),
+            "starts at 0"
         );
     }
 

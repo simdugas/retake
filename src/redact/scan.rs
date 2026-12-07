@@ -129,6 +129,29 @@ mod tests {
     }
 
     #[test]
+    fn redacted_overlapping_secrets_pass_and_raw_ones_fail() {
+        let set = PatternSet::new(
+            vec![Pattern::user("bearer", r"Bearer [A-Za-z0-9._-]{8,40}", None).unwrap()],
+            set().patterns().to_vec(),
+        );
+        let key = format!("sk-ant-api03-{}", "x1Y2".repeat(16));
+        let slack = "xoxb-123456789012-1234567890123-AbCdEfGhIjKl";
+        let raw = json!({"type": "request", "body": {"h": format!("Bearer {key}"),
+                                                     "t": format!("{slack}-{GH}")}});
+        let mut redacted = raw.clone();
+        crate::redact::Placeholders::default().redact_json(&set, &mut redacted);
+        assert!(!redacted.to_string().contains("x1Y2"), "{redacted}");
+        assert!(!redacted.to_string().contains(&GH[4..]), "{redacted}");
+        let text = lines(&[json!({"type": "header"}), redacted]);
+        assert_eq!(scan(&set, text.as_bytes()).unwrap(), Vec::<String>::new());
+        let text = lines(&[json!({"type": "header"}), raw]);
+        assert_eq!(
+            scan(&set, text.as_bytes()).unwrap(),
+            ["line 2: bearer", "line 2: slack-token"]
+        );
+    }
+
+    #[test]
     fn finds_secrets_in_strings_keys_and_across_events() {
         let text = lines(&[
             json!({"type": "header"}),

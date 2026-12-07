@@ -10,6 +10,10 @@
 //! 0004 item 2). A delta can be left with empty text; clients reassemble the block as
 //! before, with the placeholder in place of the secret.
 //!
+//! Overlapping matches are one span ([`PatternSet::find_in`]). A chain of them can run
+//! past the visible text; the original text before the cut is then kept as the next
+//! delta's context, so the rest of the chain is redacted there.
+//!
 //! `text` and `thinking` are scanned as decoded text. `partial_json` is a raw JSON
 //! fragment and is scanned as such (item 5); a match is widened so it never ends inside
 //! an escape sequence, and placeholders contain no quotes or backslashes, so the
@@ -62,8 +66,18 @@ pub struct RedactingStage {
     pending: HashMap<u64, usize>,
     /// Per block: how many of its stop events are in the queue.
     stopping: HashMap<u64, usize>,
-    /// Per block: the tail of the text already released.
-    context: HashMap<u64, String>,
+    /// Per block: the text already released, as context for the next delta.
+    context: HashMap<u64, Context>,
+}
+
+/// What precedes a block's next delta.
+#[derive(Debug, Default)]
+struct Context {
+    text: String,
+    /// `text` is the original text up to the end of a redacted span that was cut where
+    /// the visible text ended, not the released (redacted) tail. A match in it that runs
+    /// into the next delta continues that span, and its rest is redacted there too.
+    carried: bool,
 }
 
 impl RedactingStage {
@@ -107,7 +121,10 @@ impl RedactingStage {
     fn redact_head(&mut self, mut head: Slot) -> Slot {
         let index = head.index;
         *self.pending.entry(index).or_default() -= head.text.len();
-        let context = self.context.remove(&index).unwrap_or_default();
+        let Context {
+            text: context,
+            carried,
+        } = self.context.remove(&index).unwrap_or_default();
         let start = context.len();
         let end = start + head.text.len();
         let mut hay = context.clone();
@@ -124,20 +141,27 @@ impl RedactingStage {
         let mut matches: Vec<(usize, usize, String)> = Vec::new();
         {
             let mut ph = self.placeholders.lock().unwrap_or_else(|e| e.into_inner());
-            for (range, token) in tokens_in(&self.patterns, &hay, start..end) {
+            let from = if carried { 0 } else { start };
+            for (range, token) in tokens_in(&self.patterns, &hay, from..end) {
                 let Token::Secret { name, value } = token else {
                     continue;
                 };
+                if range.end <= start {
+                    // Redacted with the delta before.
+                    continue;
+                }
+                // A span carried over from the delta before is redacted from here on.
+                let s = range.start.max(start);
                 let (s, e) = if head.raw_json {
-                    widen_escapes(&hay, range.start, range.end, start)
+                    widen_escapes(&hay, s, range.end, start)
                 } else {
-                    (range.start, range.end)
+                    (s, range.end)
                 };
                 matches.push((s, e, ph.get(name, value)));
             }
         }
         if matches.is_empty() {
-            self.context.insert(index, tail(&head.text, &context));
+            self.context.insert(index, released(&head.text, &context));
             return head;
         }
 
@@ -152,9 +176,20 @@ impl RedactingStage {
         }
         text.push_str(&hay[copied..end]);
         if overflow > 0 {
+            // The span may go on past what is visible here, through a chain of
+            // overlapping matches. Keep the original text before the cut, a window's
+            // worth, so the next delta's scan sees any match running on from it.
+            let cut = end + overflow;
+            let from = ceil_char(&hay, cut.saturating_sub(self.window));
+            let carry = Context {
+                text: hay[from..cut].to_owned(),
+                carried: true,
+            };
             self.trim(index, overflow);
+            self.context.insert(index, carry);
+        } else {
+            self.context.insert(index, released(&text, &context));
         }
-        self.context.insert(index, tail(&text, &context));
         head.text = text;
         head
     }
@@ -247,13 +282,16 @@ fn slot_data(mut slot: Slot) -> String {
     serde_json::to_string(&slot.data).unwrap_or_default()
 }
 
-/// The last [`CONTEXT`] bytes of `before` followed by `text`.
-fn tail(text: &str, before: &str) -> String {
+/// The last [`CONTEXT`] bytes of `before` followed by the released `text`.
+fn released(text: &str, before: &str) -> Context {
     let mut all = String::with_capacity(before.len() + text.len());
     all.push_str(before);
     all.push_str(text);
     let from = ceil_char(&all, all.len().saturating_sub(CONTEXT));
-    all[from..].to_owned()
+    Context {
+        text: all[from..].to_owned(),
+        carried: false,
+    }
 }
 
 fn floor_char(s: &str, mut i: usize) -> usize {
