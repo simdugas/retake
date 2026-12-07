@@ -22,6 +22,15 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
 - `pytest-retake` and `retake-cli` require Python 3.10 or later. Python 3.9 reached its
   end of life in October 2025, and the patched versions of pytest and anyio no longer
   support it.
+- An `error` event in the middle of a stream (such as the provider's `overloaded_error`
+  in a `200` response) now counts as an error of its type while recording, instead of a
+  success. Overloads, API errors, rate limits, and unknown error types are dropped when
+  the same request is retried successfully, and otherwise refuse the recording;
+  authentication, permission, and billing errors refuse it; request errors are kept. A
+  recording that used to be kept may now be refused. To keep such errors, list their
+  types in a test's `expect_errors` (for example `expect_errors=[529, "overloaded_error"]`
+  with `pytest-retake`), or pass `--allow-errors`. `retake check` warns about existing
+  takes that hold such an event, and `retake show` says how each is treated.
 
 ### Fixed
 
@@ -68,6 +77,25 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
 - `retake show` wrote control characters from a take to the terminal as they were, so a
   take could change the terminal's title, clear its screen, or add links. They are now
   shown escaped, as `\x1b`.
+- A write that failed while recording (a full disk, or a `_blobs/` directory that could
+  not be written) no longer replaces the previous take with an incomplete, or even
+  unreadable, one. The recording is refused like one with account errors: the previous
+  take stays, the new one is kept as a `.partial` file for debugging, the test fails, and
+  the run exits non-zero. Before, the test passed.
+- `retake finalize` no longer turns a refused recording into a take. A refused
+  recording's `.partial` file now says why in its first line; `retake finalize` refuses a
+  refused `_session.take.partial` and leaves the previous takes unchanged, and
+  `retake check` shows the reason. A run that crashed still finalizes.
+- Two tests that began at the same moment (with `pytest-xdist`, for example) could share
+  one take file when their names differed only in case, and the same test could begin
+  twice. The second is now refused, as it already was when they ran one after the other.
+- A zstd-compressed stream that the provider cut off was recorded as complete. It is now
+  recorded as cut off, as with gzip and brotli, so it is dropped when retried or refuses
+  the recording.
+- `--pacing` with a tiny speed-up factor crashed replay's connection; factors below
+  `0.001` are now refused with a clear error.
+- Replay now warns about streams that never finished in per-test takes and
+  `_session.take`, as it already did for `_main.take`.
 
 ## [0.1.0] - 2026-12-06
 
