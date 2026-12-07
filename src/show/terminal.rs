@@ -817,8 +817,19 @@ fn stream(out: &mut Out, s: &StreamView) {
     if let Some(m) = &s.message {
         message(out, m);
     }
+    // ADR 0003 item 4: an `error` event in a stream is classified by its type; say how,
+    // since recording now refuses or drops the transient and account ones.
     for e in &s.errors {
-        api_error(out, 5, e);
+        let class = match crate::errors::error_type_class(&e.kind) {
+            crate::errors::ErrorClass::Account => "an account error",
+            crate::errors::ErrorClass::Transient => "a transient error",
+            _ => "a request error, kept",
+        };
+        let line = out.paint(
+            Style::Red,
+            &format!("error {}: {} (in the stream: {class})", e.kind, e.message),
+        );
+        out.line(5, &line);
     }
     let after = s
         .ended_ms
