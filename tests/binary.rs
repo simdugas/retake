@@ -215,6 +215,52 @@ async fn compressed_responses_are_decoded_recorded_and_replayed() {
     }
 }
 
+/// ADR 0009 item 10 with ADR 0004 item 6: a compressed stream the provider cut off in
+/// the middle of its compressed data (the HTTP body itself ends cleanly) is an upstream
+/// error for every encoding, not a complete stream.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_compressed_stream_cut_short_is_an_upstream_error() {
+    let (dir, takes) = setup();
+    let d = dir.path();
+    let server = MockServer::start().await;
+    let sse = "event: ping\ndata: {\"type\":\"ping\"}\n\n".repeat(500);
+    let encodings = ["gzip", "br", "zstd"];
+    for (i, encoding) in encodings.into_iter().enumerate() {
+        let packed = match encoding {
+            "gzip" => gzip(sse.as_bytes()),
+            "br" => brotli(sse.as_bytes()),
+            _ => zstd(sse.as_bytes()),
+        };
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .and(wiremock::matchers::body_partial_json(
+                json!({"max_tokens": i}),
+            ))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-encoding", encoding)
+                    .set_body_raw(packed[..packed.len() / 2].to_vec(), "text/event-stream"),
+            )
+            .mount(&server)
+            .await;
+    }
+    let mut script = String::new();
+    for i in 0..encodings.len() {
+        let mut body = message("hi");
+        body["max_tokens"] = json!(i);
+        script += &post_json(d, &format!("r{i}"), &body);
+    }
+    // Kept with --allow-errors, so the outcome can be read back.
+    let (_, err) = record(&takes, &server.uri(), &["--allow-errors"], &script);
+    let lines = take_lines(&takes.join("_main.take"));
+    let ends = records(&lines, "stream_end");
+    assert_eq!(ends.len(), encodings.len(), "{err}");
+    for end in ends {
+        let encoding = encodings[end["exchange"].as_u64().unwrap() as usize];
+        assert_eq!(end["outcome"], "upstream_error", "{encoding}: {end}");
+    }
+}
+
 /// ADR 0009 item 10 with ADR 0003 item 4: a compressed account error is classified.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_gzip_401_refuses_the_recording() {

@@ -91,10 +91,8 @@ impl Decoder {
             Inner::Brotli(d) => d.into_inner().map_err(|_| {
                 std::io::Error::new(std::io::ErrorKind::InvalidData, "brotli body cut short")
             }),
-            Inner::Zstd(mut d) => {
-                d.flush()?;
-                Ok(d.into_inner())
-            }
+            // `finish` (unlike a flush) fails unless the data ends on a complete frame.
+            Inner::Zstd(d) => d.finish(),
         }
     }
 }
@@ -164,7 +162,15 @@ pub(crate) mod tests {
     #[test]
     fn garbage_and_truncation_are_errors() {
         assert!(decode(Encoding::Gzip, b"not gzip").is_err());
-        let packed = gzip(b"hello world, hello world");
-        assert!(decode(Encoding::Gzip, &packed[..packed.len() - 4]).is_err());
+        let text = b"hello world, hello world".repeat(50);
+        for (enc, packed) in [
+            (Encoding::Gzip, gzip(&text)),
+            (Encoding::Brotli, brotli(&text)),
+            (Encoding::Zstd, zstd(&text)),
+        ] {
+            for cut in [packed.len() / 2, packed.len() - 1] {
+                assert!(decode(enc, &packed[..cut]).is_err(), "{enc:?} cut at {cut}");
+            }
+        }
     }
 }
