@@ -23,7 +23,10 @@ events, and inside tool-call deltas it appears as fragments of escaped JSON.
    in `retake.toml`; user-added headers declare whether they count for matching
    (ADR 0007). Auth headers and cookies are never on the list.
 3. **Every record is redacted before it is appended.** Known key formats and user patterns
-   are redacted in bodies and in the values of allow-listed headers.
+   are redacted in bodies and in the values of allow-listed headers. Matches that overlap
+   (a user pattern running into a built-in key, or two built-ins) are redacted as one
+   span covering their union, named after the first match (earliest start, then longest,
+   then user patterns first), so no tail of a longer secret is left in clear.
 4. **Split secrets in streams are caught with a sliding window per content block.** Retake
    holds back a content block's events until the text after the oldest held event covers
    the window (item 6), or the block ends, so a secret spanning two or more events (models
@@ -43,7 +46,8 @@ events, and inside tool-call deltas it appears as fragments of escaped JSON.
 8. **A final scan runs before a cassette is finalized.** If it finds a secret, the recording
    fails. It is a backstop, not the primary mechanism.
 9. **Content Retake cannot scan is withheld, not written.** This covers compressed bodies
-   that arrive despite `accept-encoding: identity`, binary bodies, multipart uploads, base64
+   that arrive despite `accept-encoding: identity` in an encoding Retake cannot decode
+   (gzip, br, and zstd are decoded, ADR 0009 #10), binary bodies, multipart uploads, base64
    payloads whose decoded content cannot be scanned, and invalid UTF-8.
    - *Requests:* unscannable parts are replaced by a content hash, e.g.
      `{"withheld": "sha256:…", "bytes": 48213, "media_type": "image/png"}`. Matching
@@ -57,6 +61,11 @@ events, and inside tool-call deltas it appears as fragments of escaped JSON.
      known, ADR 0003).
    - Which base64 media types can be decoded and scanned (e.g. `text/plain` documents) is
      left to the binary-content ADR.
+10. **What Retake prints is redacted too.** The run's patterns are applied to what it
+    prints on stderr (the recording destination at the start and in the summary, the
+    lines reporting a failed upstream request) and to the message of the `502` error it
+    returns when the provider cannot be reached. The userinfo of a URL
+    (`user:password@`) is never printed.
 
 ## Alternatives considered
 
