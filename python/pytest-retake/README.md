@@ -59,18 +59,35 @@ clients created at any time (module level, session fixtures, inside the test), f
 and async clients, retries and streaming. Only requests to the proxy's host and port are
 tagged.
 
-The header names the test currently running in the process; pytest runs one test at a
-time per process (`pytest-xdist` workers are processes, each with its own current test).
-Limits:
+The header names the test that started the work sending the request: the test running in
+the process (pytest runs one test at a time per process; `pytest-xdist` workers are
+processes, each with its own current test), or, for work the test started, that test even
+after it ended. Retake rejects requests for an ended test as late (`400`,
+`retake_test_finished`) and lists them at the end of the run, so work that outlives its
+test never lands in another test's take.
 
+- asyncio tasks keep the test that created them (they copy the `contextvars` context the
+  ID is kept in), as does code run with `asyncio.to_thread` or in a copied context.
+- A `threading.Thread` started during a test acts for that test. The plugin wraps
+  `Thread.start` for this, since threads do not copy the context.
+- A `concurrent.futures.ThreadPoolExecutor` job (`submit`, `map`,
+  `loop.run_in_executor`) acts for the test that submitted it, whichever test started the
+  pool's worker threads. The plugin wraps `ThreadPoolExecutor.submit` for this.
+- Work started outside any test (at import time, or by a fixture wider than a function)
+  acts for whichever test is running when it sends, so a server a session fixture starts
+  in a thread serves each test as its own. So does work handed to a thread by other means
+  (a queue read by a worker thread, `multiprocessing.pool.ThreadPool`, another library's
+  thread pool that does not copy the context).
+- A thread that a test starts and later tests keep feeding work (a worker thread started
+  lazily on first use) acts for the test that started it, so the later tests' requests
+  through it are rejected as late. Start such a thread outside tests, for example in a
+  session fixture.
 - Fixtures wider than a function (session, module, class scope) are set up and torn
-  down outside any test: their requests are untagged and go to `_session.take`, even
+  down outside any test: their own requests are untagged and go to `_session.take`, even
   though pytest runs them during the setup or teardown of some test.
-- Requests from threads or asyncio tasks the test starts are attributed to the test while
-  it runs. Work that outlives the test is sent untagged and lands in `_session.take`
-  instead of being rejected as a late request.
 - HTTP clients built on neither (`requests`, `aiohttp`, `urllib`) are not tagged.
-  Add the header yourself with `pytest_retake.test_headers()`.
+  Add the header yourself with `pytest_retake.test_headers()`, which follows the same
+  rules.
 - Running several tests concurrently in one process (e.g. `pytest-asyncio-cooperative`,
   `pytest-parallel` threads) would mix their attributions; not supported.
 - Rerunning a test in the same run (`pytest-rerunfailures`) is refused by Retake for now.

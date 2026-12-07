@@ -15,9 +15,10 @@ __all__ = ["TEST_HEADER", "test_headers"]
 
 def test_headers() -> dict[str, str]:
     """The header that attributes a request to the running test, for HTTP clients the
-    plugin does not tag itself (anything not built on `httpx`). Empty outside a test or
-    without Retake."""
-    test: str | None = _httpx.current_test()
+    plugin does not tag itself (anything not built on `httpx`). In work a test started
+    (a task, a thread, an executor job), the test that started it, as for `httpx`. Empty
+    outside a test or without Retake."""
+    test = _httpx.request_test()
     return {} if test is None else {TEST_HEADER: encode_test_id(test)}
 
 

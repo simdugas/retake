@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -110,3 +112,53 @@ def test_uninstall_restores_httpx(httpx):
     assert httpx.Client.send is not original
     _httpx.uninstall()
     assert httpx.Client.send is original
+
+
+def test_work_keeps_the_test_that_started_it(tagging):
+    """A task, a thread or an executor job keeps the ID of the test that started it after
+    that test ends; work started outside a test follows whichever test is running."""
+    gate = threading.Event()
+    seen: dict[str, object] = {}
+
+    def wait_and_see(name):
+        gate.wait()
+        seen[name] = _httpx.request_test()
+
+    async def in_task():
+        return _httpx.request_test()
+
+    loop = asyncio.new_event_loop()
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    try:
+        _httpx.set_current_test(None)
+        outside = threading.Thread(target=wait_and_see, args=("outside",))
+        outside.start()
+        _httpx.set_current_test("a")
+        task = loop.create_task(in_task())
+        leaked = threading.Thread(target=wait_and_see, args=("thread",))
+        leaked.start()
+        job = pool.submit(wait_and_see, "job")
+        _httpx.set_current_test("b")
+        assert loop.run_until_complete(task) == "a"
+        gate.set()
+        outside.join()
+        leaked.join()
+        job.result()
+        # The pool's worker thread was started during "a"; this job is "b"'s.
+        assert pool.submit(_httpx.request_test).result() == "b"
+        assert seen == {"outside": "b", "thread": "a", "job": "a"}
+        assert loop.run_until_complete(asyncio.to_thread(_httpx.request_test)) == "b"
+    finally:
+        gate.set()
+        pool.shutdown()
+        loop.close()
+
+
+def test_uninstall_restores_threads():
+    start = threading.Thread.start
+    submit = concurrent.futures.ThreadPoolExecutor.submit
+    _httpx.install("http://127.0.0.1:1")
+    assert threading.Thread.start is not start
+    _httpx.uninstall()
+    assert threading.Thread.start is start
+    assert concurrent.futures.ThreadPoolExecutor.submit is submit
