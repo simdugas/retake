@@ -47,8 +47,9 @@ events, and inside tool-call deltas it appears as fragments of escaped JSON.
    fails. It is a backstop, not the primary mechanism.
 9. **Content Retake cannot scan is withheld, not written.** This covers compressed bodies
    that arrive despite `accept-encoding: identity` in an encoding Retake cannot decode
-   (gzip, br, and zstd are decoded, ADR 0009 #10), binary bodies, multipart uploads, base64
-   payloads whose decoded content cannot be scanned, and invalid UTF-8.
+   (gzip, br, and zstd are decoded, ADR 0009 #10), binary bodies, the file parts of
+   multipart uploads (which are parsed, their text fields scanned and redacted, ADR 0009
+   #11), base64 payloads whose decoded content cannot be scanned, and invalid UTF-8.
    - *Requests:* unscannable parts are replaced by a content hash, e.g.
      `{"withheld": "sha256:…", "bytes": 48213, "media_type": "image/png"}`. Matching
      compares hashes, so replay still works.
