@@ -107,6 +107,9 @@ pub struct ProxyState {
     /// `resource` records written while recording, for the run summary (ADR 0003
     /// item 9), each naming its take.
     pub resources: std::sync::Mutex<Vec<crate::resource::ResourceRecord>>,
+    /// How many [`crate::stream::StreamRecorder`]s exist. [`Proxy::stop`] waits for
+    /// them, so that what they write when dropped reaches the take before it closes.
+    pub recorders: tokio::sync::watch::Sender<usize>,
 }
 
 impl ProxyState {
@@ -118,6 +121,7 @@ impl ProxyState {
             takes,
             policy,
             resources: std::sync::Mutex::new(Vec::new()),
+            recorders: tokio::sync::watch::Sender::new(0),
         }
     }
 }
@@ -168,21 +172,35 @@ impl Proxy {
     /// Stops accepting connections and waits (bounded) for in-flight requests.
     pub async fn stop(self) {
         let _ = self.shutdown.send(());
+        let deadline = tokio::time::Instant::now() + SHUTDOWN_GRACE;
         let mut task = self.task;
-        match tokio::time::timeout(SHUTDOWN_GRACE, &mut task).await {
+        match tokio::time::timeout_at(deadline, &mut task).await {
             Ok(Ok(Ok(()))) => {}
             Ok(Ok(Err(e))) => eprintln!("retake: proxy error: {e}"),
             Ok(Err(e)) => eprintln!("retake: proxy task failed: {e}"),
             Err(_) => {
-                eprintln!(
-                    "retake: requests still in flight {}s after the command exited; dropping them",
-                    SHUTDOWN_GRACE.as_secs()
-                );
-                self.state.abandoned.store(true, Ordering::SeqCst);
+                abandon(&self.state);
                 task.abort();
+                return;
             }
         }
+        // `serve` can end before its connections have dropped their last response body,
+        // and with it a stream recorder that still has the stream's end to write.
+        let mut recorders = self.state.recorders.subscribe();
+        let idle = recorders.wait_for(|n| *n == 0);
+        if tokio::time::timeout_at(deadline, idle).await.is_err() {
+            abandon(&self.state);
+        }
     }
+}
+
+/// Gives up on what is still in flight when the proxy stops (ADR 0003 item 6).
+fn abandon(state: &ProxyState) {
+    eprintln!(
+        "retake: requests still in flight {}s after the command exited; dropping them",
+        SHUTDOWN_GRACE.as_secs()
+    );
+    state.abandoned.store(true, Ordering::SeqCst);
 }
 
 async fn handle(

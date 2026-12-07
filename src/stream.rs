@@ -163,6 +163,24 @@ pub struct StreamRecorder {
     writes: Arc<Writes>,
     /// The write in progress ends the stream with this outcome.
     ending: Option<StreamOutcome>,
+    /// Dropped after `Drop` has written.
+    _live: Live,
+}
+
+/// Counts a recorder in [`ProxyState::recorders`] while it exists.
+struct Live(Arc<ProxyState>);
+
+impl Live {
+    fn new(state: &Arc<ProxyState>) -> Live {
+        state.recorders.send_modify(|n| *n += 1);
+        Live(Arc::clone(state))
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.0.recorders.send_modify(|n| *n -= 1);
+    }
 }
 
 /// The state of a recorder's write on the blocking pool.
@@ -225,6 +243,7 @@ impl StreamRecorder {
         headers: Headers,
         started: Instant,
     ) -> Option<StreamRecorder> {
+        let live = Live::new(&ctx.state);
         let what = format!("{} {}", request.method, request.path);
         let retry_key = ctx.retry_key(&request);
         let result = with_writer(&ctx.writer, move |w| {
@@ -245,6 +264,7 @@ impl StreamRecorder {
                 done: false,
                 writes: Arc::default(),
                 ending: None,
+                _live: live,
             }),
             Err(e) => {
                 report_write_error(&ctx.state, &what, &e);
@@ -843,18 +863,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (ctx, partial) = jsonl_recorder_context(dir.path());
         rt.block_on(async move {
-            let request = Request {
-                provider: crate::exchange::Provider::Anthropic,
-                method: "POST".into(),
-                path: "/v1/messages".into(),
-                query: None,
-                headers: Vec::new(),
-                body: bytes::Bytes::from_static(b"{}"),
-            };
-            let started = Instant::now();
-            let mut recorder = StreamRecorder::begin(ctx, request, 200, Vec::new(), started)
-                .await
-                .unwrap();
+            let mut recorder = begin(ctx).await;
             recorder.chunk(first).await;
 
             // Occupy the only blocking thread, so the next write waits in the queue.
@@ -881,6 +890,25 @@ mod tests {
             tokio::task::spawn_blocking(|| ()).await.unwrap();
         });
 
+        take_events_and_ends(&partial)
+    }
+
+    async fn begin(ctx: RecordContext) -> StreamRecorder {
+        let request = Request {
+            provider: crate::exchange::Provider::Anthropic,
+            method: "POST".into(),
+            path: "/v1/messages".into(),
+            query: None,
+            headers: Vec::new(),
+            body: bytes::Bytes::from_static(b"{}"),
+        };
+        StreamRecorder::begin(ctx, request, 200, Vec::new(), Instant::now())
+            .await
+            .unwrap()
+    }
+
+    /// The event names and `stream_end` outcomes in the take being written at `partial`.
+    fn take_events_and_ends(partial: &std::path::Path) -> (Vec<String>, Vec<String>) {
         let text = std::fs::read_to_string(partial).unwrap();
         eprintln!("{text}");
         let lines: Vec<serde_json::Value> = text
@@ -930,6 +958,32 @@ mod tests {
                 .await;
         });
         assert_eq!(events, ["message_start", "message_delta", "message_stop"]);
+        assert_eq!(ends, ["client_closed"]);
+    }
+
+    /// The proxy's server can finish before a connection drops its last response body,
+    /// and the recorder in it (axum drops the connection after reporting it closed).
+    /// Stopping the proxy waits for the recorder, so its end reaches the take before
+    /// the take is closed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stopping_the_proxy_waits_for_recorders_to_end_their_streams() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ctx, partial) = jsonl_recorder_context(dir.path());
+        let proxy = crate::proxy::Proxy::start(Arc::clone(&ctx.state))
+            .await
+            .unwrap();
+        let mut recorder = begin(ctx).await;
+        recorder.chunk(START).await;
+        let mut stop = tokio::spawn(proxy.stop());
+        let early = tokio::time::timeout(Duration::from_millis(100), &mut stop).await;
+        assert!(early.is_err(), "stopping waits for the recorder");
+        drop(recorder); // the client went away; the body is dropped late
+        tokio::time::timeout(Duration::from_secs(5), stop)
+            .await
+            .unwrap()
+            .unwrap();
+        let (events, ends) = take_events_and_ends(&partial);
+        assert_eq!(events, ["message_start"]);
         assert_eq!(ends, ["client_closed"]);
     }
 }
