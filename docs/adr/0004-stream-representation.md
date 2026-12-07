@@ -42,9 +42,14 @@ cancellation. Replay must give the agent's streaming code real material to work 
 
 6. **Interrupted streams:**
    - `client_closed` streams are kept, and replay reproduces the break: an agent cancelling
-     a stream is its own behaviour and worth testing. The record may include an event the
-     client never received, because the proxy only notices the client is gone on its next
-     write.
+     a stream is its own behaviour and worth testing.
+   - The take holds every event the client received: events are appended before their
+     bytes are handed to the client, and a stream's end is written only after every
+     queued write. It may also hold events read from the provider that the client never
+     read, because the proxy only notices the client is gone on its next write.
+   - When the provider's end of the stream and the client's close race, whichever end was
+     being written first wins: a stream already ending as `complete` or `upstream_error`
+     keeps that outcome, and otherwise it ends `client_closed`.
    - `upstream_error` streams are treated as transient errors (ADR 0003 decision 4): if the
      same request is then retried successfully, the interrupted exchange is dropped;
      otherwise the recording is refused, unless the test opts in with `expect_errors` /
@@ -65,6 +70,6 @@ cancellation. Replay must give the agent's streaming code real material to work 
   are tested against real provider behaviour.
 - Negative: streamed cassettes are larger than final messages; the verbatim guarantee has
   a documented exception for redaction.
-- Follow-ups: representation of non-SSE streaming formats (e.g. Bedrock event streams);
-  recording compressed streams (currently passed through but not recorded);
-  recording of streams cut off by the client.
+- Follow-ups: representation of non-SSE streaming formats (e.g. Bedrock event streams).
+  Settled since: compressed streams are decoded and recorded (ADR 0009 #10), and streams
+  the client cut off are recorded as `client_closed` (item 6).
