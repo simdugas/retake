@@ -43,6 +43,13 @@ pub enum Command {
     /// in its exchanges, its outcome or exit code, and why it is stale, if it is. Takes
     /// that cannot be read are listed with the reason and make it exit 1.
     Ls(LsArgs),
+    /// Show takes readably: when and by which Retake each was recorded and how its run
+    /// ended, then every exchange as a conversation (system prompt, new turns, the reply
+    /// with its text, tool calls, and stop reason), streams assembled from their events
+    /// and how they ended, blobs as references, resources and session IDs. Long parts are
+    /// cut unless `--full`. Colour when stdout is a terminal, unless `NO_COLOR` is set.
+    /// Exits 1 when a take cannot be read or found.
+    Show(ShowArgs),
     /// Rewrite takes recorded in the previous take format to the current one, keeping
     /// their meaning. Every take this Retake reads is in format 1, the only format so
     /// far, so there is nothing to rewrite yet.
@@ -136,6 +143,27 @@ pub struct LsArgs {
     /// Print the list as JSON (`"version": 1`, see schema/ls-v1.schema.json).
     #[arg(long)]
     pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ShowArgs {
+    #[command(flatten)]
+    pub takes: TakesDirArg,
+
+    /// Takes to show, each a take file's path, a path relative to the takes directory
+    /// (`.take` optional), or a test ID as `retake ls` prints it. Default: every take in
+    /// the takes directory.
+    #[arg(value_name = "TAKE|TEST-ID")]
+    pub takes_or_ids: Vec<String>,
+
+    /// Cut nothing: the whole system prompt, the earlier messages of each request,
+    /// thinking, and long text and JSON in full.
+    #[arg(long)]
+    pub full: bool,
+
+    /// Show only the exchange with this number (as in the take file, from 0).
+    #[arg(long, value_name = "N")]
+    pub exchange: Option<usize>,
 }
 
 #[derive(Debug, Args)]
@@ -437,6 +465,24 @@ mod tests {
             Command::Upgrade(_)
         ));
         assert!(Cli::try_parse_from(["retake", "ls", "--fail-on-stale"]).is_err());
+    }
+
+    #[test]
+    fn parses_show() {
+        let cli = Cli::try_parse_from(["retake", "show", "a.take", "t::x", "--full"]).unwrap();
+        let Command::Show(args) = cli.command else {
+            panic!("expected show")
+        };
+        assert_eq!(args.takes_or_ids, ["a.take", "t::x"]);
+        assert!(args.full);
+        assert_eq!(args.exchange, None);
+        let cli = Cli::try_parse_from(["retake", "show", "--exchange", "2"]).unwrap();
+        let Command::Show(args) = cli.command else {
+            panic!("expected show")
+        };
+        assert!(args.takes_or_ids.is_empty() && !args.full);
+        assert_eq!(args.exchange, Some(2));
+        assert!(Cli::try_parse_from(["retake", "show", "--exchange", "-1"]).is_err());
     }
 
     #[test]

@@ -1,0 +1,55 @@
+stored.take
+  test      t.py::test_edge
+  recorded  2026-12-06T12:00:00.000Z (12h ago) by Retake 0.1.0
+  result    failed
+  stale     no
+  models    claude-test, claude-test-2026
+  exchanges 3
+  unscanned allowed for image/*; 1 part stored unscanned
+
+#0 POST /v1/messages -> 200
+   model claude-test (served by claude-test-2026)
+   system    Be brief. [+1 line]
+   (2 messages before this turn; --full shows them)
+   user
+     image: image/png, 3 bytes, blob _blobs/sha256-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png
+     image: image/gif, 2.0 KiB, blob _blobs/sha256-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.gif (missing)
+     document "notes": text/plain, 12 bytes
+       decoded
+       text
+     document: application/pdf, 4.8 MiB, withheld (sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc)
+     line 1
+     line 2
+     line 3
+     line 4
+     line 5
+     line 6
+     line 7
+     line 8
+     line 9
+     line 10
+     line 11
+     line 12
+     line 13
+     line 14
+     line 15
+     line 16
+     line 17
+     line 18
+     line 19
+     line 20
+     [5 more lines; --full shows them]
+   assistant  stop end_turn, tokens 10 in, 5 out, 7 cache read
+     thinking (13 chars, hidden; --full shows it)
+     redacted thinking (encrypted by the provider)
+     ok
+
+#1 POST /v1/files -> 200
+   request   multipart/form-data, 2 parts
+     purpose: assistants
+     x.bin (field file): application/octet-stream, 12 bytes, withheld (sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd)
+   response  image/png, 3 bytes, blob _blobs/sha256-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png
+
+#2 GET /v1/models?limit=1 -> 502
+   response  (text)
+     Bad gateway

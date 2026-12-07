@@ -1,0 +1,40 @@
+_main.take
+  test      _main
+  recorded  2026-12-06T03:50:29.735Z (20h ago) by Retake 0.1.0
+  result    exit 0
+  stale     no
+  models    claude-haiku-5-5
+  exchanges 3
+
+#0 POST /v1/messages -> 200, streamed
+   model claude-haiku-5-5, request-id req_011Chjnr4A5ZMHtnDPqfm6ta, anthropic-version 2026-10-21
+   tools     get_order, refund_order
+   user
+     refund half of order 100
+   assistant  stop tool_use, tokens 507 in, 83 out
+     thinking (no text returned, only its signature)
+     tool_use get_order {"id":100}  toolu_01HfeKUiKLpyHB5novQHJ1SH
+   stream    13 events, complete after 0.404s
+
+#1 POST /v1/messages -> 200, streamed
+   model claude-haiku-5-5, request-id req_011ChjnrAECy3aqcCBF2F7Ay, anthropic-version 2026-10-21
+   tools     get_order, refund_order
+   (2 messages before this turn; --full shows them)
+   user
+     tool_result  toolu_01HfeKUiKLpyHB5novQHJ1SH
+       {"id":100,"status":"Arrived","total":8000,"refund":0}
+   assistant  stop tool_use, tokens 621 in, 102 out
+     thinking (no text returned, only its signature)
+     tool_use refund_order {"amount":4000,"id":100}  toolu_01BoxekxA7GMnhX3sb9FaAax
+   stream    16 events, complete after 0.305s
+
+#2 POST /v1/messages -> 200, streamed
+   model claude-haiku-5-5, request-id req_011ChjnrEFJRqvKo7sBr4CjP, anthropic-version 2026-10-21
+   tools     get_order, refund_order
+   (4 messages before this turn; --full shows them)
+   user
+     tool_result  toolu_01BoxekxA7GMnhX3sb9FaAax
+       order 100 refunded 4000 cents
+   assistant  stop end_turn, tokens 741 in, 43 out
+     I refunded half of order 100: $40.00 (4000 cents) of the $80.00 total. The order had no prior refunds.
+   stream    14 events, complete after 0.164s

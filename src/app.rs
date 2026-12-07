@@ -97,6 +97,7 @@ pub async fn run(cli: Cli, backends: fn(Arc<Policy>, &Path) -> Backends) -> i32 
         Command::Finalize(args) => finalize(&args, backends),
         Command::Check(args) => check(&args),
         Command::Ls(args) => ls(&args),
+        Command::Show(args) => show(&args),
         Command::Upgrade(args) => crate::upgrade::run(&args.takes.takes_dir).map(|outcome| {
             for line in &outcome.lines {
                 eprintln!("retake: {line}");
@@ -157,6 +158,54 @@ fn ls(args: &crate::cli::LsArgs) -> anyhow::Result<i32> {
         eprintln!("retake: {unreadable} take(s) could not be read; `retake check` says more");
     }
     Ok(i32::from(unreadable > 0))
+}
+
+/// `retake show`: every take named, in order; one that cannot be read or found is
+/// reported and makes it exit 1, after the others are shown.
+fn show(args: &crate::cli::ShowArgs) -> anyhow::Result<i32> {
+    use std::io::Write;
+    let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+    let options = crate::show::terminal::Options {
+        full: args.full,
+        exchange: args.exchange,
+        color: std::io::stdout().is_terminal() && !no_color,
+    };
+    let targets = crate::show::resolve(&args.takes.takes_dir, &args.takes_or_ids)?;
+    if targets.is_empty() {
+        eprintln!("retake: no takes in {}", args.takes.takes_dir.display());
+    }
+    let mut stdout = std::io::stdout().lock();
+    let mut failed = 0;
+    let mut first = true;
+    for target in targets {
+        let shown = target.and_then(|t| {
+            let view = crate::show::load(&t, SystemTime::now())
+                .map_err(|e| format!("cannot read {}: {e:#}", t.path.display()))?;
+            match args.exchange {
+                Some(n) if !view.exchanges.iter().any(|e| e.index == n) => Err(format!(
+                    "{} has no exchange {n} ({})",
+                    t.label,
+                    crate::show::exchange_numbers(&view)
+                )),
+                _ => Ok(crate::show::terminal::render(&view, &options)),
+            }
+        });
+        match shown {
+            Ok(text) => {
+                if !first {
+                    writeln!(stdout)?;
+                }
+                first = false;
+                stdout.write_all(text.as_bytes())?;
+            }
+            Err(e) => {
+                stdout.flush()?;
+                eprintln!("retake: {e}");
+                failed += 1;
+            }
+        }
+    }
+    Ok(i32::from(failed > 0))
 }
 
 /// `retake reap` (ADR 0003 item 9): the destination and credentials of `retake record`.

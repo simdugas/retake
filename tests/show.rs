@@ -1,0 +1,352 @@
+//! `retake show`: the committed example takes and edge cases rendered to text and
+//! compared with snapshots in `tests/snapshots/show/`, plus the command's exit codes
+//! through the real binary.
+//!
+//! After an intended change in the output, regenerate the snapshots with
+//! `RETAKE_UPDATE_SNAPSHOTS=1 cargo test --test show` and review the diff.
+
+use retake::show::terminal::{Options, render};
+use retake::show::{Target, load, resolve};
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// 2026-12-07T00:00:00Z, so ages in snapshots do not change.
+fn now() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(1_796_601_600)
+}
+
+/// Every take under `dir` (or those `args` name), rendered as `retake show` prints them.
+fn show(dir: &Path, args: &[&str], options: Options) -> String {
+    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+    resolve(dir, &args)
+        .unwrap()
+        .into_iter()
+        .map(|t| render(&load(&t.unwrap(), now()).unwrap(), &options))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn snapshot(name: &str, actual: &str) {
+    let path = root()
+        .join("tests/snapshots/show")
+        .join(format!("{name}.txt"));
+    if std::env::var_os("RETAKE_UPDATE_SNAPSHOTS").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, actual).unwrap();
+        return;
+    }
+    let expected = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "{}: {e}; RETAKE_UPDATE_SNAPSHOTS=1 writes it",
+            path.display()
+        )
+    });
+    assert!(
+        expected == actual,
+        "{} differs (RETAKE_UPDATE_SNAPSHOTS=1 rewrites it):\n--- expected\n{expected}\n--- actual\n{actual}",
+        path.display()
+    );
+}
+
+#[test]
+fn refund() {
+    snapshot(
+        "refund",
+        &show(&root().join("examples/refund"), &[], Options::default()),
+    );
+}
+
+#[test]
+fn refund_stream() {
+    let dir = root().join("examples/refund_stream");
+    snapshot("refund_stream", &show(&dir, &[], Options::default()));
+    let full = Options {
+        full: true,
+        exchange: Some(1),
+        ..Options::default()
+    };
+    snapshot("refund_stream_full_exchange_1", &show(&dir, &[], full));
+}
+
+#[test]
+fn curl() {
+    snapshot(
+        "curl",
+        &show(&root().join("examples/curl"), &[], Options::default()),
+    );
+}
+
+#[test]
+fn pytest_refund() {
+    snapshot(
+        "pytest_refund",
+        &show(
+            &root().join("examples/pytest_refund/takes"),
+            &[],
+            Options::default(),
+        ),
+    );
+}
+
+#[test]
+fn pytest_docs() {
+    snapshot(
+        "pytest_docs",
+        &show(
+            &root().join("examples/pytest_docs/takes"),
+            &[],
+            Options::default(),
+        ),
+    );
+}
+
+const HEADER: &str = r#"{"type":"header","format":1,"test_id":"t.py::test_edge","recorded_at":"2026-12-06T12:00:00.000Z","retake_version":"0.1.0","allow_unscanned":["image/*"]}"#;
+
+fn request(n: usize, text: &str, stream: bool) -> serde_json::Value {
+    json!({"type": "request", "exchange": n, "provider": "anthropic", "method": "POST",
+        "path": "/v1/messages", "headers": [["anthropic-version", "2026-10-21"]],
+        "body": {"model": "claude-test", "max_tokens": 10, "stream": stream,
+                 "messages": [{"role": "user", "content": text}]}})
+}
+
+fn stream_head(n: usize) -> Vec<serde_json::Value> {
+    vec![
+        json!({"type": "response", "exchange": n, "status": 200,
+            "headers": [["content-type", "text/event-stream"]], "stream": true}),
+        json!({"type": "event", "exchange": n, "offset_ms": 5, "event": "message_start",
+            "data": {"type": "message_start", "message": {"id": "msg_1", "model": "claude-test",
+                "role": "assistant", "content": [], "usage": {"input_tokens": 9, "output_tokens": 1}}}}),
+        json!({"type": "event", "exchange": n, "offset_ms": 6, "event": "content_block_start",
+            "data": {"type": "content_block_start", "index": 0,
+                     "content_block": {"type": "text", "text": ""}}}),
+        json!({"type": "event", "exchange": n, "offset_ms": 7, "event": "content_block_delta",
+            "data": {"type": "content_block_delta", "index": 0,
+                     "delta": {"type": "text_delta", "text": "Half an ans"}}}),
+    ]
+}
+
+fn write_take(dir: &Path, name: &str, records: &[serde_json::Value]) -> Target {
+    let mut text = format!("{HEADER}\n");
+    for r in records {
+        text.push_str(&format!("{r}\n"));
+    }
+    let path = dir.join(name);
+    std::fs::write(&path, text).unwrap();
+    Target {
+        path,
+        label: name.to_owned(),
+    }
+}
+
+/// Streams cut off by the provider (with its `error` event), closed by the client and
+/// never ended; an error superseded by a retry; and no footer.
+#[test]
+fn interrupted_streams_and_retries() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut records = vec![request(0, "cut off", true)];
+    records.extend(stream_head(0));
+    records.push(
+        json!({"type": "event", "exchange": 0, "offset_ms": 8, "event": "error",
+        "data": {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}}),
+    );
+    records.push(json!({"type": "stream_end", "exchange": 0, "offset_ms": 1250, "outcome": "upstream_error"}));
+    records.push(request(1, "closed", true));
+    records.extend(stream_head(1));
+    records.push(
+        json!({"type": "stream_end", "exchange": 1, "offset_ms": 20, "outcome": "client_closed"}),
+    );
+    records.push(request(2, "in flight", true));
+    records.extend(stream_head(2));
+    records.push(request(3, "rate limited", false));
+    records.push(
+        json!({"type": "response", "exchange": 3, "status": 429, "headers": [],
+        "body": {"type": "error", "error": {"type": "rate_limit_error", "message": "Slow down"}}}),
+    );
+    records.push(request(4, "rate limited", false));
+    records.push(
+        json!({"type": "response", "exchange": 4, "status": 200, "headers": [],
+        "body": {"role": "assistant", "model": "claude-test", "stop_reason": "end_turn",
+                 "content": [{"type": "text", "text": "Done"}]}}),
+    );
+    records.push(json!({"type": "dropped", "exchange": 3, "retried_by": 4}));
+    records.push(request(5, "never answered", false));
+    let target = write_take(dir.path(), "edge.take", &records);
+    snapshot(
+        "interrupted",
+        &render(&load(&target, now()).unwrap(), &Options::default()),
+    );
+}
+
+/// Blob and withheld content (as references, a missing blob marked), decoded text
+/// documents, text and multipart bodies, long text and thinking, and an earlier history.
+#[test]
+fn stored_content_and_truncation() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("_blobs")).unwrap();
+    let present = "a".repeat(64);
+    std::fs::write(
+        dir.path().join(format!("_blobs/sha256-{present}.png")),
+        b"png",
+    )
+    .unwrap();
+    let long: Vec<String> = (1..=25).map(|i| format!("line {i}")).collect();
+    let records = vec![
+        json!({"type": "request", "exchange": 0, "provider": "anthropic", "method": "POST",
+        "path": "/v1/messages", "headers": [],
+        "body": {"model": "claude-test", "system": [{"type": "text", "text": "Be brief.\nAlways."}],
+            "messages": [
+                {"role": "user", "content": "first"},
+                {"role": "assistant", "content": "earlier reply"},
+                {"role": "user", "content": [
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                        "blob": format!("sha256:{present}"), "bytes": 3}},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/gif",
+                        "blob": format!("sha256:{}", "b".repeat(64)), "bytes": 2048}},
+                    {"type": "document", "title": "notes", "source": {"type": "base64",
+                        "media_type": "text/plain", "text": "decoded\ntext"}},
+                    {"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
+                        "withheld": format!("sha256:{}", "c".repeat(64)), "bytes": 5_000_000}},
+                    {"type": "text", "text": long.join("\n")}
+                ]}
+            ]}}),
+        json!({"type": "response", "exchange": 0, "status": 200, "headers": [],
+            "body": {"role": "assistant", "model": "claude-test-2026", "stop_reason": "end_turn",
+                "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 7},
+                "content": [{"type": "thinking", "thinking": "Let me think.", "signature": "x"},
+                            {"type": "redacted_thinking", "data": "x"},
+                            {"type": "text", "text": "ok"}]}}),
+        json!({"type": "request", "exchange": 1, "provider": "anthropic", "method": "POST",
+            "path": "/v1/files", "headers": [],
+            "body_multipart": [{"name": "purpose", "text": "assistants"},
+                {"name": "file", "filename": "x.bin", "media_type": "application/octet-stream",
+                 "withheld": format!("sha256:{}", "d".repeat(64)), "bytes": 12}]}),
+        json!({"type": "response", "exchange": 1, "status": 200, "headers": [],
+            "body_blob": {"blob": format!("sha256:{present}"), "bytes": 3, "media_type": "image/png"}}),
+        json!({"type": "request", "exchange": 2, "provider": "anthropic", "method": "GET",
+            "path": "/v1/models", "query": "limit=1", "headers": []}),
+        json!({"type": "response", "exchange": 2, "status": 502, "headers": [],
+            "body_text": "Bad gateway"}),
+        json!({"type": "footer", "outcome": "failed",
+            "unscanned": [{"exchange": 1, "record": "response", "pointer": "",
+                "media_type": "image/png", "bytes": 3, "blob": format!("sha256:{present}")}]}),
+    ];
+    let target = write_take(dir.path(), "stored.take", &records);
+    let view = load(&target, now()).unwrap();
+    snapshot("stored", &render(&view, &Options::default()));
+    let full = Options {
+        full: true,
+        exchange: Some(0),
+        ..Options::default()
+    };
+    snapshot("stored_full", &render(&view, &full));
+}
+
+#[test]
+fn colour_only_when_asked() {
+    let dir = root().join("examples/curl");
+    assert!(!show(&dir, &[], Options::default()).contains('\x1b'));
+    let color = Options {
+        color: true,
+        ..Options::default()
+    };
+    assert!(show(&dir, &[], color).contains("\x1b[1m#0 POST /v1/messages\x1b[0m"));
+}
+
+fn retake(cwd: &Path, args: &[&str]) -> Output {
+    let out = Command::new(env!("CARGO_BIN_EXE_retake"))
+        .env_remove("RETAKE_TAKES_DIR")
+        .env_remove("NO_COLOR")
+        .arg("show")
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run retake");
+    eprintln!("--- stderr ---\n{}", String::from_utf8_lossy(&out.stderr));
+    out
+}
+
+#[test]
+fn takes_are_named_by_path_or_test_id() {
+    let dir = root().join("examples/pytest_refund");
+    let by_id = retake(
+        &dir,
+        &[
+            "--takes-dir",
+            "takes",
+            "test_refund.py::test_refund_amount[all]",
+        ],
+    );
+    assert_eq!(by_id.status.code(), Some(0));
+    let by_relative = retake(
+        &dir,
+        &[
+            "--takes-dir=takes",
+            "test_refund.py/test_refund_amount/case-all",
+        ],
+    );
+    let by_file = retake(
+        &dir,
+        &["takes/test_refund.py/test_refund_amount/case-all.take"],
+    );
+    let text = String::from_utf8(by_id.stdout).unwrap();
+    assert!(
+        text.starts_with("test_refund.py/test_refund_amount/case-all.take\n"),
+        "{text}"
+    );
+    assert_eq!(text, String::from_utf8(by_relative.stdout).unwrap());
+    assert!(
+        String::from_utf8(by_file.stdout)
+            .unwrap()
+            .starts_with("takes/test_refund.py/test_refund_amount/case-all.take\n")
+    );
+    assert!(!text.contains('\x1b'), "no colour when not on a terminal");
+}
+
+/// A take that does not parse is reported with the line and the reason, the others are
+/// still shown, and the command exits 1; so does a name that matches no take, or an
+/// exchange the take does not have.
+#[test]
+fn failures_exit_1() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("tests/takes");
+    std::fs::create_dir_all(&takes).unwrap();
+    std::fs::copy(
+        root().join("examples/curl/_main.take"),
+        takes.join("_main.take"),
+    )
+    .unwrap();
+    std::fs::write(
+        takes.join("broken.take"),
+        format!("{HEADER}\n{{\"type\":\"request\",\"exchange\":\n{{}}\n"),
+    )
+    .unwrap();
+    let out = retake(dir.path(), &[]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("cannot read tests/takes/broken.take: line 2:"),
+        "{stderr}"
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("_main.take\n"));
+
+    let out = retake(dir.path(), &["nonesuch"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no take file nonesuch"));
+
+    let out = retake(dir.path(), &["_main", "--exchange", "3"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("_main.take has no exchange 3 (it has exchange 0)")
+    );
+
+    let out = retake(dir.path(), &["--takes-dir", "missing"]);
+    assert_eq!(out.status.code(), Some(2));
+}

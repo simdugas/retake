@@ -4,6 +4,7 @@
 //! Module map:
 //! - [`cli`], [`app`]: the `retake` commands.
 //! - [`check`], [`ls`] (ADR 0010 items 6–7): `retake check` and `retake ls`.
+//! - [`show`]: `retake show`, a take as a view model rendered for the terminal.
 //! - [`dependents`] (ADR 0007 item 12): test takes using IDs from `_session.take`.
 //! - [`finalize`]: end-of-run finalization and `retake finalize` (ADR 0007 item 12).
 //! - [`leftovers`]: `retake clean` and `retake init` (ADR 0003 item 5).
@@ -44,6 +45,7 @@ pub mod reap;
 pub mod redact;
 pub mod resource;
 pub mod schema;
+pub mod show;
 pub mod sse;
 pub mod staleness;
 pub mod stream;

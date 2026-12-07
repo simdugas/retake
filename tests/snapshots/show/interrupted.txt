@@ -1,0 +1,53 @@
+edge.take
+  test      t.py::test_edge
+  recorded  2026-12-06T12:00:00.000Z (12h ago) by Retake 0.1.0
+  result    incomplete
+  stale     no
+  models    claude-test
+  exchanges 6, 3 not replayed
+  unscanned allowed for image/*; no part stored unscanned
+
+#0 POST /v1/messages -> 200, streamed
+   model claude-test, anthropic-version 2026-10-21
+   user
+     cut off
+   assistant  tokens 9 in, 1 out
+     Half an ans
+     error overloaded_error: Overloaded
+   stream    4 events, upstream_error after 1.250s: the provider connection failed mid-stream
+
+#1 POST /v1/messages -> 200, streamed
+   model claude-test, anthropic-version 2026-10-21
+   user
+     closed
+   assistant  tokens 9 in, 1 out
+     Half an ans
+   stream    3 events, client_closed after 0.020s: the client stopped reading
+
+#2 POST /v1/messages -> 200, streamed
+   model claude-test, anthropic-version 2026-10-21
+   user
+     in flight
+   assistant  tokens 9 in, 1 out
+     Half an ans
+   stream    3 events, unfinished: still in flight when the recording stopped; not replayed
+
+#3 POST /v1/messages -> 429
+   model claude-test, anthropic-version 2026-10-21
+   dropped: retried by #4, not replayed
+   user
+     rate limited
+   error rate_limit_error: Slow down
+
+#4 POST /v1/messages -> 200
+   model claude-test, anthropic-version 2026-10-21
+   user
+     rate limited
+   assistant  stop end_turn
+     Done
+
+#5 POST /v1/messages -> no response
+   model claude-test, anthropic-version 2026-10-21
+   no response record: the recording stopped first; not replayed
+   user
+     never answered
