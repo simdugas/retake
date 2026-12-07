@@ -36,6 +36,28 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
   could also lose the whole stream. It happened rarely, on busy machines; replaying such
   a take broke off early or found no recorded response. The take now has every event
   the client received.
+- When two secret patterns matched overlapping text, only the earlier match was redacted,
+  so the rest of a longer secret was written to the take in clear, and the final scan did
+  not catch it. This happened with a user pattern that ends inside a known key format
+  (such as `Bearer …` before an Anthropic key), and with two known formats that run
+  together (such as a Slack token followed by a GitHub token). The whole overlapping
+  stretch is now one placeholder, in requests, responses, and streams. Re-record takes
+  that hold such a leftover: they contain part of a secret, and their requests no longer
+  match on replay.
+- `retake record` followed redirects from the provider, sending the API key and the
+  request body to the redirect's destination and recording the response from there. The
+  redirect now goes to the client as the provider sent it, and the take records it.
+  `retake reap` no longer follows redirects either.
+- A username or password in `--record-anthropic-url` (or `ANTHROPIC_BASE_URL`), and a
+  key in a request's query, were printed when Retake started, in its summary, and when
+  the provider could not be reached, and were sent to the client in the error response.
+  They are now left out or redacted. `retake reap` no longer shows them either.
+- The run's `RETAKE_TOKEN` now comes from the operating system's secure random number
+  generator, and is checked in constant time.
+- Retake read a control call's whole body before checking its token, so any local
+  process could make it hold an arbitrarily large body in memory. The token is now
+  checked first, and control call bodies are limited to 1 MiB. Requests to the provider
+  have no limit, as before.
 
 ## [0.1.0] - 2026-12-06
 
