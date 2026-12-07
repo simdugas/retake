@@ -56,9 +56,18 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
    The take format is unchanged: the class is derived from the recorded events, and
    `stream_end` keeps its meaning (ADR 0004).
 
+   A failed write to the take (a full disk, a `_blobs/` directory that cannot be written)
+   also refuses the recording: no later write is attempted and the test fails.
+
    A refused recording is treated like a failed test (previous cassette kept), except that
    its `.partial` is kept for debugging like any leftover (item 5), unless the final
-   redaction scan found a secret in it (ADR 0005 #8), in which case it is deleted. Refusal
+   redaction scan found a secret in it (ADR 0005 #8), in which case it is deleted. The
+   kept `.partial`'s header is rewritten with an optional `refused` field holding the
+   reason (redacted, then covered by the final scan); a `.partial` that cannot be marked is
+   deleted rather than left looking like a crash's leftover. `retake finalize` never
+   finalizes a marked `.partial`: a refused `_session.take.partial` makes it finalize
+   nothing and exit 1, and other refused leftovers are listed as refused. Leftovers
+   written before the field existed are unmarked and look like a crash's. Refusal
    is decided at the end of the run (or test), never by stopping the run early. Compressed
    error responses are not recorded and so not classified; this is left to the
    binary-content ADR. Tests opt out per status or error type with the `expect_errors`
@@ -76,7 +85,9 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
    endpoint on the proxy** (ADR 0006). If that signal never arrives (the plugin crashed, the
    runner was killed), the `.partial` stays a `.partial`. If an exchange is still in flight
    when the in-flight timeout expires, completed exchanges are finalized and the unfinished
-   one is dropped.
+   one is dropped. After the wrapped command exits, the proxy instead waits a fixed
+   shutdown grace of 10 seconds, not the in-flight timeout, since nothing is left to
+   finish the exchange (ADR 0006 #11).
 
 7. **Records are written in arrival order.** Parallel sub-agents in one test may interleave
    differently between runs.
@@ -99,7 +110,7 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
      - Credentials: `ANTHROPIC_API_KEY`, or `ANTHROPIC_AUTH_TOKEN` as the SDK accepts it.
      - Tracked kinds in v0.1: Anthropic files and message batches. Other kinds (Skills,
        Managed Agents objects, files created inside code execution) are listed in the
-       README as not tracked yet; the endpoint table is built to add them.
+       guide as not tracked yet; the endpoint table is built to add them.
    - Recordings are **not** refused for leaving resources behind: tests may create state on
      purpose and remove it in teardown.
    - **When a recording is discarded or refused, or a take or `.partial` holding
