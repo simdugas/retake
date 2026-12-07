@@ -87,7 +87,9 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
    retry. An error type name matches the error however it arrives, in a stream or in a
    non-streamed body: `expect_errors: ["overloaded_error"]` keeps a `529` with that type
    and an in-band overload, and `["billing_error"]` a `400` or `402` billing error. A
-   status does not name an `error` event in a stream. In `_main.take` mode,
+   status keeps a non-streamed error of that status even when its body's error type is
+   stricter: `expect_errors: [400]` keeps a `400` with `billing_error`. A status does not
+   name an `error` event in a stream. In `_main.take` mode,
    `--allow-errors` does the same for the whole run.
    Transient-error exchanges are appended like any other; when a retry succeeds, a `dropped`
    record marks the earlier exchange so replay ignores it (ADR 0001). No rewrite and no

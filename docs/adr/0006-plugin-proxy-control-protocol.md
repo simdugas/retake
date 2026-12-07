@@ -55,7 +55,8 @@ authenticated.
    - `options`: per-test settings such as `keep_failed` and `expect_errors` (statuses, and
      error type names such as `"overloaded_error"`, of `error` events inside a stream or
      of non-streamed error bodies, to record as-is instead of refusing or dropping them,
-     ADR 0003)
+     ADR 0003; a status keeps a non-streamed error of that status even when its body's
+     error type is stricter, e.g. `[400]` keeps a `400` with `billing_error`)
    The response to `begin` carries `recorded_at` from the test's take header (in replay
    mode), so plugins never read take files themselves.
 8. **Time freezing (opt-in).** Each plugin provides a helper that freezes the clock at

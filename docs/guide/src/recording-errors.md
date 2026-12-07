@@ -46,7 +46,9 @@ messages are never read. The take stores the response as it was.
 error types name errors however they arrive: `expect_errors=[529, "overloaded_error"]`
 keeps an overload whether it comes as a status, in an error body, or in a stream, and
 `expect_errors=["billing_error"]` keeps a billing error whether its status is `400` or
-`402`. A status does not name an `error` event in a stream, whose status is `200`; see
+`402`. A status keeps every non-streamed error of that status, even one whose error type
+is stricter: `expect_errors=[400]` keeps a `400` with `billing_error` too. A status does
+not name an `error` event in a stream, whose status is `200`; see
 the plugin's [README](https://github.com/simdugas/retake/blob/main/python/pytest-retake/README.md#per-test-settings).
 
 Dropped and refused exchanges are listed in the recording summary. A refused recording's
