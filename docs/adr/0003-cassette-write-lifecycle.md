@@ -42,14 +42,29 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
      refused.
    - *Request errors* (any other `4xx`, e.g. `400`): always kept, since a test may cover them.
 
+   *Errors inside a stream*: a `200` stream can carry an `error` event (e.g.
+   `overloaded_error`, the in-band equivalent of a `529`). Any `error` event anywhere in a
+   stream classifies the exchange by its error type, also when the client then closed the
+   stream:
+
+   | Error type | Class |
+   |---|---|
+   | `overloaded_error`, `api_error`, `rate_limit_error`, any type not listed here | Transient |
+   | `authentication_error`, `permission_error`, `billing_error` | Account |
+   | `invalid_request_error`, `not_found_error`, `request_too_large` | Kept (request error) |
+
+   The take format is unchanged: the class is derived from the recorded events, and
+   `stream_end` keeps its meaning (ADR 0004).
+
    A refused recording is treated like a failed test (previous cassette kept), except that
    its `.partial` is kept for debugging like any leftover (item 5), unless the final
    redaction scan found a secret in it (ADR 0005 #8), in which case it is deleted. Refusal
    is decided at the end of the run (or test), never by stopping the run early. Compressed
    error responses are not recorded and so not classified; this is left to the
-   binary-content ADR. Tests opt out per status with the `expect_errors` option in `begin`
-   (ADR 0006), e.g. `expect_errors: [429]` keeps a real `429` and its retry. In `_main.take`
-   mode, `--allow-errors` does the same for the whole run.
+   binary-content ADR. Tests opt out per status or error type with the `expect_errors`
+   option in `begin` (ADR 0006), e.g. `expect_errors: [429]` keeps a real `429` and its
+   retry, and `expect_errors: [529, "overloaded_error"]` also keeps an in-band overload. In
+   `_main.take` mode, `--allow-errors` does the same for the whole run.
    Transient-error exchanges are appended like any other; when a retry succeeds, a `dropped`
    record marks the earlier exchange so replay ignores it (ADR 0001). No rewrite and no
    in-memory holding are needed.

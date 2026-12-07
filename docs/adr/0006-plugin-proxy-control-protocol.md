@@ -46,7 +46,8 @@ authenticated.
 7. **`POST /_retake/v1/test/begin`** with `{id, cassette_name?, options?}`:
    - `id`: the runner's full test ID
    - `cassette_name`: explicit name override (ADR 0002)
-   - `options`: per-test settings such as `keep_failed` and `expect_errors` (statuses to
+   - `options`: per-test settings such as `keep_failed` and `expect_errors` (statuses, and
+     error type names of `error` events inside a stream such as `"overloaded_error"`, to
      record as-is instead of refusing or dropping them, ADR 0003)
    The response to `begin` carries `recorded_at` from the test's take header (in replay
    mode), so plugins never read take files themselves.

@@ -311,3 +311,13 @@ Planning only: nothing is published until the owner says so.
 | D4 | Randomness | One run by default; `--runs N` reports frequencies | Accepted → ADR 0014 |
 | D5 | Output and failing | Text, `--json`, `--markdown`; exit 1 on drift, `--report-only`; fresh takes kept, never committed by Retake | Accepted → ADR 0014 |
 | D6 | Cost and side effects | `--max-requests N` cap; leftovers reported, `--reap` deletes them | Accepted → ADR 0014 |
+
+## In-band stream errors (2026-12-06)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| IE1 | `error` events in a `200` stream | Classified by error type: `overloaded_error`, `api_error`, `rate_limit_error` and unlisted types transient; `authentication_error`, `permission_error`, `billing_error` account; `invalid_request_error`, `not_found_error`, `request_too_large` kept | Accepted → ADR 0003 #4 |
+| IE2 | An error event, then the client closes | The error event decides the class | Accepted → ADR 0003 #4 |
+| IE3 | Take format | Unchanged: the class is derived from the recorded events; `stream_end` outcomes keep their meaning | Accepted → ADR 0003 #4, 0004 #5 |
+| IE4 | Opting out | `expect_errors` accepts error type names as well as statuses, e.g. `[529, "overloaded_error"]`; without a plugin, `--allow-errors` | Accepted → ADR 0003 #4, 0006 #7 |
+| IE5 | Existing takes | `retake check` warns (never errors) on in-band transient or account errors; `retake show` marks error events | Accepted |

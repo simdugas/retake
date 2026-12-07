@@ -37,7 +37,8 @@ cancellation. Replay must give the agent's streaming code real material to work 
 5. **Every stream ends with a `stream_end` record** whose `outcome` is `complete`,
    `upstream_error` (the provider's connection broke) or `client_closed` (the client stopped
    reading). A stream with no `stream_end` was still in flight when recording stopped; it
-   is not replayed, and replay warns.
+   is not replayed, and replay warns. An `error` event inside the stream does not change
+   `stream_end`; the exchange's error class is derived from its events (ADR 0003 #4).
 
 6. **Interrupted streams:**
    - `client_closed` streams are kept, and replay reproduces the break: an agent cancelling
