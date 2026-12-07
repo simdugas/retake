@@ -18,6 +18,7 @@
 - [Binary content](binary-content.md)
 - [Server-side resources and `retake reap`](resources.md)
 - [Checking, listing and versions](checking-takes.md)
+- [Reading a take: `retake show`](showing-takes.md)
 
 # Reference
 

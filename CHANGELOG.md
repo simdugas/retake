@@ -8,6 +8,15 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
 
 ## [Unreleased]
 
+### Added
+
+- `retake show` prints a take readably: when and by which Retake it was recorded, how its
+  run ended, and whether it is stale, then each exchange as a conversation (system
+  prompt, new turns, the reply's text, tool calls, thinking, stop reason, and usage).
+  Streams are assembled from their events, with how they ended; blobs are shown as
+  references, never their content. Takes are named by file, path, or test ID; `--full`
+  cuts nothing, and `--exchange N` shows one exchange.
+
 ### Changed
 
 - `pytest-retake` and `retake-cli` require Python 3.10 or later. Python 3.9 reached its

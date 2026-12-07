@@ -15,6 +15,7 @@ Commands:
   finalize  Finish a recording run that crashed while `_session.take` had dependents: rename the `.partial` files it left (completing `_session.take.partial`) if every dependent test was re-recorded, as the run would have at its end; otherwise rename nothing and list the tests that must be included
   check     Check the takes statically, without running tests or calling any API: every line parses and matches the take schema, the take is complete, the current `retake.toml`'s rules and redaction patterns accept it; also lists leftover `.partial` files, takes from failed or unfinished runs and stale takes. Exits 1 on errors (and on stale takes with `--fail-on-stale`)
   ls        List every take: its test ID, age, the Retake version that recorded it, the models in its exchanges, its outcome or exit code, and why it is stale, if it is. Takes that cannot be read are listed with the reason and make it exit 1
+  show      Show takes readably: when and by which Retake each was recorded and how its run ended, then every exchange as a conversation (system prompt, new turns, the reply with its text, tool calls, and stop reason), streams assembled from their events and how they ended, blobs as references, resources and session IDs. Long parts are cut unless `--full`. Colour when stdout is a terminal, unless `NO_COLOR` is set. Exits 1 when a take cannot be read or found
   upgrade   Rewrite takes recorded in the previous take format to the current one, keeping their meaning. Every take this Retake reads is in format 1, the only format so far, so there is nothing to rewrite yet
   reap      Delete the server-side resources (uploaded files, message batches) that recordings created and did not delete, as listed by `resource` records in the committed takes and in `_resource.take`, using your own ANTHROPIC_API_KEY. Lists them and asks first; never deletes anything not named by such a record. Unlike `retake clean`, it acts on the provider account, not on local files. Uses ANTHROPIC_AUTH_TOKEN (as a bearer token) when ANTHROPIC_API_KEY is unset
   init      Set up a project for Retake: add `*.take.partial` and `_resource.take` to `.gitignore` and mark the takes directory's `_blobs/` files as binary in `.gitattributes`, both in the current directory (creating them if needed). Running it again changes nothing
@@ -121,6 +122,23 @@ Usage: retake ls [OPTIONS]
 Options:
       --takes-dir <DIR>  Directory holding take files [env: RETAKE_TAKES_DIR=] [default: tests/takes]
       --json             Print the list as JSON (`"version": 1`, see schema/ls-v1.schema.json)
+  -h, --help             Print help
+```
+
+## `retake show`
+
+```text
+Show takes readably: when and by which Retake each was recorded and how its run ended, then every exchange as a conversation (system prompt, new turns, the reply with its text, tool calls, and stop reason), streams assembled from their events and how they ended, blobs as references, resources and session IDs. Long parts are cut unless `--full`. Colour when stdout is a terminal, unless `NO_COLOR` is set. Exits 1 when a take cannot be read or found
+
+Usage: retake show [OPTIONS] [TAKE|TEST-ID]...
+
+Arguments:
+  [TAKE|TEST-ID]...  Takes to show, each a take file's path, a path relative to the takes directory (`.take` optional), or a test ID as `retake ls` prints it. Default: every take in the takes directory
+
+Options:
+      --takes-dir <DIR>  Directory holding take files [env: RETAKE_TAKES_DIR=] [default: tests/takes]
+      --full             Cut nothing: the whole system prompt, the earlier messages of each request, thinking, and long text and JSON in full
+      --exchange <N>     Show only the exchange with this number (as in the take file, from 0)
   -h, --help             Print help
 ```
 
