@@ -406,6 +406,10 @@ impl Takes {
                 if let Some(warning) = footer.run_warning(&path) {
                     eprintln!("retake: warning: {warning}");
                 }
+                // ADR 0004 item 5, as for `_main.take`.
+                if let Some(warning) = take.unfinished_warning(&path) {
+                    eprintln!("retake: warning: {warning}");
+                }
                 let recorded_at = take.header.recorded_at;
                 let by_version =
                     crate::staleness::by_version(take.header.retake_version.as_deref());

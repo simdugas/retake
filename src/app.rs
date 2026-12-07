@@ -675,13 +675,8 @@ fn load_main(path: &Path, backends: &Backends) -> anyhow::Result<(SharedMatcher,
     if let Some(warning) = footer.run_warning(path) {
         eprintln!("retake: warning: {warning}");
     }
-    if take.unfinished_streams > 0 {
-        eprintln!(
-            "retake: warning: {} holds {} streamed exchange(s) that never finished; \
-             they are not replayed",
-            path.display(),
-            take.unfinished_streams
-        );
+    if let Some(warning) = take.unfinished_warning(path) {
+        eprintln!("retake: warning: {warning}");
     }
     let stale = crate::staleness::by_version(take.header.retake_version.as_deref());
     let matcher = (backends.matcher)(take)

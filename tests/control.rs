@@ -773,3 +773,47 @@ async fn finalize_refuses_a_refused_session_partial() {
         "{text}"
     );
 }
+
+/// ADR 0004 item 5: replay warns about streamed exchanges that never finished (no
+/// `stream_end`) in per-test takes and `_session.take`, as it does for `_main.take`.
+#[test]
+fn replay_warns_about_unfinished_streams_in_every_take() {
+    let (_dir, takes, work) = work_dirs();
+    let take = |test_id: &str, footer: &str| {
+        format!(
+            "{{\"type\":\"header\",\"format\":1,\"test_id\":\"{test_id}\",\
+             \"recorded_at\":\"2026-12-01T00:00:00.000Z\"}}\n\
+             {{\"type\":\"request\",\"exchange\":0,\"provider\":\"anthropic\",\
+             \"method\":\"POST\",\"path\":\"/v1/messages\",\"headers\":[],\
+             \"body\":{{\"model\":\"m\"}}}}\n\
+             {{\"type\":\"response\",\"exchange\":0,\"status\":200,\
+             \"headers\":[[\"content-type\",\"text/event-stream\"]],\"stream\":true}}\n\
+             {{\"type\":\"event\",\"exchange\":0,\"offset_ms\":0,\"event\":\"ping\",\
+             \"data\":{{\"type\":\"ping\"}}}}\n\
+             {{\"type\":\"footer\",{footer}}}\n"
+        )
+    };
+    std::fs::create_dir_all(takes.join("t.py")).unwrap();
+    std::fs::write(
+        takes.join("_session.take"),
+        take("_session", "\"run_exit\":0"),
+    )
+    .unwrap();
+    std::fs::write(
+        takes.join("t.py/test_s.take"),
+        take("t.py::test_s", "\"outcome\":\"passed\""),
+    )
+    .unwrap();
+    let script = "ctl hello /_retake/hello\nbegin b t.py::test_s\nend e t.py::test_s passed\n";
+    let out = run(sh(&mut retake("replay", &takes, &work, script)));
+    let err = stderr(&out);
+    assert!(out.status.success(), "{err}");
+    for name in ["_session.take", "t.py/test_s.take"] {
+        assert!(
+            err.contains(&format!(
+                "{name} holds 1 streamed exchange(s) that never finished; they are not replayed"
+            )),
+            "{name}: {err}"
+        );
+    }
+}

@@ -177,6 +177,20 @@ pub struct Take {
     pub resources: Vec<crate::resource::ResourceRecord>,
 }
 
+impl Take {
+    /// Replay's warning about streamed exchanges that never finished (ADR 0004 item 5):
+    /// they are not replayed. `None` when there are none.
+    pub fn unfinished_warning(&self, path: &Path) -> Option<String> {
+        (self.unfinished_streams > 0).then(|| {
+            format!(
+                "{} holds {} streamed exchange(s) that never finished; they are not replayed",
+                path.display(),
+                self.unfinished_streams
+            )
+        })
+    }
+}
+
 /// Identifies an exchange within one [`TakeWriter`] (its exchange index).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ExchangeId(pub usize);
