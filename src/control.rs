@@ -19,7 +19,7 @@ use crate::matcher::{MatchStats, MatcherCtor, MatcherReport};
 use crate::naming;
 use crate::proxy::{SharedMatcher, SharedWriter};
 use crate::take::{SESSION_TEST_ID, TakeFooter, TakeHeader, TakeStore, TakeWriter, TestOutcome};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -127,8 +127,11 @@ struct Registry {
     session: Option<Sink>,
     tests: HashMap<String, Arc<Test>>,
     /// Lower-cased take path → test ID, to refuse two tests sharing a file on
-    /// case-insensitive file systems.
+    /// case-insensitive file systems. Includes tests still opening their take.
     paths: HashMap<String, String>,
+    /// Test IDs whose `test/begin` is opening their take: reserved, with their path in
+    /// [`Registry::paths`], so that a concurrent begin is refused.
+    opening: HashSet<String>,
     /// Late requests as `test ID: METHOD /path` (ADR 0006 item 14).
     late: Vec<String>,
     results: Vec<TestResult>,
@@ -155,7 +158,14 @@ pub struct Takes {
     /// Record runs where `_session.take` has these dependents finalize every take at the
     /// end of the run instead of per test (ADR 0007 item 12).
     deferred: Option<Vec<Dependent>>,
+    /// Tests: called by `test/begin` with the test ID after its checks, before it opens
+    /// the take.
+    #[cfg(test)]
+    before_open: Mutex<Option<BeginHook>>,
 }
+
+#[cfg(test)]
+type BeginHook = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// A fresh per-run token: 128 bits from the operating system's CSPRNG, in hex. It is the
 /// only authentication of the control endpoints (ADR 0006 item 3).
@@ -234,6 +244,8 @@ impl Takes {
             stats: Mutex::new(MatchStats::default()),
             stale: Mutex::new(Vec::new()),
             deferred: None,
+            #[cfg(test)]
+            before_open: Mutex::new(None),
         }
     }
 
@@ -514,8 +526,8 @@ impl Takes {
         };
         let key = display(&name).to_lowercase();
         {
-            let registry = lock(&self.registry);
-            if registry.tests.contains_key(&begin.id) {
+            let mut registry = lock(&self.registry);
+            if registry.tests.contains_key(&begin.id) || registry.opening.contains(&begin.id) {
                 return Err(Refusal(
                     409,
                     "retake_test_repeated",
@@ -539,8 +551,27 @@ impl Takes {
                     ),
                 ));
             }
+            // Reserved under the same lock as the checks, so that a concurrent begin
+            // (pytest-xdist workers) sees them while this one opens the take.
+            registry.paths.insert(key.clone(), begin.id.clone());
+            registry.opening.insert(begin.id.clone());
         }
-        let (sink, recorded_at) = self.open(&name, &begin.id, begin.options.expect_errors)?;
+        #[cfg(test)]
+        {
+            let hook = lock(&self.before_open).clone();
+            if let Some(hook) = hook {
+                hook(&begin.id);
+            }
+        }
+        let (sink, recorded_at) = match self.open(&name, &begin.id, begin.options.expect_errors) {
+            Ok(opened) => opened,
+            Err(refusal) => {
+                let mut registry = lock(&self.registry);
+                registry.paths.remove(&key);
+                registry.opening.remove(&begin.id);
+                return Err(refusal);
+            }
+        };
         let keep_failed = begin.options.keep_failed
             || matches!(
                 self.kind,
@@ -561,7 +592,7 @@ impl Takes {
             requests: AtomicUsize::new(0),
         });
         let mut registry = lock(&self.registry);
-        registry.paths.insert(key, begin.id.clone());
+        registry.opening.remove(&begin.id);
         registry.tests.insert(begin.id, test);
         let recorded_at = match recorded_at {
             Some(t) => Some(crate::take::jsonl::format_time(t).map_err(|e| {
@@ -1137,6 +1168,102 @@ mod tests {
         assert_eq!(decode_test_header(b"bad%2"), None);
         assert_eq!(decode_test_header(b"bad%zz"), None);
         assert_eq!(decode_test_header(b"%ff"), None, "not UTF-8");
+    }
+
+    fn record_takes(dir: &Path) -> Arc<Takes> {
+        let store: Arc<dyn TakeStore> = Arc::new(crate::take::jsonl::JsonlTakeStore::default());
+        let main = store
+            .create(
+                &dir.join("_main.take"),
+                &TakeHeader::new(SystemTime::now(), None),
+            )
+            .unwrap();
+        let takes = Takes::new(
+            Kind::Record {
+                store,
+                allow_errors: true,
+                keep_failed: false,
+            },
+            dir.to_owned(),
+            Sink::Record {
+                writer: Arc::new(Mutex::new(Some(main))),
+                errors: None,
+            },
+            Duration::from_secs(1),
+            "token".into(),
+        );
+        takes.hello().unwrap();
+        Arc::new(takes)
+    }
+
+    fn begin(takes: &Takes, id: &str) -> Result<BeginReply, Refusal> {
+        takes.begin(Begin {
+            id: id.into(),
+            ..Default::default()
+        })
+    }
+
+    /// ADR 0006 item 10: `test/begin` refuses a test ID already begun and a take path
+    /// already in use (names differing only in case), also while the first begin is
+    /// still opening its take (concurrent pytest-xdist workers). The first begin is held
+    /// between its checks and opening its take while the second one runs.
+    #[test]
+    fn concurrent_begins_cannot_share_a_test_or_a_take() {
+        for (first, second, refusal) in [
+            (
+                "t.py::test_x[A]",
+                "t.py::test_x[a]",
+                "retake_name_collision",
+            ),
+            ("t.py::test_y", "t.py::test_y", "retake_test_repeated"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let takes = record_takes(dir.path());
+            let (reached, wait_reached) = std::sync::mpsc::channel();
+            let (release, wait_release) = std::sync::mpsc::channel::<()>();
+            let wait_release = Mutex::new(wait_release);
+            let held = first.to_owned();
+            let once = Mutex::new(Some(reached));
+            *lock(&takes.before_open) = Some(Arc::new(move |id| {
+                let reached = if id == held { lock(&once).take() } else { None };
+                if let Some(reached) = reached {
+                    reached.send(()).unwrap();
+                    lock(&wait_release).recv().unwrap();
+                }
+            }));
+            let t = Arc::clone(&takes);
+            let first_begin = std::thread::spawn(move || begin(&t, first));
+            wait_reached.recv().unwrap();
+            let refused = begin(&takes, second);
+            release.send(()).unwrap();
+            assert!(first_begin.join().unwrap().is_ok(), "{first}");
+            match refused {
+                Err(Refusal(409, kind, _)) => assert_eq!(kind, refusal, "{second}"),
+                Err(Refusal(status, kind, m)) => panic!("{second}: {status} {kind} {m}"),
+                Ok(reply) => panic!("{second} began too, sharing {}", reply.take),
+            }
+        }
+    }
+
+    /// A begin whose take cannot be opened reserves nothing: the test can begin again.
+    #[test]
+    fn a_begin_that_cannot_open_its_take_can_be_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let takes = record_takes(dir.path());
+        std::fs::write(dir.path().join("t.py"), "a file, not a directory").unwrap();
+        let Err(Refusal(_, kind, _)) = begin(&takes, "t.py::test_z") else {
+            panic!("its take cannot be created")
+        };
+        assert_eq!(kind, "retake_take_unusable");
+        std::fs::remove_file(dir.path().join("t.py")).unwrap();
+        assert_eq!(
+            begin(&takes, "t.py::test_z").unwrap().take,
+            "t.py/test_z.take"
+        );
+        assert!(
+            begin(&takes, "t.py::test_Z").is_err(),
+            "the path is in use now"
+        );
     }
 
     #[test]
