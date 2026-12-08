@@ -15,8 +15,15 @@ enum Status {
 struct Order {
     id: u64,
     status: Status,
-    total: i64,
-    refund: i64,
+    #[serde(rename = "total")]
+    total_cents: i64,
+    #[serde(rename = "refund")]
+    refunded_cents: i64,
+}
+
+enum ToolOutput {
+    Success(String),
+    Error(String),
 }
 
 struct Database {
@@ -43,23 +50,28 @@ impl Database {
         };
         ensure!(order.status == Status::Arrived, "order has not yet arrived");
         ensure!(
-            amount <= order.total - order.refund,
+            amount <= order.total_cents - order.refunded_cents,
             "refund amount exceeds order total"
         );
-        order.refund += amount;
+        order.refunded_cents += amount;
         Ok(())
     }
 
-    fn call(&mut self, call: &ToolCall) -> Result<String, String> {
+    fn call(&mut self, call: &ToolCall) -> ToolOutput {
         match call {
             ToolCall::GetOrder(p) => match self.orders.get(&p.id) {
-                Some(order) => serde_json::to_string(order).map_err(|e| e.to_string()),
-                None => Err(format!("order {} does not exist", p.id)),
+                Some(order) => match serde_json::to_string(order) {
+                    Ok(json) => ToolOutput::Success(json),
+                    Err(e) => ToolOutput::Error(e.to_string()),
+                },
+                None => ToolOutput::Error(format!("order {} does not exist", p.id)),
             },
-            ToolCall::RefundOrder(p) => self
-                .refund_order(p.id, p.amount)
-                .map(|()| format!("order {} refunded {} cents", p.id, p.amount))
-                .map_err(|e| e.to_string()),
+            ToolCall::RefundOrder(p) => match self.refund_order(p.id, p.amount) {
+                Ok(()) => {
+                    ToolOutput::Success(format!("order {} refunded {} cents", p.id, p.amount))
+                }
+                Err(e) => ToolOutput::Error(e.to_string()),
+            },
         }
     }
 }
@@ -118,7 +130,7 @@ fn tools() -> Value {
 
 const MAX_TOKENS: u32 = 1024;
 
-const MAX_TURNS: usize = 10;
+const MAX_REQUESTS: usize = 10;
 
 struct ProviderOptions {
     base: String,
@@ -186,10 +198,10 @@ struct ToolResultContent {
 }
 
 impl ToolResultContent {
-    fn new(tool_use_id: &str, result: Result<String, String>) -> ToolResultContent {
-        let (content, is_error) = match result {
-            Ok(text) => (text, false),
-            Err(text) => (text, true),
+    fn new(tool_use_id: &str, output: ToolOutput) -> ToolResultContent {
+        let (content, is_error) = match output {
+            ToolOutput::Success(text) => (text, false),
+            ToolOutput::Error(text) => (text, true),
         };
         ToolResultContent {
             tool_use_id: tool_use_id.to_string(),
@@ -451,7 +463,7 @@ impl StreamedMessage {
             // The API hit a problem after the response started (for example
             // `overloaded_error`). The stream ends here; there is no message.
             "error" => {
-                if self.in_text() {
+                if self.text_line_open() {
                     println!();
                 }
                 bail!("API error in the stream: {}", data["error"]);
@@ -470,7 +482,7 @@ impl StreamedMessage {
             .with_context(|| format!("event for a block that was never started: {data}"))
     }
 
-    fn in_text(&self) -> bool {
+    fn text_line_open(&self) -> bool {
         self.blocks
             .last()
             .is_some_and(|b| b.block["type"] == "text")
@@ -550,7 +562,7 @@ impl Agent {
         print_blocks(&first);
         let mut history = vec![first];
 
-        for _ in 0..MAX_TURNS {
+        for _ in 0..MAX_REQUESTS {
             let resp = self.send(&history)?;
             let reply = Message {
                 role: Role::Assistant,
@@ -576,8 +588,11 @@ impl Agent {
                     _ => None,
                 })
                 .map(|tool| {
-                    let result = tool.parse().and_then(|call| self.db.call(&call));
-                    Content::ToolResult(ToolResultContent::new(&tool.id, result))
+                    let output = match tool.parse() {
+                        Ok(call) => self.db.call(&call),
+                        Err(e) => ToolOutput::Error(e),
+                    };
+                    Content::ToolResult(ToolResultContent::new(&tool.id, output))
                 })
                 .collect();
             ensure!(
@@ -594,7 +609,7 @@ impl Agent {
             history.push(results);
         }
 
-        bail!("agent did not finish within {MAX_TURNS} requests")
+        bail!("agent did not finish within {MAX_REQUESTS} requests")
     }
 }
 
@@ -604,8 +619,8 @@ fn main() -> Result<()> {
     agent.db.insert_order(Order {
         id: 100,
         status: Status::Arrived,
-        total: 8000,
-        refund: 0,
+        total_cents: 8000,
+        refunded_cents: 0,
     })?;
 
     agent.run("refund half of order 100")
