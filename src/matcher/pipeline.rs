@@ -225,6 +225,9 @@ impl Run<'_> {
     fn replace(&mut self, value: Value, path: &mut Vec<String>) -> Value {
         match value {
             Value::String(text) => Value::String(self.replace_text(&text, path, Position::Value)),
+            Value::Number(n) if self.secret_number(&n) => {
+                Value::String(self.replace_text(&n.to_string(), path, Position::Value))
+            }
             Value::Number(n) => {
                 let tolerance =
                     self.p
@@ -268,6 +271,14 @@ impl Run<'_> {
             ),
             other => map_children(other, path, &mut |v, p| self.replace(v, p)),
         }
+    }
+
+    // ADR 0005 item 3: a number holding a secret is recorded as a string.
+    fn secret_number(&self, n: &serde_json::Number) -> bool {
+        self.on(RuleId::Redaction)
+            && redact::tokens(&self.p.redaction, &n.to_string())
+                .iter()
+                .any(|(_, t)| matches!(t, Token::Secret { .. }))
     }
 
     fn relaxed(

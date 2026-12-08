@@ -125,6 +125,17 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
   them.
 - `retake show --full` still cut a single-line text part of a multipart request after
   200 characters.
+- A GitHub, AWS, Slack or Google key right after a JSON escape such as `\n` (for example
+  in a streamed tool call's input, or in a non-JSON body such as NDJSON) was written to
+  the take in clear, and the final scan missed it too: the escape's letter hid the start
+  of the key. Text is now also scanned with JSON escapes read as spaces. A redaction
+  that fell right after a backslash ending one tool-call delta no longer breaks the
+  reassembled JSON.
+- JSON numbers were never redacted, so a body such as `{"acct": 123456789012}` was stored
+  as is even when a redact pattern matched the number. A number that contains a match is
+  now stored as a string with the placeholder in it, and still matches on replay.
+- A proxy URL whose password contains `/`, `?` or `#` (`https://bob:abc/def@gw.example.com`)
+  was printed with the password. Everything up to the URL's last `@` is now left out.
 - A `retake.toml` redact pattern that matches an empty string only in context, such as
   `regex = '\b'` or `'^'`, was accepted, and the proxy then hung on the first request
   that contained a word. Such a pattern is now refused when the file loads, like one

@@ -27,6 +27,12 @@ events, and inside tool-call deltas it appears as fragments of escaped JSON.
    (a user pattern running into a built-in key, or two built-ins) are redacted as one
    span covering their union, named after the first match (earliest start, then longest,
    then user patterns first), so no tail of a longer secret is left in clear.
+   JSON numbers are scanned as their exact text (precision is kept, decision log F1); a
+   number that contains a match is stored as a string with the match replaced by its
+   placeholder (`123456789012` becomes `"<redacted:acct:1>"`), and matching treats an
+   incoming number that contains a match the same way, so replay still matches. A
+   redacted number in a response is replayed as a string; this is accepted because its
+   value is already a placeholder.
 4. **Split secrets in streams are caught with a sliding window per content block.** Retake
    holds back a content block's events until the text after the oldest held event covers
    the window (item 6), or the block ends, so a secret spanning two or more events (models
@@ -35,6 +41,15 @@ events, and inside tool-call deltas it appears as fragments of escaped JSON.
    placeholder is written in the earlier event, and the rest of the secret is trimmed from
    the later one (ADR 0004).
 5. **The window scans both decoded text and raw JSON fragments** (e.g. `input_json_delta`).
+   Every scan (the window, each record, the final scan, matching) also reads through
+   JSON escapes: a text is scanned as it is and again with each escape sequence (`\n`,
+   `\t`, `\"`, `\uXXXX`, ...) replaced by spaces of the same length, and the matches of
+   both are redacted, merged as in item 3. An escape letter such as the `n` of `\n`
+   therefore cannot hide the start of a key (built-ins begin with `\b`), in stream
+   fragments, NDJSON or other non-JSON text bodies, or JSON text inside a string. In raw
+   JSON fragments a match is widened to whole escape sequences, and an escape sequence
+   split between two deltas is written whole in the later one, so the reassembled JSON
+   stays valid. Escapes that spell out the secret itself (`\u0067hp_…`) are not decoded.
 6. **The window size is the longest possible match across all active patterns.**
    - Built-in patterns have known maximum lengths.
    - For user regexes, Retake computes the maximum match length. A regex without an upper
@@ -69,7 +84,10 @@ events, and inside tool-call deltas it appears as fragments of escaped JSON.
     prints on stderr (the recording destination at the start and in the summary, the
     lines reporting a failed upstream request) and to the message of the `502` error it
     returns when the provider cannot be reached. The userinfo of a URL
-    (`user:password@`) is never printed.
+    (`user:password@`) is never printed: everything from the scheme's `//` to the last `@`
+    before the next whitespace is dropped, so a password holding `/`, `?` or `#` is
+    dropped too. A path or query holding an `@` is then dropped up to it as well
+    (`http://h/a@b` prints as `http://b`); printing less is the safe side.
 
 ## Alternatives considered
 
@@ -104,5 +122,5 @@ events, and inside tool-call deltas it appears as fragments of escaped JSON.
   declare `max_len`; holding back one event per content block delays writes slightly;
   split points change where a secret spans events.
 - Follow-ups: list of built-in patterns; placeholder syntax; encodings the window does not
-  cover (e.g. secrets inside base64 content, unusual JSON escapes); test suite of split-secret
-  cases.
+  cover (e.g. secrets inside base64 content, `\u` escapes that spell out a secret); test
+  suite of split-secret cases.

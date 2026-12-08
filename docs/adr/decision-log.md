@@ -383,3 +383,11 @@ Planning only: nothing is published until the owner says so.
 |---|-------|----------|--------|
 | ES1 | Which characters from a take are escaped | C0, DEL and C1 as before, plus invisible format characters (bidi controls, zero-width characters, invisible operators, BOM, soft hyphen, interlinear annotation, tags) as `\u{…}`; joiners in emoji are escaped too, since the point is to show what is there | Accepted → ADR 0015 #7 |
 | ES2 | Where escaping applies | Every human-readable output of every command, not only `show` and `ls`: a message escapes the take values it quotes on one line where it is built; `check` findings and the error ending a command are escaped whole again as printed, keeping their own line breaks. `--json` keeps raw values. Single-line values in `show` (test ID, model, path, IDs, names) no longer keep newline and tab | Accepted → ADR 0015 #7 |
+
+## Redaction through escapes and numbers (2026-12-08)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| RE1 | Keys after a JSON escape letter | Every scan also reads a same-length copy of the text with each JSON escape replaced by spaces; matches of both are redacted. The `n` of `\n` cancelled the built-ins' leading `\b`, so a key after it in a streamed tool call or an NDJSON body was written in clear and the final scan missed it too. In raw fragments, matches widen to whole escapes and an escape split between deltas moves whole into the later one. Decoding escapes instead was not chosen: offsets would no longer map back onto the raw text | Accepted → ADR 0005 #3, #5 |
+| RE2 | Secrets in JSON numbers | A number whose exact text contains a match is stored as a string holding the placeholder; matching treats incoming numbers the same way. Failing the recording instead would make agents that send numbers matching a user pattern (account IDs) unrecordable | Accepted → ADR 0005 #3 |
+| RE3 | Printed URLs with `/`, `?` or `#` in the password | Userinfo is everything from `//` to the last `@` before whitespace; a path or query holding `@` is dropped up to it too, which only prints less | Accepted → ADR 0005 #10 |

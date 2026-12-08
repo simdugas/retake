@@ -5,8 +5,16 @@ Content Retake cannot scan is never written unless you opt in with `--allow-unsc
 
 What is redacted, in every record before it is appended to the take (`.partial` files
 included): the request path and query, the values of allow-listed request and response
-headers, request and response bodies (every JSON string, object keys included, and
-non-JSON text), and stream events.
+headers, request and response bodies (every JSON string, object keys included, every
+JSON number, and non-JSON text), and stream events. A JSON number that contains a match
+is stored as a string with the placeholder in it, e.g. `"acct": "<redacted:acct:1>"`;
+on replay, the same number in the incoming request still matches it, and a redacted
+number in a response is replayed as that string.
+
+Text is also read through JSON escapes: a key right after `\n`, `\t` or `\"` in raw
+JSON (a streamed tool call's `partial_json`, an NDJSON body, JSON text inside a string)
+is redacted as if the escape were a space. Escapes that spell out the secret itself
+(`\u0067hp_…`) are not decoded.
 
 ## Placeholders
 

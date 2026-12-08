@@ -1,8 +1,9 @@
 //! The final scan (ADR 0005 item 8): a backstop run over a finished `.partial` before it
 //! becomes a take. It reads the file back line by line and looks for any pattern match
-//! outside placeholders: in every JSON string (keys included), and in each content
-//! block's streamed text joined across events, with a window-sized tail so memory stays
-//! bounded.
+//! outside placeholders: in every JSON string (keys included) and number, and in each
+//! content block's streamed text joined across events, with a window-sized tail so memory
+//! stays bounded. The tail is cut only between escape sequences, so it is read through
+//! them as the window reads them ([`super::escapes`]).
 //!
 //! Findings name the pattern and the line, never the value.
 
@@ -62,6 +63,7 @@ pub fn scan(set: &PatternSet, reader: impl BufRead) -> anyhow::Result<Vec<Findin
             let cut = (cut..=tail.len())
                 .find(|i| tail.is_char_boundary(*i))
                 .unwrap_or(tail.len());
+            let cut = super::escapes::boundary_after(tail, cut);
             tail.drain(..cut);
         }
         for pattern in found {
@@ -84,6 +86,7 @@ fn strings(set: &PatternSet, value: &Value, found: &mut Vec<String>) {
     };
     match value {
         Value::String(s) => check(s, found),
+        Value::Number(n) => check(&n.to_string(), found),
         Value::Array(items) => items.iter().for_each(|v| strings(set, v, found)),
         Value::Object(map) => {
             for (k, v) in map {
@@ -219,5 +222,42 @@ mod tests {
             ]
         );
         assert!(!found.concat().contains(GH));
+    }
+
+    #[test]
+    fn finds_keys_after_json_escape_letters() {
+        let json_event = |text: &str| {
+            json!({"type": "event", "exchange": 0, "offset_ms": 0,
+                   "data": {"type": "content_block_delta", "index": 0,
+                            "delta": {"type": "input_json_delta", "partial_json": text}}})
+        };
+        let raw = format!(r#"{{"content":"line1\n{GH}\nline3"}}"#);
+        let text = lines(&[
+            json!({"type": "header"}),
+            json_event(&raw[..20]),
+            json_event(&raw[20..]),
+            json!({"type": "response", "body": format!(r#"{{"c":"x\n{GH}"}}"#)}),
+        ]);
+        assert_eq!(
+            named(scan(&set(), text.as_bytes()).unwrap()),
+            ["line 3: github-token", "line 4: github-token"]
+        );
+    }
+
+    #[test]
+    fn finds_secrets_in_json_numbers() {
+        let set = PatternSet::new(
+            vec![Pattern::user("acct", "[0-9]{12}", None).unwrap()],
+            Vec::new(),
+        );
+        let body: Value = serde_json::from_str(r#"{"acct": 123456789012}"#).unwrap();
+        let text = lines(&[
+            json!({"type": "header"}),
+            json!({"type": "request", "body": body}),
+        ]);
+        assert_eq!(
+            named(scan(&set, text.as_bytes()).unwrap()),
+            ["line 2: acct"]
+        );
     }
 }

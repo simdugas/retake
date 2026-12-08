@@ -512,6 +512,39 @@ mod tests {
     }
 
     #[test]
+    fn redacts_keys_after_json_escapes_in_text_bodies() {
+        let ndjson = format!("{{\"c\":\"x\\n{GH}\"}}\n{{\"d\":1}}\n");
+        let (form, _) = run(Side::Response, ndjson.as_bytes(), &Vec::new(), &[]);
+        assert_eq!(
+            form,
+            BodyForm::Text("{\"c\":\"x\\n<redacted:github-token:1>\"}\n{\"d\":1}\n".into())
+        );
+    }
+
+    #[test]
+    fn redacts_json_numbers() {
+        let set = PatternSet::new(
+            vec![Pattern::user("acct", "[0-9]{12}", None).unwrap()],
+            Vec::new(),
+        );
+        let mut parts = Vec::new();
+        let form = store(
+            Side::Request,
+            br#"{"acct": 123456789012, "n": 7, "big": 91234567890123}"#,
+            &headers("application/json"),
+            &set,
+            &[],
+            &mut Placeholders::default(),
+            &mut parts,
+        );
+        assert_eq!(
+            form,
+            BodyForm::Json(json!({"acct": "<redacted:acct:1>", "n": 7,
+                                  "big": "<redacted:acct:2>23"}))
+        );
+    }
+
+    #[test]
     fn withholds_unscannable_bodies() {
         let png = b"\x89PNG\r\n\x1a\n....";
         let (form, parts) = run(Side::Response, png, &headers("image/png"), &[]);
