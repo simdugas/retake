@@ -77,12 +77,12 @@ response = [{ name = "x-ratelimit-remaining" }]
 - **Patterns** use Rust `regex` syntax (linear time; no look-around or backreferences).
   Retake computes each pattern's longest possible match. A regex without an upper bound
   (`+`, `*`, `{n,}`) is refused when the file loads unless it declares `max_len`; a
-  pattern that can match the empty string is refused. A match longer than a declared
-  `max_len` is still redacted when it is in view, but may slip past the stream window;
-  the final scan then fails the recording. When matches of two patterns overlap, the
-  whole stretch they cover becomes one placeholder, so no part of either secret is left
-  in clear. It is named after the earliest match, then the longest, then user patterns
-  over built-ins.
+  pattern that can match an empty string anywhere (`x*`, `\b`, `^`) is refused. A match
+  longer than a declared `max_len` is still redacted when it is in view, but may slip
+  past the stream window; the final scan then fails the recording. When matches of two
+  patterns overlap, the whole stretch they cover becomes one placeholder, so no part of
+  either secret is left in clear. It is named after the earliest match, then the
+  longest, then user patterns over built-ins.
 - **Headers** extend the allow-lists. Each added request header declares whether it
   counts for replay matching (`match = true` compares its value exactly, after
   redaction). Credential headers and cookies (`authorization`, `x-api-key`, `cookie`,

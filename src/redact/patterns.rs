@@ -72,12 +72,12 @@ pub struct Pattern {
 }
 
 impl Pattern {
-    /// A built-in pattern. Panics if the regex is invalid or unbounded (a bug, covered by
-    /// tests).
+    /// A built-in pattern. Panics if the regex is invalid, unbounded or can match empty (a
+    /// bug, covered by tests).
     pub fn builtin(b: &Builtin) -> Pattern {
-        let max_len = max_len(b.regex)
-            .expect("built-in regex parses")
-            .expect("built-in regex is bounded");
+        let lengths = lengths(b.regex).expect("built-in regex parses");
+        assert!(lengths.min != Some(0), "built-in regex cannot match empty");
+        let max_len = lengths.max.expect("built-in regex is bounded");
         Pattern {
             name: b.name.to_owned(),
             regex: Regex::new(b.regex).expect("built-in regex compiles"),
@@ -86,18 +86,21 @@ impl Pattern {
         }
     }
 
-    /// A user pattern (ADR 0005 item 6): rejected if the regex is invalid, can match the
-    /// empty string, or has no upper bound and no `max_len`. A declared `max_len` may not
-    /// be smaller than a computable bound.
+    /// A user pattern (ADR 0005 item 6): rejected if the regex is invalid, can match an
+    /// empty string anywhere in a text (`x*`, `\b`, `^`), or has no upper bound and no
+    /// `max_len`. A declared `max_len` may not be smaller than a computable bound.
     pub fn user(name: &str, regex: &str, declared: Option<usize>) -> anyhow::Result<Pattern> {
         validate_name(name)?;
         let compiled = Regex::new(regex)
             .map_err(|e| anyhow::anyhow!("pattern {name:?}: invalid regex: {e}"))?;
-        if compiled.is_match("") {
-            anyhow::bail!("pattern {name:?}: the regex matches the empty string");
+        let lengths = lengths(regex).map_err(|e| anyhow::anyhow!("pattern {name:?}: {e}"))?;
+        if lengths.min == Some(0) {
+            anyhow::bail!(
+                "pattern {name:?}: the regex can match an empty string (e.g. `*`, `?`, `\\b` \
+                 or `^` on its own), which redacts nothing; make it match at least one character"
+            );
         }
-        let computed = max_len(regex).map_err(|e| anyhow::anyhow!("pattern {name:?}: {e}"))?;
-        let max_len = match (computed, declared) {
+        let max_len = match (lengths.max, declared) {
             (_, Some(0)) => anyhow::bail!("pattern {name:?}: max_len must be at least 1"),
             (Some(c), Some(d)) if d < c => anyhow::bail!(
                 "pattern {name:?}: max_len = {d} is smaller than the longest match the \
@@ -144,12 +147,22 @@ fn validate_name(name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The longest match `regex` allows, in bytes, or `None` if it is unbounded.
-pub fn max_len(regex: &str) -> anyhow::Result<Option<usize>> {
+/// The shortest and longest match a regex allows, in bytes. `max` is `None` if the regex
+/// is unbounded; `min` is `None` if it can never match.
+pub struct Lengths {
+    pub min: Option<usize>,
+    pub max: Option<usize>,
+}
+
+/// The [`Lengths`] of the matches `regex` allows.
+pub fn lengths(regex: &str) -> anyhow::Result<Lengths> {
     let hir = regex_syntax::Parser::new()
         .parse(regex)
         .map_err(|e| anyhow::anyhow!("invalid regex: {e}"))?;
-    Ok(hir.properties().maximum_len())
+    Ok(Lengths {
+        min: hir.properties().minimum_len(),
+        max: hir.properties().maximum_len(),
+    })
 }
 
 /// A match of one pattern: byte range in the scanned text, and the pattern's index.
@@ -327,6 +340,23 @@ mod tests {
         assert!(Pattern::user("e", r"(", None).is_err());
         for bad in ["", "Upper", "has space", "quote\"", "-lead"] {
             assert!(Pattern::user(bad, "abc", None).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn user_patterns_that_can_match_empty_somewhere_are_rejected() {
+        for regex in [r"\b", r"^", r"$", r"(?m)^", r"\B", r"a?\b", r"\bkey|\b"] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let found = Pattern::user("empty", regex, None)
+                    .map(|p| PatternSet::new(vec![p], Vec::new()).find("a word here", 0));
+                tx.send(found.map_err(|e| e.to_string())).unwrap();
+            });
+            let result = rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap_or_else(|_| panic!("{regex}: finding matches did not finish"));
+            let err = result.expect_err(regex);
+            assert!(err.contains("empty"), "{regex}: {err}");
         }
     }
 
