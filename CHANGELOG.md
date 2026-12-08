@@ -8,6 +8,47 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-08
+
+### Upgrading from 0.1.0
+
+- **Check old takes for leaked secrets.** Retake 0.1.0 could write a secret in clear into
+  a take in three cases: a GitHub, AWS, Slack or Google key right after a JSON escape such
+  as `\n` (in a streamed tool call's `partial_json`, or in an NDJSON or other non-JSON
+  body); a JSON number that one of your `retake.toml` redact patterns matches; and the
+  tail of a secret after two overlapping matches. After upgrading, run `retake check` on
+  every takes directory, with the `retake.toml` you record with. It reports the first two
+  cases as `secret` errors, where 0.1.0's `retake check` passed them; a number is found
+  only while its pattern is still configured. A tail left by overlapping matches may
+  match no pattern, so `retake check` may not report it; such a take's requests no
+  longer match on replay. Re-record every take that is reported, or whose requests
+  include a key a user pattern only partly covered, and rotate any key that may have
+  been in a tool call, a streamed body or a number: a take already pushed may have been
+  copied.
+- **Re-record your takes.** Takes recorded by 0.1.0 are stale under 0.2.0 (an older minor
+  version before 1.0, [ADR 0010](docs/adr/0010-metadata-and-staleness.md)): they still
+  replay, with a warning, and fail only with `--fail-on-stale`. The take format is still
+  1, so `retake upgrade` has nothing to do.
+- **Python 3.10 or later** is required by `pytest-retake` and `retake-cli`.
+- **Some recordings that 0.1.0 kept are now refused**, and the test fails:
+  - an `error` event in the middle of a stream, and an error response whose JSON body
+    names a stricter error type than its status, unless the test keeps them with
+    `expect_errors` or the run uses `--allow-errors` (see Changed);
+  - a recording whose footer could not be written, or that hit any other failed write;
+  - a take, `.partial` file, blob or `_resource.take` that is a symbolic link (`retake
+    check` skips a linked take);
+  - a `retake.toml` redact pattern that can match an empty string in context, such as
+    `'\b'` or `'^'` (the file is refused when it loads);
+  - resource records with an empty `provider`, `kind` or `id` (a take holding one is
+    refused when read).
+- **A redacted JSON number replays as a string.** A number that a pattern matches is now
+  stored as a string holding the placeholder (`"<redacted:acct:1>"`), and that string is
+  what replay returns.
+- **Human output escapes invisible characters.** `retake show`, `ls`, `check` and the
+  other commands show bidirectional controls, zero-width characters and tags escaped
+  (`\u{200d}`), so emoji joined by a zero-width joiner, and text using a zero-width
+  non-joiner, appear escaped. `--json` output is unchanged.
+
 ### Added
 
 - `retake show` prints a take readably: when and by which Retake it was recorded, how its
@@ -16,208 +57,162 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
   Streams are assembled from their events, with how they ended; blobs are shown as
   references, never their content. Takes are named by file, path, or test ID; `--full`
   cuts nothing, and `--exchange N` shows one exchange.
+- A take's footer lists the exchanges whose account or transient errors were kept on
+  purpose, with `expect_errors` or `--allow-errors` (`kept_errors`, an optional field; the
+  take format stays 1). `retake check` does not warn about those errors.
 
 ### Changed
 
 - `pytest-retake` and `retake-cli` require Python 3.10 or later. Python 3.9 reached its
   end of life in October 2025, and the patched versions of pytest and anyio no longer
   support it.
-- An `error` event in the middle of a stream (such as the provider's `overloaded_error`
-  in a `200` response) now counts as an error of its type while recording, instead of a
-  success. Overloads, API errors, rate limits, and unknown error types are dropped when
-  the same request is retried successfully, and otherwise refuse the recording;
-  authentication, permission, and billing errors refuse it; request errors are kept. A
-  recording that used to be kept may now be refused. To keep such errors, list their
-  types in a test's `expect_errors` (for example `expect_errors=[529, "overloaded_error"]`
-  with `pytest-retake`), or pass `--allow-errors`. `retake check` warns about existing
-  takes that hold such an event, and `retake show` says how each is treated.
-- The same error types now count in the JSON body of an error response that is not
-  streamed (its `error.type`), combined with the status: the stricter of the two decides,
-  so a body can make an error stricter, never milder. A `400` with `billing_error` (a
-  credit balance too low) now refuses the recording like a `402`, and a `400` with
-  `overloaded_error` is transient; a `401` stays an account error whatever its body. A
-  body that is not JSON, or names no type, is classified by its status as before. Error
-  type names in `expect_errors` match these errors too: `"billing_error"` keeps a `400`
-  or `402` billing error, and a status still keeps every error of that status
-  (`[400]` keeps a `400` with `billing_error`). `retake check` warns (`error_body`) about
-  existing takes holding such a response that recording now refuses or drops, and
-  `retake show` says how each error response is classified.
-- A take's footer lists the exchanges whose account or transient errors were kept on
-  purpose, with `expect_errors` or `--allow-errors` (`kept_errors`, an optional field; the
-  take format stays 1). `retake check` no longer warns (`error_event`, `error_body`) about
-  those errors, which it did even though the test had kept them deliberately. Takes
-  recorded before this change keep warning until they are re-recorded.
-- How a stream ended is combined with its status the same way: the stricter decides. A
-  `401`, `402`, or `403` streamed response that the provider cut off is now an account
-  error, not a transient one.
+- An `error` event in the middle of a stream (such as `overloaded_error` in a `200`
+  response) now counts as an error of its type while recording, not a success.
+  Overloads, API errors, rate limits, and unknown error types are dropped when the same
+  request is retried successfully, and otherwise refuse the recording; authentication,
+  permission, and billing errors refuse it; request errors are kept. To keep such
+  errors, list their types in `expect_errors` (for example
+  `expect_errors=[529, "overloaded_error"]` with `pytest-retake`) or pass
+  `--allow-errors`.
+- An error response that is not streamed is classified by its status and its JSON body's
+  `error.type` together, and the stricter decides: a `400` with `billing_error` refuses
+  the recording like a `402`, a `400` with `overloaded_error` is transient, and a `401`
+  stays an account error whatever its body. A body that is not JSON, or names no type, is
+  classified by its status as before. Error types in `expect_errors` match these errors
+  too (`"billing_error"` keeps a `400` or `402` billing error), and a status still keeps
+  every error of that status.
+- How a stream ended is combined with its status the same way: a `401`, `402` or `403`
+  stream that the provider cut off is now an account error, not a transient one.
+- `retake check` warns about existing takes holding an error that recording now refuses
+  or drops (`error_event`, `error_body`), except errors the take's footer says were kept
+  on purpose; takes recorded before `kept_errors` existed keep warning until they are
+  re-recorded. `retake show` says how each error is classified.
+- A recording run that makes no requests outside tests (such as `pytest -k`) keeps
+  `_session.take` and says so, and finalizes without re-recording its dependents. Before,
+  it deleted `_session.take` without saying so, and the tests that used it then failed on
+  replay. To drop a `_session.take` that is no longer used, delete it.
 
 ### Fixed
 
-- A response compressed despite `accept-encoding: identity` could decode without limit:
-  a few hundred kilobytes of gzip became hundreds of megabytes in memory while
-  recording. A body now decodes to at most 64 MiB: past that, a body that is not streamed
-  is withheld from the take and passed to the client as sent, and a stream is cut off as
-  an upstream error. A streamed event longer than 16 MiB cuts its stream off the same
-  way, where it used to be held in memory however long it grew.
-- A response with several `content-encoding` header lines (such as `gzip` twice, or
-  `identity` then `gzip`) was read by its first line only: one layer was decoded and the
-  header dropped, so a body still compressed could be stored as a blob with
-  `--allow-unscanned`, and a compressed stream could be recorded as plain text or
-  passed to the client without its `content-encoding`. The lines are now read together,
-  as layered encodings, which Retake does not decode: the body is withheld, the stream
-  is not recorded, and the client gets either as sent.
-- Retake no longer follows symbolic links in a takes directory. A take, `.partial`
-  file, blob or `_resource.take` that is a link is refused, and temporary copies
-  (`.completing`, `.refusing`, `.rewriting`, blob temporaries) are created only where
-  nothing exists, so a link committed to a repository can no longer make `retake
-  finalize`, `retake clean`, `retake reap` or a recording overwrite a file elsewhere,
-  or make `retake check` read `/dev/zero` until memory runs out. Blobs are read no
-  further than their recorded size.
+- A write that failed while recording (a full disk, an unwritable `_blobs/`, or a footer
+  that could not be written) no longer replaces the previous take with an incomplete or
+  unreadable one, and the test no longer passes. The recording is refused: the previous
+  take stays, the new one is kept as a `.partial` file marked refused, and the run exits
+  non-zero.
+- `retake finalize` no longer turns a refused recording into a take. A refused `.partial`
+  file says why in its first line, even when the recording's resources could not be
+  saved to `_resource.take`, and `retake check` shows the reason; `retake finalize`
+  refuses a refused `_session.take.partial` and leaves the previous takes unchanged. A
+  run that crashed still finalizes.
+- When the resources of a discarded recording, or of a take being replaced, cannot be
+  saved to `_resource.take`, the `.partial` or the old take is kept, so `retake reap` can
+  still find them. Records appended after an interrupted write to `_resource.take` no
+  longer join the torn line and get lost.
+- Temporary copies (`.take.partial.refusing`, `.take.partial.completing`) left by a failed
+  write are removed; `retake check` warns about one a stopped run left, and `retake
+  clean` removes it. `retake clean` no longer says there are no leftovers and then
+  removes some of these.
+- Replay decided whether a take was shared, and which `tests`-scoped rules applied, from
+  the take's own header, so a test's take whose header said `_session` let the test pass
+  with recorded calls it never made. The take the run opened now decides; a take whose
+  header names the other kind is refused, and `retake check` reports a `_main.take` or
+  `_session.take` whose header names something else. A test's take recorded under
+  another test ID replays with a warning.
+- Text in a request that looked like a placeholder (`delete <UUID_1>`) matched a recorded
+  request with a real UUID there, and characters U+E000 to U+E006 in a request could act
+  as the matcher's internal markers. Both are now compared as plain text.
+- A `resource` record with an empty or very short ID made every test take a dependent of
+  `_session.take`. IDs under 8 characters are now ignored, and records with an empty
+  `provider`, `kind` or `id` are refused when a take is read or written, in release
+  builds too, as the take schema requires; `retake reap` skips them.
+- An interrupted stream (cut off by the provider, or closed by the client) could lose its
+  last events on replay, and when passing a cut-off stream through while recording: the
+  client saw the connection break first. The client now gets every event before the
+  connection breaks.
+- When a client closed a stream while recording, the take could miss its last events,
+  say the client closed a stream the provider had ended, or, if the wrapped command
+  exited right away, lose the whole stream. The take now has every event the client
+  received.
+- A zstd-compressed stream that the provider cut off was recorded as complete. It is now
+  recorded as cut off, as with gzip and brotli.
 - Recordings writing the same blob from several threads no longer fail with "No such
   file or directory".
-- A recording whose footer cannot be written (or whose `.partial` cannot be reread for
-  the final scan) is now refused and its `.partial` marked as such, instead of being
-  left looking like a crash's leftover that `retake finalize` would complete.
-- When the resources of a discarded recording, or of a take being replaced, cannot be
-  saved to `_resource.take`, the `.partial` (marked refused) or the old take is now
-  kept, so `retake reap` can still find them. Records appended to `_resource.take`
-  after an interrupted write no longer join the torn line and get lost.
-- Loading a take reads and verifies each blob once and shares its content between the
-  responses that use it; a take whose blob references would stand for more than 1 GiB
-  in total is refused.
-- Resource records with an empty `provider`, `kind` or `id` are refused when a take is
-  read or written in release builds too, as the take schema requires; `retake reap`
-  skips them.
-- A take whose tool result nested JSON inside strings many levels deep made replay (and
-  `retake check`) overflow the stack and abort. Embedded JSON is now parsed at most 4
-  strings deep and within 128 nested arrays and objects; deeper strings compare as text.
-- Replay decided whether a take was shared, and which `tests`-scoped rules applied, from
-  the take's own header. A test's take whose header said `_session` let the test pass
-  with recorded calls it never made. The take the run opened now decides; a take whose
-  header says it is the other kind is refused, and `retake check` reports a `_main.take`
-  or `_session.take` whose header names something else. A test's take recorded under
-  another test ID is replayed with a warning.
-- Text in a request that looked like a placeholder (`delete <UUID_1>`) matched a recorded
-  request with a real UUID there, and private-use characters U+E000 to U+E006 in a
-  request could act as the matcher's internal markers (for example, a numeric tolerance
-  no rule configured). Both are now compared as plain text.
-- A `resource` record with an empty or very short ID made every test take a dependent of
-  `_session.take`. IDs under 8 characters are now ignored.
-- `--inflight-timeout` accepted any number of seconds, and a huge value wrapped around in
-  `hello`'s `inflight_timeout_ms`, so the plugin timed out `test/end` almost at once. It is
-  now at most 86400 (a day).
-- A test whose `test/end` was still waiting for its requests when the run stopped had no
-  result and was not reported. It is now listed as unfinished and fails the run.
-- Strings from a take reached the terminal unescaped outside `retake show` and `retake
-  ls`: `retake check` printed a take's file name, its `retake_version` (in the stale
-  warning) and a refused recording's reason as they were, so a take could set the
-  terminal's title or clear its screen. So did `retake show`'s "cannot read" errors, the
-  resource list `retake reap` prints before asking to delete, `retake finalize`, stale
-  warnings in `retake replay`, the dependents listed by `retake record`, and the
-  matcher's mismatch, staleness and normalization-guard messages. All of them now escape
-  what they quote from a take (`--json` output is unchanged).
-- Escaping now also covers invisible characters that reorder or hide text: bidirectional
-  overrides and isolates (such as U+202E), zero-width characters, and tags, shown as
-  `\u{202e}`.
-- `retake show` kept newlines and tabs in values meant for one line (test ID, model,
-  path, IDs, tool names), so a take could forge lines of the header, such as a `result
-  passed` line. They are now escaped as `\x0a`; text shown over several lines keeps
-  them.
-- `retake show --full` still cut a single-line text part of a multipart request after
-  200 characters.
-- A GitHub, AWS, Slack or Google key right after a JSON escape such as `\n` (for example
-  in a streamed tool call's input, or in a non-JSON body such as NDJSON) was written to
-  the take in clear, and the final scan missed it too: the escape's letter hid the start
-  of the key. Text is now also scanned with JSON escapes read as spaces. A redaction
-  that fell right after a backslash ending one tool-call delta no longer breaks the
-  reassembled JSON.
-- JSON numbers were never redacted, so a body such as `{"acct": 123456789012}` was stored
-  as is even when a redact pattern matched the number. A number that contains a match is
-  now stored as a string with the placeholder in it, and still matches on replay.
-- A proxy URL whose password contains `/`, `?` or `#` (`https://bob:abc/def@gw.example.com`)
-  was printed with the password. Everything up to the URL's last `@` is now left out.
-- A `retake.toml` redact pattern that matches an empty string only in context, such as
-  `regex = '\b'` or `'^'`, was accepted, and the proxy then hung on the first request
-  that contained a word. Such a pattern is now refused when the file loads, like one
-  that matches the empty string on its own.
-- `retake clean` said there were no leftover `.partial` files and then removed some when
-  the only leftovers were temporary copies (`.take.partial.refusing`,
-  `.take.partial.completing`). It now says there are none only when there are none.
-- Recording only some tests (e.g. `pytest -k`) deleted `_session.take` when none of them
-  used the session fixtures, without saying so, and the tests that did use them then
-  failed on replay with "no take recorded for `_session`". When tests depended on IDs
-  from `_session.take`, every such run failed instead, asking for those tests to be
-  re-recorded. A recording run that makes no requests outside tests now keeps
-  `_session.take` and says so, and finalizes without re-recording its dependents. To drop
-  a `_session.take` that is no longer used, delete it.
-- A stream that was interrupted (cut off by the provider, or closed by the client) could
-  lose its last events: the client saw the connection break before they arrived. This
-  happened on replay, and when passing a provider's cut-off stream through while
-  recording, mostly with clients slower to read than Retake was to send. The client now
-  always gets every event before the connection breaks.
-- When a client closed a stream while recording, the take could miss its last events,
-  although the client had received them, or say the client closed a stream that the
-  provider had ended. When the wrapped command exited right after closing it, the take
-  could also lose the whole stream. It happened rarely, on busy machines; replaying such
-  a take broke off early or found no recorded response. The take now has every event
-  the client received.
-- When two secret patterns matched overlapping text, only the earlier match was redacted,
-  so the rest of a longer secret was written to the take in clear, and the final scan did
-  not catch it. This happened with a user pattern that ends inside a known key format
-  (such as `Bearer …` before an Anthropic key), and with two known formats that run
-  together (such as a Slack token followed by a GitHub token). The whole overlapping
-  stretch is now one placeholder, in requests, responses, and streams. Re-record takes
-  that hold such a leftover: they contain part of a secret, and their requests no longer
-  match on replay.
-- `retake record` followed redirects from the provider, sending the API key and the
-  request body to the redirect's destination and recording the response from there. The
-  redirect now goes to the client as the provider sent it, and the take records it.
-  `retake reap` no longer follows redirects either.
-- A username or password in `--record-anthropic-url` (or `ANTHROPIC_BASE_URL`), and a
-  key in a request's query, were printed when Retake started, in its summary, and when
-  the provider could not be reached, and were sent to the client in the error response.
-  They are now left out or redacted. `retake reap` no longer shows them either.
-- The run's `RETAKE_TOKEN` now comes from the operating system's secure random number
-  generator, and is checked in constant time.
-- Retake read a control call's whole body before checking its token, so any local
-  process could make it hold an arbitrarily large body in memory. The token is now
-  checked first, and control call bodies are limited to 1 MiB. Requests to the provider
-  have no limit, as before.
-- With pytest-retake, a request from work that outlived its test (an asyncio task, a
-  thread, or a thread-pool job the test started) was recorded into the take of the test
-  running at the time, or into `_session.take` between tests. It now keeps the ID of
-  the test that started it, so Retake rejects it as a late request and lists it at the
-  end of the run (`--fail-on-late-requests` fails the run). Threads and thread-pool jobs
-  started during a test act for that test; work started outside tests still follows the
+- With `pytest-retake`, a request from work that outlived its test (an asyncio task, a
+  thread, or a thread-pool job) was recorded into the take of whichever test was running,
+  or into `_session.take`. It now keeps the ID of the test that started it, so Retake
+  rejects it as a late request and lists it at the end of the run
+  (`--fail-on-late-requests` fails the run). Work started outside tests still follows the
   test that is running.
-- `retake show` and `retake ls` wrote control characters from a take to the terminal as
-  they were, so a take could change the terminal's title, clear its screen, or add links.
-  They are now shown escaped, as `\x1b`.
-- A write that failed while recording (a full disk, or a `_blobs/` directory that could
-  not be written) no longer replaces the previous take with an incomplete, or even
-  unreadable, one. The recording is refused like one with account errors: the previous
-  take stays, the new one is kept as a `.partial` file for debugging, the test fails, and
-  the run exits non-zero. Before, the test passed.
-- `retake finalize` no longer turns a refused recording into a take. A refused
-  recording's `.partial` file now says why in its first line, even when the resources the
-  recording created could not be saved to `_resource.take`; `retake finalize` refuses a
-  refused `_session.take.partial` and leaves the previous takes unchanged, and
-  `retake check` shows the reason. A run that crashed still finalizes.
-- When marking a refused `.partial` file or completing a crashed one failed (a full disk,
-  for example), its temporary copy (`.take.partial.refusing` or
-  `.take.partial.completing`) was left in the takes directory, where `.gitignore` does not
-  cover it. It is now removed; `retake check` warns about one that a stopped run left,
-  and `retake clean` removes it.
+- A test whose `test/end` was still waiting for its requests when the run stopped was not
+  reported. It is now listed as unfinished and fails the run.
 - Two tests that began at the same moment (with `pytest-xdist`, for example) could share
   one take file when their names differed only in case, and the same test could begin
-  twice. The second is now refused, as it already was when they ran one after the other.
-- A zstd-compressed stream that the provider cut off was recorded as complete. It is now
-  recorded as cut off, as with gzip and brotli, so it is dropped when retried or refuses
-  the recording.
+  twice. The second is now refused.
+- `--inflight-timeout` accepted any number of seconds, and a huge value wrapped around so
+  the plugin timed out `test/end` almost at once. It is now at most 86400 (a day).
 - `--pacing` with a tiny speed-up factor crashed replay's connection; factors below
   `0.001` are now refused with a clear error.
+- A `retake.toml` redact pattern that matches an empty string only in context, such as
+  `'\b'` or `'^'`, was accepted, and the proxy then hung on the first request that
+  contained a word. Such a pattern is now refused when the file loads, like one that
+  matches the empty string on its own.
 - Replay now warns about streams that never finished in per-test takes and
   `_session.take`, as it already did for `_main.take`.
+- `retake show --full` still cut a single-line text part of a multipart request after
+  200 characters.
+
+### Security
+
+- **Secrets written to takes in clear** (see "Upgrading from 0.1.0" for takes recorded by
+  0.1.0). A GitHub, AWS, Slack or Google key right after a JSON escape such as `\n` (in a
+  streamed tool call's `partial_json`, or in a non-JSON body such as NDJSON) was written
+  in clear and passed the final scan: the escape's letter hid the key's start. Text is
+  now also scanned with JSON escapes read as spaces, and a redaction right after a
+  backslash that ends one tool-call delta no longer breaks the reassembled JSON.
+- JSON numbers were never redacted, so `{"acct": 123456789012}` was stored as is even when
+  a redact pattern matched the number. Such a number is now stored as a string holding
+  the placeholder, and still matches on replay.
+- When two patterns matched overlapping text (a user pattern ending inside a known key,
+  or two known formats run together), only the earlier match was redacted and the rest
+  of the secret was written in clear. The whole overlapping stretch is now one
+  placeholder, in requests, responses and streams.
+- **Credentials printed or sent elsewhere.** `retake record` followed redirects from the
+  provider, sending the API key and request body to the redirect's destination; the
+  redirect now goes to the client as sent, and `retake reap` no longer follows redirects
+  either. A username or password in `--record-anthropic-url` (or `ANTHROPIC_BASE_URL`),
+  including a password containing `/`, `?` or `#`, and a key in a request's query, were
+  printed at startup, in the summary and in errors, and sent to the client in an error
+  response; they are now left out or redacted, also by `retake reap`.
+- **Symbolic links in a takes directory.** A take, `.partial` file, blob or
+  `_resource.take` that is a link is now refused, and temporary files are created only
+  where nothing exists, so a link committed to a repository can no longer make a
+  recording, `retake finalize`, `retake clean` or `retake reap` overwrite a file
+  elsewhere, or make `retake check` read `/dev/zero` until memory runs out. Blobs are
+  read no further than their recorded size.
+- **Terminal escapes from takes.** `retake show` and `retake ls` printed control
+  characters from a take as they were, and `retake check`, `retake finalize`, `retake
+  reap`, `retake record`, replay's warnings and the matcher's messages printed file
+  names, versions, reasons and other strings from a take unescaped, so a take could set
+  the terminal's title, clear its screen or add links. They are now escaped (`\x1b`), as
+  are bidirectional overrides and isolates, zero-width characters and tags (`\u{202e}`).
+  `retake show` also escapes newlines and tabs in one-line values (test ID, model, path,
+  IDs, tool names), which could forge header lines such as `result passed`. `--json`
+  output is unchanged.
+- **Unbounded memory and stack.** A compressed response now decodes to at most 64 MiB
+  (past that, a body is withheld from the take and passed through as sent, and a stream
+  is cut off as an upstream error), and a streamed event to at most 16 MiB. A take whose
+  blob references stand for more than 1 GiB in total is refused, and each blob is read
+  and verified once. JSON nested inside strings is parsed at most 4 strings and 128
+  levels deep, where a deep tool result overflowed the stack in replay and `retake
+  check`. Control calls check their token before reading the body, and the body is
+  limited to 1 MiB.
+- **Layered compression.** A response with several `content-encoding` lines was decoded
+  by its first only, so a still-compressed body could be stored as a blob with
+  `--allow-unscanned`, or a compressed stream recorded as text. Layered encodings are now
+  not decoded: the body is withheld, the stream is not recorded, and the client gets
+  either as sent.
+- The run's `RETAKE_TOKEN` comes from the operating system's secure random number
+  generator and is checked in constant time.
 
 ## [0.1.0] - 2026-12-06
 
@@ -265,5 +260,6 @@ The first release.
   `https://simdugas.github.io/retake/`, where the JSON Schemas' `$id`s point
   (`https://simdugas.github.io/retake/schema/`).
 
-[Unreleased]: https://github.com/simdugas/retake/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/simdugas/retake/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/simdugas/retake/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/simdugas/retake/releases/tag/v0.1.0
