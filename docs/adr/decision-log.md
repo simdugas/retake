@@ -305,12 +305,12 @@ Planning only: nothing is published until the owner says so.
 
 | # | Topic | Decision | Status |
 |---|-------|----------|--------|
-| D1 | Commands | `retake diff <a> <b>` plus `retake drift -- <cmd>`; `check` stays static | Accepted → ADR 0014 |
-| D2 | What counts as drift | Structural (tool calls, stop reasons, exchange count, errors, outcomes); text listed, counted only with `--text` | Accepted → ADR 0014 |
-| D3 | Test outcomes | Reported first, per test | Accepted → ADR 0014 |
-| D4 | Randomness | One run by default; `--runs N` reports frequencies | Accepted → ADR 0014 |
-| D5 | Output and failing | Text, `--json`, `--markdown`; exit 1 on drift, `--report-only`; fresh takes kept, never committed by Retake | Accepted → ADR 0014 |
-| D6 | Cost and side effects | `--max-requests N` cap; leftovers reported, `--reap` deletes them | Accepted → ADR 0014 |
+| DR1 | Commands | `retake diff <a> <b>` plus `retake drift -- <cmd>`; `check` stays static | Accepted → ADR 0014 |
+| DR2 | What counts as drift | Structural (tool calls, stop reasons, exchange count, errors, outcomes); text listed, counted only with `--text` | Accepted → ADR 0014 |
+| DR3 | Test outcomes | Reported first, per test | Accepted → ADR 0014 |
+| DR4 | Randomness | One run by default; `--runs N` reports frequencies | Accepted → ADR 0014 |
+| DR5 | Output and failing | Text, `--json`, `--markdown`; exit 1 on drift, `--report-only`; fresh takes kept, never committed by Retake | Accepted → ADR 0014 |
+| DR6 | Cost and side effects | `--max-requests N` cap; leftovers reported, `--reap` deletes them | Accepted → ADR 0014 |
 
 ## In-band stream errors (2026-12-06)
 
