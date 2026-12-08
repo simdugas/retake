@@ -26,12 +26,16 @@ fn show(dir: &Path, args: &[&str], options: Options) -> String {
 }
 
 fn snapshot(name: &str, actual: &str) {
+    let actual = actual.replace(
+        &format!("Retake {}", env!("CARGO_PKG_VERSION")),
+        "Retake <this version>",
+    );
     let path = root()
         .join("tests/snapshots/show")
         .join(format!("{name}.txt"));
     if std::env::var_os("RETAKE_UPDATE_SNAPSHOTS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, actual).unwrap();
+        std::fs::write(&path, &actual).unwrap();
         return;
     }
     let expected = std::fs::read_to_string(&path).unwrap_or_else(|e| {
@@ -99,7 +103,12 @@ fn pytest_docs() {
     );
 }
 
-const HEADER: &str = r#"{"type":"header","format":1,"test_id":"t.py::test_edge","recorded_at":"2026-12-06T12:00:00.000Z","retake_version":"0.1.0","allow_unscanned":["image/*"]}"#;
+fn header() -> String {
+    json!({"type": "header", "format": 1, "test_id": "t.py::test_edge",
+        "recorded_at": "2026-12-06T12:00:00.000Z", "retake_version": env!("CARGO_PKG_VERSION"),
+        "allow_unscanned": ["image/*"]})
+    .to_string()
+}
 
 fn request(n: usize, text: &str, stream: bool) -> serde_json::Value {
     json!({"type": "request", "exchange": n, "provider": "anthropic", "method": "POST",
@@ -125,7 +134,7 @@ fn stream_head(n: usize) -> Vec<serde_json::Value> {
 }
 
 fn write_take(dir: &Path, name: &str, records: &[serde_json::Value]) -> Target {
-    let mut text = format!("{HEADER}\n");
+    let mut text = format!("{}\n", header());
     for r in records {
         text.push_str(&format!("{r}\n"));
     }
@@ -387,7 +396,7 @@ fn failures_exit_1() {
     .unwrap();
     std::fs::write(
         takes.join("broken.take"),
-        format!("{HEADER}\n{{\"type\":\"request\",\"exchange\":\n{{}}\n"),
+        format!("{}\n{{\"type\":\"request\",\"exchange\":\n{{}}\n", header()),
     )
     .unwrap();
     let out = retake(dir.path(), &[]);
@@ -638,7 +647,7 @@ fn errors_naming_take_content_are_escaped() {
     let bad = json!({"type": "footer", "outcome": "\u{1b}]0;X\u{7}\u{202e}"});
     std::fs::write(
         takes.join("x\u{1b}]0;FN\u{7}.take"),
-        format!("{HEADER}\n{bad}\n"),
+        format!("{}\n{bad}\n", header()),
     )
     .unwrap();
     let head = json!({"type": "header", "format": 1, "test_id": "t",
