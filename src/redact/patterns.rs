@@ -65,7 +65,7 @@ pub const TOKEN_PATTERN: &str = "retake-token";
 #[derive(Debug, Clone)]
 pub struct Pattern {
     pub name: String,
-    pub regex: Regex,
+    regex: Regex,
     /// Longest possible match, in bytes.
     pub max_len: usize,
     pub builtin: bool,
@@ -119,14 +119,14 @@ impl Pattern {
         })
     }
 
-    /// The run's `RETAKE_TOKEN`, matched literally.
-    pub fn token(token: &str) -> Pattern {
-        Pattern {
+    /// The run's `RETAKE_TOKEN`, matched literally; `None` for an empty token.
+    pub fn token(token: &str) -> Option<Pattern> {
+        (!token.is_empty()).then(|| Pattern {
             name: TOKEN_PATTERN.to_owned(),
             regex: Regex::new(&regex::escape(token)).expect("escaped literal compiles"),
             max_len: token.len(),
             builtin: true,
-        }
+        })
     }
 }
 
@@ -209,10 +209,6 @@ impl PatternSet {
                 let Some(m) = p.regex.find_at(hay, at) else {
                     break;
                 };
-                if m.is_empty() {
-                    at = next_char(hay, m.end());
-                    continue;
-                }
                 all.push(Found {
                     start: m.start(),
                     end: m.end(),
@@ -232,13 +228,6 @@ impl PatternSet {
         }
         spans
     }
-}
-
-fn next_char(s: &str, at: usize) -> usize {
-    s[at..]
-        .chars()
-        .next()
-        .map_or(s.len() + 1, |c| at + c.len_utf8())
 }
 
 #[cfg(test)]
@@ -401,7 +390,8 @@ mod tests {
 
     #[test]
     fn token_is_literal() {
-        let p = Pattern::token("a.b+c");
+        assert!(Pattern::token("").is_none());
+        let p = Pattern::token("a.b+c").unwrap();
         assert!(p.regex.is_match("x a.b+c y"));
         assert!(!p.regex.is_match("aXb+c"));
         assert_eq!(p.max_len, 5);

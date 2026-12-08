@@ -266,7 +266,7 @@ impl Config {
     /// `RETAKE_TOKEN` (ADR 0006 item 3) when there is one.
     pub fn pattern_set(&self, token: Option<&str>) -> PatternSet {
         let mut builtins = self.builtins.clone();
-        builtins.extend(token.filter(|t| !t.is_empty()).map(Pattern::token));
+        builtins.extend(token.and_then(Pattern::token));
         PatternSet::new(self.patterns.clone(), builtins)
     }
 }
