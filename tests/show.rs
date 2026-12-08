@@ -413,3 +413,68 @@ fn failures_exit_1() {
     let out = retake(dir.path(), &["--takes-dir", "missing"]);
     assert_eq!(out.status.code(), Some(2));
 }
+
+fn poison(value: &mut serde_json::Value, key: Option<&str>) {
+    const STRUCTURAL: &[&str] = &[
+        "type",
+        "provider",
+        "path",
+        "role",
+        "recorded_at",
+        "outcome",
+        "action",
+        "format",
+        "media_type",
+    ];
+    match value {
+        serde_json::Value::String(s) if !key.is_some_and(|k| STRUCTURAL.contains(&k)) => {
+            s.push_str("\u{1b}]0;PWNED\u{7}\u{9b}2J");
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| poison(v, key)),
+        serde_json::Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                poison(v, Some(k));
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn no_string_from_a_take_reaches_the_terminal_unescaped() {
+    let dir = tempfile::tempdir().unwrap();
+    let control = |c: char| c.is_control() && c != '\n' && c != '\t';
+    let sgr = regex::Regex::new("\x1b\\[[0-9;]*m").unwrap();
+    for example in ["curl", "refund", "refund_stream"] {
+        let text =
+            std::fs::read_to_string(root().join("examples").join(example).join("_main.take"))
+                .unwrap();
+        let mut poisoned = String::new();
+        for line in text.lines() {
+            let mut v: serde_json::Value = serde_json::from_str(line).unwrap();
+            poison(&mut v, None);
+            poisoned.push_str(&format!("{v}\n"));
+        }
+        let path = dir.path().join(format!("{example}.take"));
+        std::fs::write(&path, poisoned).unwrap();
+        let target = Target {
+            path,
+            label: format!("{example}.take"),
+        };
+        let view = load(&target, now()).unwrap();
+        for color in [false, true] {
+            let options = Options {
+                full: true,
+                color,
+                ..Options::default()
+            };
+            let out = render(&view, &options);
+            let rest = sgr.replace_all(&out, "");
+            assert!(!rest.contains(control), "{example}: {rest:?}");
+            assert!(
+                rest.contains("PWNED"),
+                "{example}: the poisoned strings are shown"
+            );
+        }
+    }
+}
