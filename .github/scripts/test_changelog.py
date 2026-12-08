@@ -160,12 +160,13 @@ Intro.
     def test_the_repository_changelog_keeps_its_released_sections(self):
         shutil.copy(REPO / "CHANGELOG.md", self.root / "CHANGELOG.md")
         before = (self.root / "CHANGELOG.md").read_text()
-        released = before[before.index("\n## [0.1.0]") :]
+        newest = before.index("\n## [", before.index("## [Unreleased]"))
+        released = before[newest:]
         self.fragment("x.md", "### Security\n\n- A security fix.\n")
         self.assertEqual(changelog.assemble(self.root), 1)
         after = (self.root / "CHANGELOG.md").read_text()
         self.assertTrue(after.endswith(released))
-        unreleased = after[after.index("## [Unreleased]") : after.index("\n## [0.1.0]")]
+        unreleased = after[after.index("## [Unreleased]") : after.index(released)]
         self.assertTrue(unreleased.rstrip().endswith("### Security\n\n- A security fix."))
 
 
