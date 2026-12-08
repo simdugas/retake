@@ -11,6 +11,7 @@ use crate::matcher::{MatcherCtor, MatcherReport, content::ContentMatcher};
 use crate::proxy::{Counters, Mode, Proxy, ProxyState, SharedMatcher, Upstreams};
 use crate::redact::body::MediaRange;
 use crate::redact::policy::Policy;
+use crate::staleness::StaleTake;
 use crate::take::{TakeFooter, TakeHeader, TakeStore, jsonl::JsonlTakeStore};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -493,10 +494,13 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
 async fn replay(args: ReplayArgs, setup: Setup) -> anyhow::Result<i32> {
     let backends = &setup.backends;
     let path = take_path(&args.common);
-    let mut stale: Vec<(PathBuf, String)> = Vec::new();
+    let mut stale: Vec<StaleTake> = Vec::new();
     let main = if path.exists() || !has_any_take(&args.common.takes_dir) {
         let (matcher, by_version) = load_main(&path, backends)?;
-        stale.extend(by_version.map(|reason| (path.clone(), reason)));
+        stale.extend(by_version.map(|reason| StaleTake {
+            path: path.clone(),
+            reason,
+        }));
         Some(matcher)
     } else {
         None
@@ -601,11 +605,14 @@ async fn replay(args: ReplayArgs, setup: Setup) -> anyhow::Result<i32> {
     }
     // ADR 0010 items 4-5: stale takes warn, or fail with --fail-on-stale.
     if !plugin {
-        stale.extend(report.stale.iter().map(|r| (path.clone(), r.clone())));
+        stale.extend(report.stale.iter().map(|reason| StaleTake {
+            path: path.clone(),
+            reason: reason.clone(),
+        }));
     }
     stale.extend(run.stale.iter().cloned());
-    for (take, reason) in &stale {
-        eprintln!("retake: {}", crate::staleness::warning(take, reason));
+    for take in &stale {
+        eprintln!("retake: {}", take.warning());
     }
     let stale_failed = args.fail_on_stale && !stale.is_empty();
     if stale_failed {

@@ -96,7 +96,7 @@ pub struct MatcherReport {
     pub stats: MatchStats,
     /// Why the take is stale (ADR 0007 item 14, ADR 0010 item 4), e.g. `anthropic-version:
     /// recorded 2023-06-01, sent 2026-10-21`. The caller reports it with the take's path
-    /// ([`crate::staleness::warning`]); `--fail-on-stale` makes it fail the run.
+    /// ([`crate::staleness::StaleTake::warning`]); `--fail-on-stale` makes it fail the run.
     pub stale: Vec<String>,
 }
 

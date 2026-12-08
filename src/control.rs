@@ -18,6 +18,7 @@ use crate::finalize::{Pending, Step};
 use crate::matcher::{MatchStats, MatcherCtor, MatcherReport};
 use crate::naming;
 use crate::proxy::{SharedMatcher, SharedWriter};
+use crate::staleness::StaleTake;
 use crate::take::{SESSION_TEST_ID, TakeFooter, TakeHeader, TakeStore, TakeWriter, TestOutcome};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -79,8 +80,7 @@ pub struct Test {
     pub name: PathBuf,
     sink: Sink,
     keep_failed: bool,
-    ended: AtomicBool,
-    gate: Mutex<()>,
+    ended: Mutex<bool>,
     inflight: watch::Sender<usize>,
     no_match: AtomicUsize,
     requests: AtomicUsize,
@@ -122,13 +122,57 @@ pub struct TestResult {
 struct Registry {
     session: Option<Sink>,
     tests: HashMap<String, Arc<Test>>,
-    paths: HashMap<String, String>,
+    paths: HashMap<TakeKey, String>,
     opening: HashSet<String>,
-    late: Vec<String>,
+    late: Vec<LateRequest>,
     results: Vec<TestResult>,
     /// Takes sealed and waiting for the end of the run (ADR 0007 item 12).
     pending: Vec<Pending>,
     session_note: Option<String>,
+}
+
+struct LateRequest {
+    test: String,
+    what: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct TakeKey(String);
+
+impl TakeKey {
+    fn of(name: &Path) -> TakeKey {
+        TakeKey(slash_path(name).to_lowercase())
+    }
+}
+
+impl Registry {
+    fn reserve(&mut self, id: &str, name: &Path, key: TakeKey) -> Result<(), Refusal> {
+        if self.tests.contains_key(id) || self.opening.contains(id) {
+            return Err(Refusal(
+                409,
+                "retake_test_repeated",
+                format!(
+                    "test {id:?} already ran in this run; Retake records each test once \
+                     per run (reruns are not supported yet)"
+                ),
+            ));
+        }
+        if let Some(other) = self.paths.get(&key) {
+            return Err(Refusal(
+                409,
+                "retake_name_collision",
+                format!(
+                    "test {id:?} would use {}, which test {other:?} already uses in this \
+                     run (names that differ only in case share a file on some file \
+                     systems); give one of them an explicit take name",
+                    slash_path(name)
+                ),
+            ));
+        }
+        self.paths.insert(key, id.to_owned());
+        self.opening.insert(id.to_owned());
+        Ok(())
+    }
 }
 
 /// All takes of one run, and the plugin's state.
@@ -143,7 +187,7 @@ pub struct Takes {
     registry: Mutex<Registry>,
     /// Matches in the run's test takes and `_session.take` (ADR 0008 item 17).
     stats: Mutex<MatchStats>,
-    stale: Mutex<Vec<(PathBuf, String)>>,
+    stale: Mutex<Vec<StaleTake>>,
     /// Record runs where `_session.take` has these dependents finalize every take at the
     /// end of the run instead of per test (ADR 0007 item 12).
     deferred: Option<Vec<Dependent>>,
@@ -162,7 +206,7 @@ pub fn new_token() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn bearer_matches(header: Option<&[u8]>, token: &str) -> bool {
+fn bearer_matches_constant_time(header: Option<&[u8]>, token: &str) -> bool {
     let Some(header) = header else {
         return false;
     };
@@ -196,11 +240,11 @@ pub fn decode_test_header(value: &[u8]) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+fn lock_ignoring_poison<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn display(path: &Path) -> String {
+fn slash_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
@@ -241,7 +285,7 @@ impl Takes {
     }
 
     fn defer(&self, name: &Path, step: Step) {
-        lock(&self.registry).pending.push(Pending {
+        lock_ignoring_poison(&self.registry).pending.push(Pending {
             name: name.to_path_buf(),
             step,
         });
@@ -261,7 +305,7 @@ impl Takes {
                 inflight: None,
             };
         }
-        let mut registry = lock(&self.registry);
+        let mut registry = lock_ignoring_poison(&self.registry);
         let Some(id) = test else {
             let sink = registry
                 .session
@@ -279,9 +323,12 @@ impl Takes {
                 format!("Retake has no test {id:?}: the plugin did not begin it"),
             );
         };
-        let _gate = lock(&test.gate);
-        if test.ended.load(Ordering::SeqCst) {
-            registry.late.push(format!("{id}: {what}"));
+        let ended = lock_ignoring_poison(&test.ended);
+        if *ended {
+            registry.late.push(LateRequest {
+                test: id.to_owned(),
+                what: what.to_owned(),
+            });
             return Route::Refuse(
                 400,
                 "retake_test_finished",
@@ -311,13 +358,18 @@ impl Takes {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal(pub u16, pub &'static str, pub String);
 
+struct Opened {
+    sink: Sink,
+    recorded_at: Option<SystemTime>,
+}
+
 impl Takes {
     fn open(
         &self,
         name: &Path,
         test_id: &str,
         expect_errors: Vec<ExpectedError>,
-    ) -> Result<(Sink, Option<SystemTime>), Refusal> {
+    ) -> Result<Opened, Refusal> {
         let path = self.dir.join(name);
         let unusable = |e: anyhow::Error| {
             Refusal(
@@ -343,7 +395,10 @@ impl Takes {
                     writer: Arc::new(Mutex::new(Some(writer))),
                     errors,
                 };
-                Ok((sink, None))
+                Ok(Opened {
+                    sink,
+                    recorded_at: None,
+                })
             }
             Kind::Replay {
                 store,
@@ -356,13 +411,13 @@ impl Takes {
                          `retake record`",
                         path.display()
                     );
-                    return Ok((
-                        Sink::Replay {
+                    return Ok(Opened {
+                        sink: Sink::Replay {
                             matcher: None,
                             missing,
                         },
-                        None,
-                    ));
+                        recorded_at: None,
+                    });
                 }
                 let take = store.load(&path).map_err(unusable)?;
                 let Some(footer) = &take.footer else {
@@ -392,13 +447,19 @@ impl Takes {
                     crate::staleness::by_version(take.header.retake_version.as_deref());
                 let matcher = matcher(take).map_err(unusable)?;
                 if let Some(reason) = by_version {
-                    lock(&self.stale).push((path.clone(), reason));
+                    lock_ignoring_poison(&self.stale).push(StaleTake {
+                        path: path.clone(),
+                        reason,
+                    });
                 }
                 let sink = Sink::Replay {
                     matcher: Some(Arc::new(Mutex::new(matcher))),
                     missing: String::new(),
                 };
-                Ok((sink, Some(recorded_at)))
+                Ok(Opened {
+                    sink,
+                    recorded_at: Some(recorded_at),
+                })
             }
         }
     }
@@ -406,9 +467,10 @@ impl Takes {
     /// `hello` (ADR 0006 item 4): from now on requests are attributed to tests, and
     /// requests without a test ID go to `_session.take`, opened here. Blocking I/O.
     pub fn hello(&self) -> Result<(), Refusal> {
-        let mut registry = lock(&self.registry);
+        let mut registry = lock_ignoring_poison(&self.registry);
         if registry.session.is_none() {
-            let (sink, _) = self.open(Path::new(SESSION_TAKE), SESSION_TEST_ID, Vec::new())?;
+            let Opened { sink, .. } =
+                self.open(Path::new(SESSION_TAKE), SESSION_TEST_ID, Vec::new())?;
             registry.session = Some(sink);
         }
         self.plugin.store(true, Ordering::SeqCst);
@@ -482,15 +544,17 @@ impl Takes {
         let name = begin
             .cassette_name
             .clone()
-            .unwrap_or_else(|| display(&naming::derived(&id)));
+            .unwrap_or_else(|| slash_path(&naming::derived(&id)));
         self.begin_test(begin)
             .inspect_err(|Refusal(_, _, message)| {
-                lock(&self.registry).results.push(TestResult {
-                    id,
-                    name: PathBuf::from(name),
-                    summary: format!("not started: {message}"),
-                    failed: true,
-                });
+                lock_ignoring_poison(&self.registry)
+                    .results
+                    .push(TestResult {
+                        id,
+                        name: PathBuf::from(name),
+                        summary: format!("not started: {message}"),
+                        failed: true,
+                    });
             })
     }
 
@@ -506,52 +570,25 @@ impl Takes {
             Some(n) => naming::explicit(n).map_err(|e| Refusal(400, "retake_bad_name", e))?,
             None => naming::derived(&begin.id),
         };
-        let key = display(&name).to_lowercase();
-        {
-            let mut registry = lock(&self.registry);
-            if registry.tests.contains_key(&begin.id) || registry.opening.contains(&begin.id) {
-                return Err(Refusal(
-                    409,
-                    "retake_test_repeated",
-                    format!(
-                        "test {:?} already ran in this run; Retake records each test once \
-                         per run (reruns are not supported yet)",
-                        begin.id
-                    ),
-                ));
-            }
-            if let Some(other) = registry.paths.get(&key) {
-                return Err(Refusal(
-                    409,
-                    "retake_name_collision",
-                    format!(
-                        "test {:?} would use {}, which test {other:?} already uses in this \
-                         run (names that differ only in case share a file on some file \
-                         systems); give one of them an explicit take name",
-                        begin.id,
-                        display(&name)
-                    ),
-                ));
-            }
-            registry.paths.insert(key.clone(), begin.id.clone());
-            registry.opening.insert(begin.id.clone());
-        }
+        let key = TakeKey::of(&name);
+        lock_ignoring_poison(&self.registry).reserve(&begin.id, &name, key.clone())?;
         #[cfg(test)]
         {
-            let hook = lock(&self.before_open).clone();
+            let hook = lock_ignoring_poison(&self.before_open).clone();
             if let Some(hook) = hook {
                 hook(&begin.id);
             }
         }
-        let (sink, recorded_at) = match self.open(&name, &begin.id, begin.options.expect_errors) {
-            Ok(opened) => opened,
-            Err(refusal) => {
-                let mut registry = lock(&self.registry);
-                registry.paths.remove(&key);
-                registry.opening.remove(&begin.id);
-                return Err(refusal);
-            }
-        };
+        let Opened { sink, recorded_at } =
+            match self.open(&name, &begin.id, begin.options.expect_errors) {
+                Ok(opened) => opened,
+                Err(refusal) => {
+                    let mut registry = lock_ignoring_poison(&self.registry);
+                    registry.paths.remove(&key);
+                    registry.opening.remove(&begin.id);
+                    return Err(refusal);
+                }
+            };
         let keep_failed = begin.options.keep_failed
             || matches!(
                 self.kind,
@@ -565,13 +602,12 @@ impl Takes {
             name: name.clone(),
             sink,
             keep_failed,
-            ended: AtomicBool::new(false),
-            gate: Mutex::new(()),
+            ended: Mutex::new(false),
             inflight: watch::Sender::new(0),
             no_match: AtomicUsize::new(0),
             requests: AtomicUsize::new(0),
         });
-        let mut registry = lock(&self.registry);
+        let mut registry = lock_ignoring_poison(&self.registry);
         registry.opening.remove(&begin.id);
         registry.tests.insert(begin.id, test);
         let recorded_at = match recorded_at {
@@ -581,7 +617,7 @@ impl Takes {
             None => None,
         };
         Ok(BeginReply {
-            take: display(&name),
+            take: slash_path(&name),
             recorded_at,
         })
     }
@@ -592,7 +628,10 @@ impl Takes {
     /// finalizes or discards its take (ADR 0003 items 2–3) in record mode, or checks for
     /// unused exchanges (ADR 0007 item 9) in replay mode.
     pub async fn end(self: &Arc<Self>, end: End) -> Result<EndReply, Refusal> {
-        let test = lock(&self.registry).tests.get(&end.id).cloned();
+        let test = lock_ignoring_poison(&self.registry)
+            .tests
+            .get(&end.id)
+            .cloned();
         let Some(test) = test else {
             return Err(Refusal(
                 404,
@@ -604,14 +643,15 @@ impl Takes {
             ));
         };
         {
-            let _gate = lock(&test.gate);
-            if test.ended.swap(true, Ordering::SeqCst) {
+            let mut ended = lock_ignoring_poison(&test.ended);
+            if *ended {
                 return Err(Refusal(
                     409,
                     "retake_test_ended",
                     format!("test {:?} has already ended", end.id),
                 ));
             }
+            *ended = true;
         }
         let mut rx = test.inflight.subscribe();
         let idle = tokio::time::timeout(self.inflight_timeout, rx.wait_for(|n| *n == 0))
@@ -624,7 +664,7 @@ impl Takes {
         let reply = tokio::task::spawn_blocking(move || takes.close(&closing, outcome, abandoned))
             .await
             .map_err(|e| Refusal(500, "retake_internal_error", e.to_string()))?;
-        let mut registry = lock(&self.registry);
+        let mut registry = lock_ignoring_poison(&self.registry);
         let mut summary = reply.result.clone();
         for failure in &reply.failures {
             summary.push_str(&format!("; {failure}"));
@@ -638,13 +678,35 @@ impl Takes {
         Ok(reply)
     }
 
+    fn remove_previous_take(&self, test: &Test, failures: &mut Vec<String>) -> String {
+        let path = self.dir.join(&test.name);
+        if self.deferred.is_some() {
+            self.defer(&test.name, Step::Remove(path));
+            return "no requests; previous take removed at the end of the run".into();
+        }
+        let resource_take = self.dir.join(crate::resource::RESOURCE_TAKE);
+        if let Err(e) = crate::resource::stash_superseded(&path, None, &resource_take) {
+            failures.push(format!("{e:#}"));
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => "no requests; previous take removed".into(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                "no requests; nothing written".into()
+            }
+            Err(e) => {
+                failures.push(format!("could not remove {}: {e}", path.display()));
+                "no requests; previous take not removed".into()
+            }
+        }
+    }
+
     fn close(&self, test: &Test, outcome: Outcome, abandoned: usize) -> EndReply {
         let mut failures = Vec::new();
         let result = match &test.sink {
             Sink::Record { writer, errors } => {
-                let writer = lock(writer).take();
+                let writer = lock_ignoring_poison(writer).take();
                 let verdict = match errors {
-                    Some(e) => lock(e).verdict(),
+                    Some(e) => lock_ignoring_poison(e).verdict(),
                     None => Verdict::default(),
                 };
                 let Some(writer) = writer else {
@@ -675,31 +737,7 @@ impl Takes {
                         false,
                     )
                 } else if test.requests.load(Ordering::SeqCst) == 0 && outcome == Outcome::Passed {
-                    let path = self.dir.join(&test.name);
-                    if self.deferred.is_some() {
-                        self.defer(&test.name, Step::Remove(path));
-                        (
-                            "no requests; previous take removed at the end of the run".into(),
-                            false,
-                        )
-                    } else {
-                        let resource_take = self.dir.join(crate::resource::RESOURCE_TAKE);
-                        if let Err(e) =
-                            crate::resource::stash_superseded(&path, None, &resource_take)
-                        {
-                            failures.push(format!("{e:#}"));
-                        }
-                        match std::fs::remove_file(&path) {
-                            Ok(()) => ("no requests; previous take removed".into(), false),
-                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                                ("no requests; nothing written".into(), false)
-                            }
-                            Err(e) => {
-                                failures.push(format!("could not remove {}: {e}", path.display()));
-                                ("no requests; previous take not removed".into(), false)
-                            }
-                        }
-                    }
+                    (self.remove_previous_take(test, &mut failures), false)
                 } else if exchanges == 0 {
                     (
                         "no completed exchanges; nothing written, previous take kept".into(),
@@ -732,7 +770,7 @@ impl Takes {
                     result
                 };
                 if let Err(e) = done {
-                    failures.push(format!("could not write {}: {e:#}", display(&test.name)));
+                    failures.push(format!("could not write {}: {e:#}", slash_path(&test.name)));
                 }
                 let mut result = result;
                 for line in &verdict.dropped {
@@ -742,10 +780,10 @@ impl Takes {
             }
             Sink::Replay { matcher, .. } => {
                 let report = match matcher {
-                    Some(m) => lock(m).finish(),
+                    Some(m) => lock_ignoring_poison(m).finish(),
                     None => MatcherReport::default(),
                 };
-                lock(&self.stats).add(&report.stats);
+                lock_ignoring_poison(&self.stats).add(&report.stats);
                 self.note_stale(&self.dir.join(&test.name), &report.stale);
                 let mut result = "replayed".to_owned();
                 if outcome == Outcome::Skipped {
@@ -787,7 +825,7 @@ impl Takes {
 
     fn reply(&self, test: &Test, result: String, failures: Vec<String>) -> EndReply {
         EndReply {
-            take: display(&test.name),
+            take: slash_path(&test.name),
             result,
             failures,
         }
@@ -804,8 +842,8 @@ pub struct RunReport {
     pub failed: bool,
     /// Matches in the test takes and `_session.take` (replay).
     pub stats: MatchStats,
-    /// Stale test takes and `_session.take` (replay), as (path, reason).
-    pub stale: Vec<(PathBuf, String)>,
+    /// Stale test takes and `_session.take` (replay).
+    pub stale: Vec<StaleTake>,
 }
 
 impl Takes {
@@ -817,7 +855,7 @@ impl Takes {
         if !self.plugin_active() {
             return report;
         }
-        let mut registry = lock(&self.registry);
+        let mut registry = lock_ignoring_poison(&self.registry);
         if let Some(session) = registry.session.take() {
             self.finish_session(session, run_exit, &mut registry, &mut report);
         }
@@ -835,18 +873,18 @@ impl Takes {
             let mark = if r.failed { "FAILED " } else { "" };
             report
                 .lines
-                .push(format!("  {mark}{}: {}", display(&r.name), r.summary));
+                .push(format!("  {mark}{}: {}", slash_path(&r.name), r.summary));
             report.failed |= r.failed;
         }
         let mut unended: Vec<&Arc<Test>> = registry
             .tests
             .values()
-            .filter(|t| !t.ended.load(Ordering::SeqCst))
+            .filter(|t| !*lock_ignoring_poison(&t.ended))
             .collect();
         unended.sort_by(|a, b| a.name.cmp(&b.name));
         for test in unended {
             let left = if self.is_record() {
-                format!("; {}.partial left in place", display(&test.name))
+                format!("; {}.partial left in place", slash_path(&test.name))
             } else {
                 String::new()
             };
@@ -861,7 +899,7 @@ impl Takes {
                 registry.late.len()
             ));
             for late in &registry.late {
-                report.lines.push(format!("  {late}"));
+                report.lines.push(format!("  {}: {}", late.test, late.what));
             }
             report.failed |= fail_on_late;
         }
@@ -876,7 +914,7 @@ impl Takes {
             let unended: Vec<&Path> = registry
                 .tests
                 .values()
-                .filter(|t| !t.ended.load(Ordering::SeqCst))
+                .filter(|t| !*lock_ignoring_poison(&t.ended))
                 .map(|t| t.name.as_path())
                 .collect();
             let why = |name: &Path| {
@@ -895,15 +933,18 @@ impl Takes {
             report.lines.extend(outcome.lines);
             report.failed |= outcome.failed;
         }
-        report.stats = lock(&self.stats).clone();
-        report.stale = lock(&self.stale).clone();
+        report.stats = lock_ignoring_poison(&self.stats).clone();
+        report.stale = lock_ignoring_poison(&self.stale).clone();
         report
     }
 
     fn note_stale(&self, path: &Path, reasons: &[String]) {
-        let mut stale = lock(&self.stale);
+        let mut stale = lock_ignoring_poison(&self.stale);
         for reason in reasons {
-            stale.push((path.to_owned(), reason.clone()));
+            stale.push(StaleTake {
+                path: path.to_owned(),
+                reason: reason.clone(),
+            });
         }
     }
 
@@ -923,7 +964,7 @@ impl Takes {
         registry.session_note = Some("its recording was not finished".into());
         match session {
             Sink::Record { writer, errors } => {
-                let Some(writer) = lock(&writer).take() else {
+                let Some(writer) = lock_ignoring_poison(&writer).take() else {
                     report.lines.push(format!(
                         "{} was lost after an earlier error",
                         path.display()
@@ -932,7 +973,9 @@ impl Takes {
                     report.failed = true;
                     return;
                 };
-                let verdict = errors.map(|e| lock(&e).verdict()).unwrap_or_default();
+                let verdict = errors
+                    .map(|e| lock_ignoring_poison(&e).verdict())
+                    .unwrap_or_default();
                 let exchanges = writer.exchanges();
                 let result = if let Some(reasons) = refusals(&verdict, writer.as_ref()) {
                     report.failed = true;
@@ -986,8 +1029,8 @@ impl Takes {
             Sink::Replay {
                 matcher: Some(m), ..
             } => {
-                let r = lock(&m).finish();
-                lock(&self.stats).add(&r.stats);
+                let r = lock_ignoring_poison(&m).finish();
+                lock_ignoring_poison(&self.stats).add(&r.stats);
                 self.note_stale(&path, &r.stale);
                 report.lines.extend(r.lines);
                 report.failed |= r.failed;
@@ -1057,7 +1100,7 @@ fn parse<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Refusal> {
 /// proxy checks it before reading the body.
 pub fn unauthorized(takes: &Takes, parts: &axum::http::request::Parts) -> Option<HttpResponse> {
     let header = parts.headers.get(axum::http::header::AUTHORIZATION);
-    (!bearer_matches(header.map(|v| v.as_bytes()), &takes.token)).then(|| {
+    (!bearer_matches_constant_time(header.map(|v| v.as_bytes()), &takes.token)).then(|| {
         refusal_response(Refusal(
             401,
             "retake_unauthorized",
@@ -1189,11 +1232,15 @@ mod tests {
             let wait_release = Mutex::new(wait_release);
             let held = first.to_owned();
             let once = Mutex::new(Some(reached));
-            *lock(&takes.before_open) = Some(Arc::new(move |id| {
-                let reached = if id == held { lock(&once).take() } else { None };
+            *lock_ignoring_poison(&takes.before_open) = Some(Arc::new(move |id| {
+                let reached = if id == held {
+                    lock_ignoring_poison(&once).take()
+                } else {
+                    None
+                };
                 if let Some(reached) = reached {
                     reached.send(()).unwrap();
-                    lock(&wait_release).recv().unwrap();
+                    lock_ignoring_poison(&wait_release).recv().unwrap();
                 }
             }));
             let t = Arc::clone(&takes);
@@ -1244,8 +1291,8 @@ mod tests {
     fn bearer_must_match_exactly() {
         let token = "retake-test-token-not-real";
         let ok = format!("Bearer {token}");
-        assert!(bearer_matches(Some(ok.as_bytes()), token));
-        assert!(!bearer_matches(None, token));
+        assert!(bearer_matches_constant_time(Some(ok.as_bytes()), token));
+        assert!(!bearer_matches_constant_time(None, token));
         for bad in [
             String::new(),
             "Bearer ".to_owned(),
@@ -1255,7 +1302,10 @@ mod tests {
             format!("bearer {token}"),
             token.to_owned(),
         ] {
-            assert!(!bearer_matches(Some(bad.as_bytes()), token), "{bad:?}");
+            assert!(
+                !bearer_matches_constant_time(Some(bad.as_bytes()), token),
+                "{bad:?}"
+            );
         }
     }
 }

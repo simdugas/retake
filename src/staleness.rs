@@ -7,7 +7,7 @@
 //! `--fail-on-stale` makes `retake replay` and `retake check` fail on it.
 
 use crate::take::format::RETAKE_VERSION;
-use std::path::Path;
+use std::path::PathBuf;
 
 /// Why a take recorded by `recorded` is stale for this Retake, or `None`. An unknown or
 /// unparsable version is never stale.
@@ -35,12 +35,22 @@ fn release(version: &str) -> Option<(u64, u64)> {
     parts.next().is_none().then_some((major, minor))
 }
 
-/// The warning line for a stale take, without the `retake: ` prefix.
-pub fn warning(take: &Path, reason: &str) -> String {
-    format!(
-        "warning: {} is stale ({reason}); re-record it",
-        take.display()
-    )
+/// A stale take, and why it is stale.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StaleTake {
+    pub path: PathBuf,
+    pub reason: String,
+}
+
+impl StaleTake {
+    /// The warning line, without the `retake: ` prefix.
+    pub fn warning(&self) -> String {
+        format!(
+            "warning: {} is stale ({}); re-record it",
+            self.path.display(),
+            self.reason
+        )
+    }
 }
 
 #[cfg(test)]
