@@ -94,7 +94,7 @@ impl Key {
 #[derive(Debug, Clone)]
 struct Prepared {
     key: Key,
-    raw: Option<Value>,
+    json_before_rules: Option<Value>,
     fired: BTreeSet<RuleId>,
     versions: Vec<(String, String)>,
 }
@@ -102,8 +102,8 @@ struct Prepared {
 impl Prepared {
     fn key_without(&self, pipeline: &Pipeline, rule: RuleId) -> Key {
         let mut key = self.key.clone();
-        if let Some(raw) = &self.raw {
-            key.body = CanonicalBody::Json(pipeline.run(raw.clone(), Some(rule)).body);
+        if let Some(json) = &self.json_before_rules {
+            key.body = CanonicalBody::Json(pipeline.run(json.clone(), Some(rule)).body);
         }
         key
     }
@@ -112,7 +112,7 @@ impl Prepared {
 fn prepare(request: &Request, pipeline: &Pipeline, policy: &Policy) -> Prepared {
     let patterns = &policy.patterns;
     let renumber = |text: &str| Numbering::default().text(patterns, text);
-    let (body, raw, fired) = match serde_json::from_slice::<Value>(&request.body) {
+    let (body, json_before_rules, fired) = match serde_json::from_slice::<Value>(&request.body) {
         Ok(v) if !request.body.is_empty() => {
             let n = pipeline.run(v.clone(), None);
             (CanonicalBody::Json(n.body), Some(v), n.fired)
@@ -150,7 +150,7 @@ fn prepare(request: &Request, pipeline: &Pipeline, policy: &Policy) -> Prepared 
             matched,
             body,
         },
-        raw,
+        json_before_rules,
         fired,
         versions: request
             .headers
@@ -161,8 +161,8 @@ fn prepare(request: &Request, pipeline: &Pipeline, policy: &Policy) -> Prepared 
     }
 }
 
-fn rules_needed(pipeline: &Pipeline, a: &Prepared, b: &Prepared) -> Vec<RuleId> {
-    if a.raw == b.raw {
+fn needed_or_all_fired_rules(pipeline: &Pipeline, a: &Prepared, b: &Prepared) -> Vec<RuleId> {
+    if a.json_before_rules == b.json_before_rules {
         return Vec::new();
     }
     let fired: Vec<RuleId> = a.fired.union(&b.fired).copied().collect();
@@ -178,7 +178,7 @@ fn rules_needed(pipeline: &Pipeline, a: &Prepared, b: &Prepared) -> Vec<RuleId> 
 }
 
 /// The rules a match is counted under in the summary and shown under by `--verbose`
-/// (ADR 0008 item 17): [`rules_needed`] without redaction. Redaction is not counted, since
+/// (ADR 0008 item 17): [`needed_or_all_fired_rules`] without redaction. Redaction is not counted, since
 /// recorded placeholders differ from the incoming request's on every replay; a match whose
 /// bodies differ only in redacted values is exact. `redaction_only` runs redaction alone.
 fn rules_counted(
@@ -187,7 +187,7 @@ fn rules_counted(
     a: &Prepared,
     b: &Prepared,
 ) -> Vec<RuleId> {
-    let (Some(ra), Some(rb)) = (&a.raw, &b.raw) else {
+    let (Some(ra), Some(rb)) = (&a.json_before_rules, &b.json_before_rules) else {
         return Vec::new();
     };
     if ra == rb
@@ -195,7 +195,7 @@ fn rules_counted(
     {
         return Vec::new();
     }
-    let needed: Vec<RuleId> = rules_needed(pipeline, a, b)
+    let needed: Vec<RuleId> = needed_or_all_fired_rules(pipeline, a, b)
         .into_iter()
         .filter(|r| *r != RuleId::Redaction)
         .collect();
@@ -440,10 +440,10 @@ fn guard(
     for (i, a) in candidates.iter().enumerate() {
         for (j, b) in candidates.iter().enumerate().skip(i + 1) {
             let (pa, pb) = (&a.prepared, &b.prepared);
-            if pa.raw.is_none()
-                || pa.raw == pb.raw
+            if pa.json_before_rules.is_none()
+                || pa.json_before_rules == pb.json_before_rules
                 || !pa.key.same(&pb.key)
-                || same_response(&a.response, &b.response)
+                || same_status_and_body(&a.response, &b.response)
             {
                 continue;
             }
@@ -465,8 +465,8 @@ fn guard(
             let mut lines = Vec::new();
             let (la, lb) = (format!("#{i}"), format!("#{j}"));
             let renumbered = |p: &Prepared| {
-                let raw = p.raw.clone().expect("checked");
-                redaction_only.run(raw, None).body
+                let json = p.json_before_rules.clone().expect("checked");
+                redaction_only.run(json, None).body
             };
             diff_labelled(
                 String::new(),
@@ -484,7 +484,7 @@ fn guard(
     Ok(())
 }
 
-fn same_response(a: &Response, b: &Response) -> bool {
+fn same_status_and_body(a: &Response, b: &Response) -> bool {
     a.status == b.status
         && match (&a.body, &b.body) {
             (ResponseBody::Full(x), ResponseBody::Full(y)) => {
@@ -519,7 +519,7 @@ fn hidden_differences(
         "matched recorded exchange #{index} with rule(s) {}; differences hidden:",
         rules.join(", ")
     )];
-    if let (Some(a), Some(b)) = (&recorded.raw, &sent.raw) {
+    if let (Some(a), Some(b)) = (&recorded.json_before_rules, &sent.json_before_rules) {
         let a = redaction_only.run(a.clone(), None).body;
         let b = redaction_only.run(b.clone(), None).body;
         let mut lines = Vec::new();

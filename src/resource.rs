@@ -308,7 +308,7 @@ pub fn label(path: &Path, dir: &Path) -> String {
     rel.to_string_lossy().replace('\\', "/")
 }
 
-static STASH: Mutex<()> = Mutex::new(());
+static RESOURCE_TAKE_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Appends `records` to `_resource.take` at `file`, creating it with a header if needed.
 /// Records already there (same resource and action) are skipped. Returns how many were
@@ -317,7 +317,9 @@ pub fn stash(file: &Path, records: &[ResourceRecord]) -> anyhow::Result<usize> {
     if records.is_empty() {
         return Ok(0);
     }
-    let _guard = STASH.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = RESOURCE_TAKE_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let existing = if file.exists() {
         read(file)?.1
     } else {
@@ -359,7 +361,9 @@ pub fn stash(file: &Path, records: &[ResourceRecord]) -> anyhow::Result<usize> {
 /// Replaces `_resource.take` at `file` with exactly `records` (used by `retake reap`),
 /// or removes it when there are none.
 pub fn rewrite(file: &Path, records: &[ResourceRecord]) -> anyhow::Result<()> {
-    let _guard = STASH.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = RESOURCE_TAKE_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if records.is_empty() {
         return match std::fs::remove_file(file) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {

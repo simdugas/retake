@@ -193,8 +193,14 @@ pub struct Observed {
 }
 
 #[derive(Debug)]
+enum InTake {
+    Recorded(ExchangeId),
+    Unreached,
+}
+
+#[derive(Debug)]
 struct Pending {
-    id: Option<ExchangeId>,
+    in_take: InTake,
     key: RetryKey,
     what: String,
 }
@@ -261,7 +267,10 @@ impl ErrorTracker {
                     .filter_map(|p| {
                         self.dropped
                             .push(format!("{} (superseded by retry #{retry})", p.what));
-                        p.id
+                        match p.in_take {
+                            InTake::Recorded(id) => Some(id),
+                            InTake::Unreached => None,
+                        }
                     })
                     .collect()
             }
@@ -271,7 +280,7 @@ impl ErrorTracker {
             }
             ErrorClass::Transient => {
                 self.pending.push(Pending {
-                    id: Some(exchange.id),
+                    in_take: InTake::Recorded(exchange.id),
                     key: exchange.key,
                     what: exchange.what,
                 });
@@ -286,7 +295,7 @@ impl ErrorTracker {
     /// with nothing in the take.
     pub fn observe_unreached(&mut self, key: RetryKey, what: String) {
         self.pending.push(Pending {
-            id: None,
+            in_take: InTake::Unreached,
             key,
             what,
         });

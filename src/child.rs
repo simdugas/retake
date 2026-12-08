@@ -75,7 +75,7 @@ pub async fn run(command: &[OsString], env: &[(&str, String)]) -> anyhow::Result
         #[cfg(unix)]
         tokio::select! {
             status = child.wait() => return Ok(Exit::Exited(exit_code(status?))),
-            sig = signals.next() => {
+            sig = signals.next_to_forward() => {
                 if let (Some(sig), Some(pid)) = (sig, child.id()) {
                     unix::forward(pid, sig);
                 }
@@ -126,7 +126,7 @@ mod unix {
             })
         }
 
-        pub async fn next(&mut self) -> Option<i32> {
+        pub async fn next_to_forward(&mut self) -> Option<i32> {
             tokio::select! {
                 _ = self.int.recv() => (!in_terminal_foreground()).then_some(libc::SIGINT),
                 _ = self.term.recv() => Some(libc::SIGTERM),

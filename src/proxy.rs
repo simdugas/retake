@@ -205,14 +205,10 @@ fn abandon(state: &ProxyState) {
 
 async fn handle(
     State(state): State<Arc<ProxyState>>,
+    ConnectInfo(breaker): ConnectInfo<Breaker>,
     req: axum::extract::Request,
 ) -> axum::response::Response {
     let (parts, body) = req.into_parts();
-    let breaker = parts
-        .extensions
-        .get::<ConnectInfo<Breaker>>()
-        .map(|ConnectInfo(b)| b.clone());
-    debug_assert!(breaker.is_some(), "connection without a breaker");
 
     if parts.uri.path().starts_with("/_retake/") {
         return control_call(&state, &parts, body).await;
@@ -276,27 +272,32 @@ async fn handle(
             record(ctx, client, upstreams, &parts, request, breaker).await
         }
         (Mode::Replay { pacing, verbose }, Sink::Replay { matcher, missing }) => {
-            let (response, matched) = match &matcher {
+            let replayed = match &matcher {
                 Some(m) => replay(&state.counters, m, *pacing, *verbose, request, breaker),
                 None => {
                     bump(&state.counters.unmatched);
                     eprintln!("retake: no recorded response for {what}: {missing}");
-                    let response =
-                        error_response(StatusCode::BAD_REQUEST, "retake_no_match", &missing);
-                    (response, false)
+                    Replayed::Failed(error_response(
+                        StatusCode::BAD_REQUEST,
+                        "retake_no_match",
+                        &missing,
+                    ))
                 }
             };
-            if !matched {
-                Takes::no_match(&inflight);
+            match replayed {
+                Replayed::Matched(response) => response,
+                Replayed::Failed(response) => {
+                    Takes::no_match(&inflight);
+                    response
+                }
             }
-            response
         }
         _ => internal_error("take does not fit the run's mode"),
     };
-    hold(response, inflight)
+    keep_inflight_until_body_ends(response, inflight)
 }
 
-fn hold(
+fn keep_inflight_until_body_ends(
     response: axum::response::Response,
     inflight: Option<InFlight>,
 ) -> axum::response::Response {
@@ -327,7 +328,7 @@ async fn record(
     upstreams: &Upstreams,
     parts: &axum::http::request::Parts,
     request: Request,
-    breaker: Option<Breaker>,
+    breaker: Breaker,
 ) -> axum::response::Response {
     let state = Arc::clone(&ctx.state);
     let mut url = format!("{}{}", upstreams.base(request.provider), request.path);
@@ -423,7 +424,7 @@ async fn relay_stream(
     request: Request,
     upstream: reqwest::Response,
     started: Instant,
-    breaker: Option<Breaker>,
+    breaker: Breaker,
 ) -> axum::response::Response {
     let status = upstream.status();
     let mut resp_headers = upstream.headers().clone();
@@ -448,29 +449,6 @@ async fn relay_stream(
         }
     };
 
-    struct Relay {
-        upstream: reqwest::Response,
-        recorder: Option<StreamRecorder>,
-        decoder: Option<decompress::Decoder>,
-        state: Arc<ProxyState>,
-        what: String,
-        breaker: Option<Breaker>,
-        failed: bool,
-    }
-    impl Relay {
-        async fn fail(&mut self, e: impl std::fmt::Display + Send) -> std::io::Error {
-            bump(&self.state.counters.upstream_errors);
-            eprintln!(
-                "retake: upstream stream for {} failed: {e}; ending the client's stream too",
-                self.what
-            );
-            if let Some(r) = &mut self.recorder {
-                r.end(StreamOutcome::UpstreamError).await;
-            }
-            self.failed = true;
-            interrupt(self.breaker.as_ref(), std::io::Error::other(e.to_string())).await
-        }
-    }
     let relay = Relay {
         upstream,
         recorder,
@@ -478,52 +456,77 @@ async fn relay_stream(
         state,
         what,
         breaker,
-        failed: false,
+        finished: false,
     };
     let body = futures_util::stream::unfold(relay, |mut relay| async move {
-        if relay.failed {
+        let chunk = relay.next_chunk().await?;
+        Some((chunk, relay))
+    });
+    forwarded_response(status, &resp_headers, Body::from_stream(body))
+}
+
+struct Relay {
+    upstream: reqwest::Response,
+    recorder: Option<StreamRecorder>,
+    decoder: Option<decompress::Decoder>,
+    state: Arc<ProxyState>,
+    what: String,
+    breaker: Breaker,
+    finished: bool,
+}
+
+impl Relay {
+    async fn next_chunk(&mut self) -> Option<Result<Bytes, std::io::Error>> {
+        if self.finished {
             return None;
         }
-        match relay.upstream.chunk().await {
+        match self.upstream.chunk().await {
             Ok(Some(chunk)) => {
-                let chunk = match relay.decoder.as_mut().map(|d| d.feed(&chunk)) {
+                let chunk = match self.decoder.as_mut().map(|d| d.feed(&chunk)) {
                     None => chunk,
                     Some(Ok(decoded)) => Bytes::from(decoded),
                     Some(Err(e)) => {
-                        let e = relay.fail(format!("cannot decode it: {e}")).await;
-                        return Some((Err(e), relay));
+                        return Some(Err(self.fail(format!("cannot decode it: {e}")).await));
                     }
                 };
-                if let Some(r) = &mut relay.recorder {
+                if let Some(r) = &mut self.recorder {
                     r.chunk(&chunk).await;
                 }
-                Some((Ok(chunk), relay))
+                Some(Ok(chunk))
             }
             Ok(None) => {
-                let rest = match relay.decoder.take().map(decompress::Decoder::finish) {
+                let rest = match self.decoder.take().map(decompress::Decoder::finish) {
                     None => Vec::new(),
                     Some(Ok(rest)) => rest,
                     Some(Err(e)) => {
-                        let e = relay.fail(format!("cannot decode it: {e}")).await;
-                        return Some((Err(e), relay));
+                        return Some(Err(self.fail(format!("cannot decode it: {e}")).await));
                     }
                 };
-                if let Some(r) = &mut relay.recorder {
+                if let Some(r) = &mut self.recorder {
                     if !rest.is_empty() {
                         r.chunk(&rest).await;
                     }
                     r.end(StreamOutcome::Complete).await;
                 }
-                relay.failed = true;
-                (!rest.is_empty()).then(|| (Ok(Bytes::from(rest)), relay))
+                self.finished = true;
+                (!rest.is_empty()).then(|| Ok(Bytes::from(rest)))
             }
-            Err(e) => {
-                let e = relay.fail(e).await;
-                Some((Err(e), relay))
-            }
+            Err(e) => Some(Err(self.fail(e).await)),
         }
-    });
-    forwarded_response(status, &resp_headers, Body::from_stream(body))
+    }
+
+    async fn fail(&mut self, e: impl std::fmt::Display + Send) -> std::io::Error {
+        bump(&self.state.counters.upstream_errors);
+        eprintln!(
+            "retake: upstream stream for {} failed: {e}; ending the client's stream too",
+            self.what
+        );
+        if let Some(r) = &mut self.recorder {
+            r.end(StreamOutcome::UpstreamError).await;
+        }
+        self.finished = true;
+        interrupt(&self.breaker).await
+    }
 }
 
 fn decodable(headers: &axum::http::HeaderMap) -> Option<decompress::Encoding> {
@@ -584,7 +587,7 @@ async fn append(ctx: &RecordContext, exchange: Exchange) {
             if let Some(key) = key {
                 let class = classify(status, None, error_type.as_deref());
                 let detail = match &error_type {
-                    Some(kind) if class != classify(status, None, None) => {
+                    Some(kind) if error_type_raises_class(status, kind) => {
                         format!("{status}, {kind}")
                     }
                     _ => status.to_string(),
@@ -605,21 +608,27 @@ async fn append(ctx: &RecordContext, exchange: Exchange) {
     }
 }
 
+fn error_type_raises_class(status: u16, kind: &str) -> bool {
+    classify(status, None, Some(kind)) != classify(status, None, None)
+}
+
+enum Replayed {
+    Matched(axum::response::Response),
+    Failed(axum::response::Response),
+}
+
 fn replay(
     counters: &Counters,
     matcher: &SharedMatcher,
     pacing: Pacing,
     verbose: bool,
     request: Request,
-    breaker: Option<Breaker>,
-) -> (axum::response::Response, bool) {
+    breaker: Breaker,
+) -> Replayed {
     let result = match matcher.lock() {
         Ok(mut m) => m.find(&request),
         Err(_) => {
-            return (
-                internal_error("matcher is unusable after an earlier panic"),
-                false,
-            );
+            return Replayed::Failed(internal_error("matcher is unusable after an earlier panic"));
         }
     };
     match result {
@@ -646,10 +655,10 @@ fn replay(
                      recording withheld it ({}, {} bytes)",
                     request.method, request.path, w.media_type, w.bytes
                 );
-                return (recorded_response(response, pacing, breaker), false);
+                return Replayed::Failed(recorded_response(response, pacing, breaker));
             }
             bump(&counters.replayed);
-            (recorded_response(response, pacing, breaker), true)
+            Replayed::Matched(recorded_response(response, pacing, breaker))
         }
         Err(NoMatch { kind, message }) => {
             let error_type = match kind {
@@ -666,10 +675,11 @@ fn replay(
                 "retake: no recorded response for {} {} ({error_type}):\n{message}",
                 request.method, request.path
             );
-            (
-                error_response(StatusCode::BAD_REQUEST, error_type, &message),
-                false,
-            )
+            Replayed::Failed(error_response(
+                StatusCode::BAD_REQUEST,
+                error_type,
+                &message,
+            ))
         }
     }
 }
@@ -677,7 +687,7 @@ fn replay(
 fn recorded_response(
     response: Response,
     pacing: Pacing,
-    breaker: Option<Breaker>,
+    breaker: Breaker,
 ) -> axum::response::Response {
     let mut builder = axum::http::Response::builder().status(response.status);
     for (name, value) in &response.headers {

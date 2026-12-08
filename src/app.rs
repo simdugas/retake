@@ -8,7 +8,7 @@ use crate::errors::{ErrorTracker, Verdict};
 use crate::exchange::Provider;
 use crate::guard::{self, Decision};
 use crate::matcher::{MatcherCtor, MatcherReport, content::ContentMatcher};
-use crate::proxy::{Counters, Mode, Proxy, ProxyState, SharedMatcher, Upstreams};
+use crate::proxy::{Counters, Mode, Proxy, ProxyState, SharedMatcher, SharedWriter, Upstreams};
 use crate::redact::body::MediaRange;
 use crate::redact::policy::Policy;
 use crate::staleness::StaleTake;
@@ -339,27 +339,12 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
         Arc::clone(&setup.policy),
     ));
 
-    let shown = setup.policy.printable(&destination);
-    eprintln!("retake: Recording Anthropic traffic via {shown}");
+    let printable_destination = setup.policy.printable(&destination);
+    eprintln!("retake: Recording Anthropic traffic via {printable_destination}");
     let code = match run_command(&state, &args.common.command, &[]).await? {
         child::Exit::Exited(code) => code,
         child::Exit::NotStarted(code) => {
-            let discarded = match writer.lock().ok().and_then(|mut w| w.take()) {
-                Some(w) => tokio::task::spawn_blocking(move || w.discard())
-                    .await
-                    .map_err(|e| anyhow::anyhow!("take writer panicked: {e}"))
-                    .and_then(|r| r),
-                None => Ok(()),
-            };
-            let kept = if path.exists() {
-                format!("{} was left unchanged", path.display())
-            } else {
-                "no take was written".to_owned()
-            };
-            eprintln!("retake: nothing recorded: the command could not be started; {kept}");
-            if let Err(e) = discarded {
-                eprintln!("retake: could not remove {}.partial: {e:#}", path.display());
-            }
+            discard_partial(&writer, &path).await;
             return Ok(code);
         }
     };
@@ -421,7 +406,7 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
         path.display().to_string()
     };
     let mut summary = format!(
-        "retake: recorded {} exchange(s) to {target} (Anthropic traffic via {shown})",
+        "retake: recorded {} exchange(s) to {target} (Anthropic traffic via {printable_destination})",
         Counters::get(&c.recorded),
     );
     for (n, what) in [
@@ -495,7 +480,7 @@ async fn replay(args: ReplayArgs, setup: Setup) -> anyhow::Result<i32> {
     let backends = &setup.backends;
     let path = take_path(&args.common);
     let mut stale: Vec<StaleTake> = Vec::new();
-    let main = if path.exists() || !has_any_take(&args.common.takes_dir) {
+    let main = if needs_main_take(&path, &args.common.takes_dir) {
         let (matcher, by_version) = load_main(&path, backends)?;
         stale.extend(by_version.map(|reason| StaleTake {
             path: path.clone(),
@@ -625,6 +610,29 @@ async fn replay(args: ReplayArgs, setup: Setup) -> anyhow::Result<i32> {
         code,
         report.failed || run.failed || failed_requests > 0 || stale_failed,
     ))
+}
+
+async fn discard_partial(writer: &SharedWriter, path: &Path) {
+    let discarded = match writer.lock().ok().and_then(|mut w| w.take()) {
+        Some(w) => tokio::task::spawn_blocking(move || w.discard())
+            .await
+            .map_err(|e| anyhow::anyhow!("take writer panicked: {e}"))
+            .and_then(|r| r),
+        None => Ok(()),
+    };
+    let kept = if path.exists() {
+        format!("{} was left unchanged", path.display())
+    } else {
+        "no take was written".to_owned()
+    };
+    eprintln!("retake: nothing recorded: the command could not be started; {kept}");
+    if let Err(e) = discarded {
+        eprintln!("retake: could not remove {}.partial: {e:#}", path.display());
+    }
+}
+
+fn needs_main_take(path: &Path, takes_dir: &Path) -> bool {
+    path.exists() || !has_any_take(takes_dir)
 }
 
 fn has_any_take(dir: &Path) -> bool {

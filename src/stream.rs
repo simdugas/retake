@@ -157,23 +157,36 @@ pub struct StreamRecorder {
     started: Instant,
     parser: SseParser,
     stage: Box<dyn EventStage>,
-    done: bool,
+    state: RecorderState,
     writes: Arc<Writes>,
-    ending: Option<StreamOutcome>,
     error_type: Option<String>,
-    _live: Live,
+    _count: RecorderCount,
 }
 
-struct Live(Arc<ProxyState>);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecorderState {
+    Open,
+    Ending(StreamOutcome),
+    Ended,
+    Failed,
+}
 
-impl Live {
-    fn new(state: &Arc<ProxyState>) -> Live {
-        state.recorders.send_modify(|n| *n += 1);
-        Live(Arc::clone(state))
+impl RecorderState {
+    fn is_closed(self) -> bool {
+        matches!(self, RecorderState::Ended | RecorderState::Failed)
     }
 }
 
-impl Drop for Live {
+struct RecorderCount(Arc<ProxyState>);
+
+impl RecorderCount {
+    fn new(state: &Arc<ProxyState>) -> RecorderCount {
+        state.recorders.send_modify(|n| *n += 1);
+        RecorderCount(Arc::clone(state))
+    }
+}
+
+impl Drop for RecorderCount {
     fn drop(&mut self) {
         self.0.recorders.send_modify(|n| *n -= 1);
     }
@@ -196,7 +209,7 @@ impl Writes {
         self.slot.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn wait(&self) -> Option<anyhow::Result<()>> {
+    fn wait_blocking(&self) -> Option<anyhow::Result<()>> {
         let mut slot = self.slot();
         while slot.running {
             slot = self.landed.wait(slot).unwrap_or_else(|e| e.into_inner());
@@ -205,19 +218,22 @@ impl Writes {
     }
 }
 
-struct Landing(Arc<Writes>, Option<anyhow::Result<()>>);
+struct WriteLanding {
+    writes: Arc<Writes>,
+    result: Option<anyhow::Result<()>>,
+}
 
-impl Drop for Landing {
+impl Drop for WriteLanding {
     fn drop(&mut self) {
-        let result = self.1.take().unwrap_or_else(|| {
+        let result = self.result.take().unwrap_or_else(|| {
             Err(anyhow::anyhow!(
                 "the write did not run to the end (take writer panicked or shutting down)"
             ))
         });
-        let mut slot = self.0.slot();
+        let mut slot = self.writes.slot();
         slot.running = false;
         slot.result = Some(result);
-        self.0.landed.notify_all();
+        self.writes.landed.notify_all();
     }
 }
 
@@ -232,7 +248,7 @@ impl StreamRecorder {
         headers: Headers,
         started: Instant,
     ) -> Option<StreamRecorder> {
-        let live = Live::new(&ctx.state);
+        let count = RecorderCount::new(&ctx.state);
         let what = format!("{} {}", request.method, request.path);
         let retry_key = ctx.retry_key(&request);
         let result = with_writer(&ctx.writer, move |w| {
@@ -250,11 +266,10 @@ impl StreamRecorder {
                 started,
                 parser: SseParser::new(),
                 stage,
-                done: false,
+                state: RecorderState::Open,
                 writes: Arc::default(),
-                ending: None,
                 error_type: None,
-                _live: live,
+                _count: count,
             }),
             Err(e) => {
                 report_write_error(&ctx.state, &what, &e);
@@ -265,7 +280,7 @@ impl StreamRecorder {
 
     /// Parses `chunk` and appends every event it completes.
     pub async fn chunk(&mut self, chunk: &[u8]) {
-        if self.done {
+        if self.state.is_closed() {
             return;
         }
         let mut parsed = Vec::new();
@@ -291,29 +306,31 @@ impl StreamRecorder {
         let result = self
             .write(move |w| ready.iter().try_for_each(|e| w.append_event(id, e)))
             .await;
-        self.check(result);
+        self.record_write_result(result);
     }
 
     async fn write(&mut self, f: impl TakeWrite) -> anyhow::Result<()> {
         self.writes.slot().running = true;
-        let landing = Landing(Arc::clone(&self.writes), None);
+        let landing = WriteLanding {
+            writes: Arc::clone(&self.writes),
+            result: None,
+        };
         let writer = Arc::clone(&self.ctx.writer);
         let task = tokio::task::spawn_blocking(move || {
             let mut landing = landing;
-            landing.1 = Some(write_now(&writer, f));
+            landing.result = Some(write_now(&writer, f));
         });
         let _ = task.await;
         self.writes
-            .wait()
+            .wait_blocking()
             .unwrap_or_else(|| Err(anyhow::anyhow!("the write's result was lost")))
     }
 
     /// Ends the stream with `outcome`: flushes the stage and appends `stream_end`.
     pub async fn end(&mut self, outcome: StreamOutcome) {
         if let Some(write) = self.prepare_end(outcome) {
-            self.ending = Some(outcome);
+            self.state = RecorderState::Ending(outcome);
             let result = self.write(write).await;
-            self.ending = None;
             if let Some(observed) = self.finish(result, outcome) {
                 self.ctx.track(observed).await;
             }
@@ -321,7 +338,7 @@ impl StreamRecorder {
     }
 
     fn prepare_end(&mut self, outcome: StreamOutcome) -> Option<impl TakeWrite> {
-        if self.done {
+        if self.state.is_closed() {
             return None;
         }
         if self.parser.has_partial_event() {
@@ -345,10 +362,10 @@ impl StreamRecorder {
     }
 
     fn finish(&mut self, result: anyhow::Result<()>, outcome: StreamOutcome) -> Option<Observed> {
-        if !self.check(result) {
+        if !self.record_write_result(result) {
             return None;
         }
-        self.done = true;
+        self.state = RecorderState::Ended;
         bump(&self.ctx.state.counters.recorded);
         if outcome != StreamOutcome::Complete {
             bump(&self.ctx.state.counters.interrupted_streams);
@@ -372,11 +389,11 @@ impl StreamRecorder {
         })
     }
 
-    fn check<T>(&mut self, result: anyhow::Result<T>) -> bool {
+    fn record_write_result<T>(&mut self, result: anyhow::Result<T>) -> bool {
         match result {
             Ok(_) => true,
             Err(e) => {
-                self.done = true;
+                self.state = RecorderState::Failed;
                 report_write_error(&self.ctx.state, &self.what, &e);
                 false
             }
@@ -389,20 +406,16 @@ impl Drop for StreamRecorder {
         if self.ctx.state.abandoned.load(Ordering::SeqCst) {
             return;
         }
-        if let Some(result) = self.writes.wait() {
-            match self.ending.take() {
-                Some(outcome) => {
-                    if let Some(observed) = self.finish(result, outcome) {
-                        self.ctx.track_sync(observed);
-                    }
-                    return;
+        if let Some(result) = self.writes.wait_blocking() {
+            if let RecorderState::Ending(outcome) = self.state {
+                if let Some(observed) = self.finish(result, outcome) {
+                    self.ctx.track_sync(observed);
                 }
-                None => {
-                    self.check(result);
-                }
+                return;
             }
+            self.record_write_result(result);
         }
-        if self.done {
+        if self.state.is_closed() {
             return;
         }
         let outcome = StreamOutcome::ClientClosed;
@@ -548,17 +561,13 @@ impl fmt::Display for Pacing {
 /// client gone) breaks the connection after its last event, as the recording saw it end;
 /// `breaker` is the connection's, so that the break comes only after every event has
 /// been written ([`interrupt`]).
-pub fn replay_body(
-    stream: RecordedStream,
-    pacing: Pacing,
-    breaker: Option<Breaker>,
-) -> axum::body::Body {
+pub fn replay_body(stream: RecordedStream, pacing: Pacing, breaker: Breaker) -> axum::body::Body {
     struct Replay {
         events: std::vec::IntoIter<StreamEvent>,
         end: StreamEnd,
         start: tokio::time::Instant,
         pacing: Pacing,
-        breaker: Option<Breaker>,
+        breaker: Breaker,
         done: bool,
     }
     let replay = Replay {
@@ -587,8 +596,7 @@ pub fn replay_body(
         match r.end.outcome {
             StreamOutcome::Complete => None,
             StreamOutcome::UpstreamError | StreamOutcome::ClientClosed => {
-                let e = std::io::Error::other("the recorded stream was interrupted here");
-                let e = interrupt(r.breaker.as_ref(), e).await;
+                let e = interrupt(&r.breaker).await;
                 Some((Err(e), r))
             }
         }
@@ -600,7 +608,7 @@ pub fn replay_body(
 mod tests {
     use super::*;
     use crate::connection::BreakableListener;
-    use crate::connection::testing::{OneConnection, dechunk};
+    use crate::connection::testing::{Dechunked, OneConnection, dechunk};
     use axum::extract::ConnectInfo;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -716,7 +724,7 @@ mod tests {
         let bytes = collect(replay_body(
             recorded(StreamOutcome::Complete),
             Pacing::Instant,
-            None,
+            Breaker::default(),
         ))
         .await
         .unwrap();
@@ -730,7 +738,7 @@ mod tests {
         let bytes = collect(replay_body(
             recorded(StreamOutcome::Complete),
             Pacing::Speedup(2.0),
-            None,
+            Breaker::default(),
         ))
         .await
         .unwrap();
@@ -739,15 +747,23 @@ mod tests {
         assert!(elapsed < Duration::from_millis(200), "{elapsed:?}");
         assert!(bytes.ends_with(b"[DONE]\n\n"));
 
+        let breaker = Breaker::default();
         let t = std::time::Instant::now();
-        let result = collect(replay_body(
+        let body = replay_body(
             recorded(StreamOutcome::UpstreamError),
             Pacing::Realtime,
-            None,
-        ))
-        .await;
+            breaker.clone(),
+        );
+        let result = tokio::time::timeout(Duration::from_millis(500), collect(body)).await;
         assert!(t.elapsed() >= Duration::from_millis(200));
-        assert!(result.is_err(), "interrupted streams break off");
+        assert!(
+            result.is_err(),
+            "the body waits for its connection to break"
+        );
+        assert!(
+            breaker.requested(),
+            "interrupted streams break the connection"
+        );
     }
 
     #[tokio::test]
@@ -782,7 +798,7 @@ mod tests {
                 axum::Router::new().fallback(move |ConnectInfo(breaker): ConnectInfo<Breaker>| {
                     let stream = stream.clone();
                     async move {
-                        let body = replay_body(stream, Pacing::Instant, Some(breaker));
+                        let body = replay_body(stream, Pacing::Instant, breaker);
                         axum::response::Response::new(body)
                     }
                 });
@@ -798,8 +814,8 @@ mod tests {
             let mut raw = Vec::new();
             let _ = client.read_to_end(&mut raw).await;
             serve.abort();
-            let (body, ended_normally) = dechunk(&raw);
-            assert!(!ended_normally, "{outcome:?}: the stream breaks off");
+            let Dechunked { body, terminated } = dechunk(&raw);
+            assert!(!terminated, "{outcome:?}: the stream breaks off");
             assert_eq!(
                 String::from_utf8_lossy(&body).matches("event: ").count(),
                 events.len(),

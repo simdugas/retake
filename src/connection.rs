@@ -37,7 +37,7 @@ impl Breaker {
         self.0.store(true, Ordering::SeqCst);
     }
 
-    fn requested(&self) -> bool {
+    pub(crate) fn requested(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }
 }
@@ -122,19 +122,11 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for BreakableIo<T> {
     }
 }
 
-/// Ends a response body as an interrupted stream: the body yields the error this
-/// returns (`error`).
-///
-/// With the connection's `breaker` this never returns: the connection breaks once
-/// everything the body produced is written. Without one (a body not served through a
-/// [`BreakableListener`]) the error breaks it, and what hyper has not written yet may
-/// be lost.
-pub async fn interrupt(breaker: Option<&Breaker>, error: io::Error) -> io::Error {
-    if let Some(breaker) = breaker {
-        breaker.break_after_flush();
-        std::future::pending::<()>().await;
-    }
-    error
+/// Ends a response body as an interrupted stream: asks the connection's `breaker` to
+/// break it once everything the body produced is written, and never returns.
+pub async fn interrupt(breaker: &Breaker) -> io::Error {
+    breaker.break_after_flush();
+    std::future::pending().await
 }
 
 #[cfg(test)]
@@ -157,23 +149,37 @@ pub(crate) mod testing {
         }
     }
 
-    pub fn dechunk(raw: &[u8]) -> (Vec<u8>, bool) {
+    pub struct Dechunked {
+        pub body: Vec<u8>,
+        pub terminated: bool,
+    }
+
+    pub fn dechunk(raw: &[u8]) -> Dechunked {
         let head_end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
         assert!(raw.starts_with(b"HTTP/1.1 200"));
         let mut rest = &raw[head_end..];
         let mut body = Vec::new();
         loop {
             let Some(line_end) = rest.windows(2).position(|w| w == b"\r\n") else {
-                return (body, false);
+                return Dechunked {
+                    body,
+                    terminated: false,
+                };
             };
             let size = std::str::from_utf8(&rest[..line_end]).unwrap();
             let size = usize::from_str_radix(size, 16).unwrap();
             rest = &rest[line_end + 2..];
             if size == 0 {
-                return (body, true);
+                return Dechunked {
+                    body,
+                    terminated: true,
+                };
             }
             if rest.len() < size + 2 {
-                return (body, false);
+                return Dechunked {
+                    body,
+                    terminated: false,
+                };
             }
             body.extend_from_slice(&rest[..size]);
             rest = &rest[size + 2..];
@@ -183,25 +189,28 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
-    use super::testing::{OneConnection, dechunk};
+    use super::testing::{Dechunked, OneConnection, dechunk};
     use super::*;
     use axum::extract::ConnectInfo;
+    use std::time::Duration;
+
+    const DUPLEX_BUFFER: usize = 1024;
+    const RESPONSE_GRACE: Duration = Duration::from_millis(50);
     use futures_util::StreamExt;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    async fn interrupted_response(chunks: Vec<String>) -> (Vec<u8>, bool) {
+    async fn interrupted_response(chunks: Vec<String>) -> Dechunked {
         let app =
             axum::Router::new().fallback(move |ConnectInfo(breaker): ConnectInfo<Breaker>| {
                 let chunks = chunks.clone();
                 async move {
                     let ok = futures_util::stream::iter(chunks.into_iter().map(Ok::<_, io::Error>));
-                    let end = futures_util::stream::once(async move {
-                        Err(interrupt(Some(&breaker), io::Error::other("unused")).await)
-                    });
+                    let end =
+                        futures_util::stream::once(async move { Err(interrupt(&breaker).await) });
                     axum::response::Response::new(axum::body::Body::from_stream(ok.chain(end)))
                 }
             });
-        let (mut client, server) = tokio::io::duplex(1024);
+        let (mut client, server) = tokio::io::duplex(DUPLEX_BUFFER);
         let listener = BreakableListener(OneConnection(Some(server)));
         let app = app.into_make_service_with_connect_info::<Breaker>();
         let serve = tokio::spawn(axum::serve(listener, app).into_future());
@@ -209,7 +218,7 @@ mod tests {
             .write_all(b"GET / HTTP/1.1\r\nhost: retake\r\n\r\n")
             .await
             .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::sleep(RESPONSE_GRACE).await;
         let mut raw = Vec::new();
         client.read_to_end(&mut raw).await.unwrap();
         serve.abort();
@@ -221,13 +230,13 @@ mod tests {
         let chunks: Vec<String> = (0..100)
             .map(|n| format!("{n:03}{}\n", "y".repeat(500)))
             .collect();
-        let (body, ended_normally) = interrupted_response(chunks.clone()).await;
-        assert!(!ended_normally, "no terminating chunk");
+        let Dechunked { body, terminated } = interrupted_response(chunks.clone()).await;
+        assert!(!terminated, "no terminating chunk");
         assert_eq!(body.len(), chunks.concat().len(), "every byte arrives");
         assert_eq!(String::from_utf8(body).unwrap(), chunks.concat());
 
-        let (body, ended_normally) = interrupted_response(Vec::new()).await;
-        assert!(!ended_normally);
+        let Dechunked { body, terminated } = interrupted_response(Vec::new()).await;
+        assert!(!terminated);
         assert!(body.is_empty());
     }
 }

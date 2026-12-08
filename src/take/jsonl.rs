@@ -839,7 +839,10 @@ impl JsonlTakeWriter {
 }
 
 impl JsonlTakeWriter {
-    fn guarded<T>(&mut self, f: impl FnOnce(&mut Self) -> anyhow::Result<T>) -> anyhow::Result<T> {
+    fn poison_on_error<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
         if let Some(e) = &self.write_error {
             bail!(
                 "an earlier write to {} failed ({e}), so nothing more is recorded in it",
@@ -855,7 +858,7 @@ impl TakeWriter for JsonlTakeWriter {
         let Some(body) = exchange.response.body.full() else {
             bail!("streamed responses are recorded with begin_stream, not append");
         };
-        self.guarded(|w| w.append_now(exchange, body))
+        self.poison_on_error(|w| w.append_now(exchange, body))
     }
 
     fn begin_stream(
@@ -864,7 +867,7 @@ impl TakeWriter for JsonlTakeWriter {
         status: u16,
         headers: &Headers,
     ) -> anyhow::Result<StreamId> {
-        self.guarded(|w| w.begin_stream_now(request, status, headers))
+        self.poison_on_error(|w| w.begin_stream_now(request, status, headers))
     }
 
     fn event_stage(&self) -> Box<dyn crate::stream::EventStage> {
@@ -876,17 +879,17 @@ impl TakeWriter for JsonlTakeWriter {
 
     fn append_event(&mut self, stream: StreamId, event: &StreamEvent) -> anyhow::Result<()> {
         let exchange = self.open_stream(stream)?;
-        self.guarded(|w| w.append_event_now(exchange, event))
+        self.poison_on_error(|w| w.append_event_now(exchange, event))
     }
 
     fn end_stream(&mut self, stream: StreamId, end: &StreamEnd) -> anyhow::Result<()> {
         let exchange = self.open_stream(stream)?;
-        self.guarded(|w| w.end_stream_now(exchange, end))
+        self.poison_on_error(|w| w.end_stream_now(exchange, end))
     }
 
     fn drop_exchange(&mut self, dropped: ExchangeId, retry: ExchangeId) -> anyhow::Result<()> {
         self.completed(dropped)?;
-        self.guarded(|w| w.drop_exchange_now(dropped, retry))
+        self.poison_on_error(|w| w.drop_exchange_now(dropped, retry))
     }
 
     fn resource(
@@ -895,7 +898,7 @@ impl TakeWriter for JsonlTakeWriter {
         found: &Detected,
     ) -> anyhow::Result<Option<ResourceRecord>> {
         self.completed(exchange)?;
-        self.guarded(|w| w.resource_now(exchange, found))
+        self.poison_on_error(|w| w.resource_now(exchange, found))
     }
 
     fn write_error(&self) -> Option<String> {
