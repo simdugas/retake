@@ -116,8 +116,8 @@ pub fn clean(dir: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<
         )?;
     }
     let blobs = match unreferenced_blobs(dir)? {
-        Ok(blobs) => blobs,
-        Err(why) => {
+        Unreferenced::Blobs(blobs) => blobs,
+        Unreferenced::Unknown(why) => {
             writeln!(out, "retake: blobs were not cleaned: {why}")?;
             return Ok(found.len());
         }
@@ -146,18 +146,23 @@ fn remove(path: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<()
     Ok(())
 }
 
-fn unreferenced_blobs(dir: &Path) -> anyhow::Result<Result<Vec<PathBuf>, String>> {
+enum Unreferenced {
+    Blobs(Vec<PathBuf>),
+    Unknown(String),
+}
+
+fn unreferenced_blobs(dir: &Path) -> anyhow::Result<Unreferenced> {
     use crate::take::blobs::{BlobDir, references};
     let blob_dir = BlobDir::of_takes_dir(dir);
     let files = blob_dir.files()?;
     if files.is_empty() {
-        return Ok(Ok(Vec::new()));
+        return Ok(Unreferenced::Blobs(Vec::new()));
     }
     let list = |suffix| {
         files_ending(dir, suffix).map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))
     };
     if let Some(z) = list(".take.zst")?.first() {
-        return Ok(Err(format!(
+        return Ok(Unreferenced::Unknown(format!(
             "{} is compressed, which is not supported yet",
             z.display()
         )));
@@ -166,7 +171,12 @@ fn unreferenced_blobs(dir: &Path) -> anyhow::Result<Result<Vec<PathBuf>, String>
     for take in list(".take")? {
         let text = match std::fs::read_to_string(&take) {
             Ok(t) => t,
-            Err(e) => return Ok(Err(format!("cannot read {}: {e}", take.display()))),
+            Err(e) => {
+                return Ok(Unreferenced::Unknown(format!(
+                    "cannot read {}: {e}",
+                    take.display()
+                )));
+            }
         };
         for (n, line) in text.lines().enumerate() {
             if line.trim().is_empty() {
@@ -175,16 +185,19 @@ fn unreferenced_blobs(dir: &Path) -> anyhow::Result<Result<Vec<PathBuf>, String>
             match serde_json::from_str::<serde_json::Value>(line) {
                 Ok(v) => references(&v, &mut refs),
                 Err(e) => {
-                    return Ok(Err(format!("{}:{}: {e}", take.display(), n + 1)));
+                    return Ok(Unreferenced::Unknown(format!(
+                        "{}:{}: {e}",
+                        take.display(),
+                        n + 1
+                    )));
                 }
             }
         }
     }
     let keep: std::collections::BTreeSet<PathBuf> = refs.iter().map(|r| blob_dir.path(r)).collect();
-    Ok(Ok(files
-        .into_iter()
-        .filter(|f| !keep.contains(f))
-        .collect()))
+    Ok(Unreferenced::Blobs(
+        files.into_iter().filter(|f| !keep.contains(f)).collect(),
+    ))
 }
 
 /// `retake init`: adds [`GITIGNORE_LINE`] to `gitignore`, creating the file if needed.

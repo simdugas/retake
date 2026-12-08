@@ -247,20 +247,35 @@ fn check_take(path: &Path, policy: &Arc<Policy>, blobs: &BlobDir, findings: &mut
         );
         add(None, warn, "unfinished_stream", msg);
     }
-    for (line, exchange, kind, class) in error_events(&bytes) {
+    for ErrorEvent {
+        line,
+        exchange,
+        kind,
+        class,
+    } in error_events(&bytes)
+    {
         let article = if kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
             "an"
         } else {
             "a"
         };
         let msg = format!(
-            "exchange {exchange} has {article} {kind} event in its stream, {class}; recording \
+            "exchange {exchange} has {article} {kind} event in its stream, {}; recording \
              now refuses it or drops it when retried; re-record the take, or keep such errors \
-             with expect_errors or --allow-errors"
+             with expect_errors or --allow-errors",
+            class.described()
         );
         add(Some(line), warn, "error_event", msg);
     }
-    for (line, exchange, status, kind, class, by_status) in error_bodies(&bytes) {
+    for StricterErrorBody {
+        line,
+        exchange,
+        status,
+        kind,
+        class,
+        by_status,
+    } in error_bodies(&bytes)
+    {
         let msg = format!(
             "exchange {exchange} has a {status} response with error type {kind}, {} (by its \
              status alone, {}); recording now refuses it or drops it when retried; re-record \
@@ -344,7 +359,13 @@ fn lines_ok(
     ok
 }
 
-fn kept_records(bytes: &[u8]) -> Vec<(usize, u64, Value)> {
+struct KeptRecord {
+    line: usize,
+    exchange: u64,
+    value: Value,
+}
+
+fn records_not_dropped(bytes: &[u8]) -> Vec<KeptRecord> {
     let records: Vec<(usize, Value)> = bytes
         .split(|b| *b == b'\n')
         .enumerate()
@@ -361,15 +382,33 @@ fn kept_records(bytes: &[u8]) -> Vec<(usize, u64, Value)> {
         .filter(|(_, v)| v["type"] != "dropped")
         .filter_map(|(line, v)| {
             let exchange = field(&v, "exchange").filter(|e| !dropped.contains(e))?;
-            Some((line, exchange, v))
+            Some(KeptRecord {
+                line,
+                exchange,
+                value: v,
+            })
         })
         .collect()
 }
 
-fn error_bodies(bytes: &[u8]) -> Vec<(usize, u64, u16, String, ErrorClass, ErrorClass)> {
+struct StricterErrorBody {
+    line: usize,
+    exchange: u64,
+    status: u16,
+    kind: String,
+    class: ErrorClass,
+    by_status: ErrorClass,
+}
+
+fn error_bodies(bytes: &[u8]) -> Vec<StricterErrorBody> {
     use crate::errors::{body_error, classify};
     let mut found = Vec::new();
-    for (line, exchange, v) in kept_records(bytes) {
+    for KeptRecord {
+        line,
+        exchange,
+        value: v,
+    } in records_not_dropped(bytes)
+    {
         if v["type"] != "response" {
             continue;
         }
@@ -388,16 +427,35 @@ fn error_bodies(bytes: &[u8]) -> Vec<(usize, u64, u16, String, ErrorClass, Error
         let class = classify(status, None, Some(&kind));
         let by_status = classify(status, None, None);
         if matches!(class, ErrorClass::Account | ErrorClass::Transient) && class != by_status {
-            found.push((line, exchange, status, kind, class, by_status));
+            found.push(StricterErrorBody {
+                line,
+                exchange,
+                status,
+                kind,
+                class,
+                by_status,
+            });
         }
     }
     found
 }
 
-fn error_events(bytes: &[u8]) -> Vec<(usize, u64, String, &'static str)> {
+struct ErrorEvent {
+    line: usize,
+    exchange: u64,
+    kind: String,
+    class: ErrorClass,
+}
+
+fn error_events(bytes: &[u8]) -> Vec<ErrorEvent> {
     use crate::errors::{error_type_class, stream_error};
     let mut found = Vec::new();
-    for (line, exchange, v) in kept_records(bytes) {
+    for KeptRecord {
+        line,
+        exchange,
+        value: v,
+    } in records_not_dropped(bytes)
+    {
         if v["type"] != "event" {
             continue;
         }
@@ -409,12 +467,15 @@ fn error_events(bytes: &[u8]) -> Vec<(usize, u64, String, &'static str)> {
         let Some(kind) = stream_error(v["event"].as_str(), data.as_deref()) else {
             continue;
         };
-        let class = match error_type_class(&kind) {
-            ErrorClass::Account => "an account error",
-            ErrorClass::Transient => "a transient error",
-            _ => continue,
-        };
-        found.push((line, exchange, kind, class));
+        let class = error_type_class(&kind);
+        if matches!(class, ErrorClass::Account | ErrorClass::Transient) {
+            found.push(ErrorEvent {
+                line,
+                exchange,
+                kind,
+                class,
+            });
+        }
     }
     found
 }

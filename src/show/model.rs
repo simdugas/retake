@@ -374,6 +374,14 @@ fn body(record: &Value, blobs: &BlobDir) -> Option<Payload> {
     }
 }
 
+fn first_new_message(messages: &[Message]) -> usize {
+    let before_last = messages.len().saturating_sub(1);
+    messages[..before_last]
+        .iter()
+        .rposition(|m| m.role == "assistant")
+        .map_or(0, |i| i + 1)
+}
+
 fn request_body(record: &Value, path: &str, blobs: &BlobDir) -> Payload {
     if let Some(p) = body(record, blobs) {
         return p;
@@ -382,13 +390,7 @@ fn request_body(record: &Value, path: &str, blobs: &BlobDir) -> Payload {
     match json.get("messages").and_then(Value::as_array) {
         Some(messages) if path.ends_with("/messages") => {
             let messages: Vec<Message> = messages.iter().map(|m| message(m, blobs)).collect();
-            let new_from = messages
-                .iter()
-                .enumerate()
-                .rev()
-                .skip(1)
-                .find(|(_, m)| m.role == "assistant")
-                .map_or(0, |(i, _)| i + 1);
+            let new_from = first_new_message(&messages);
             Payload::Request(MessagesRequest {
                 model: str_at(json, "model"),
                 system: json.get("system").map(system),
