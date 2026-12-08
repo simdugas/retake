@@ -158,7 +158,6 @@ impl Placeholders {
             Value::Array(items) => items
                 .iter_mut()
                 .fold(false, |acc, v| self.redact_json(set, v) | acc),
-            Value::Object(map) if is_base64_block(map) => false,
             Value::Object(map) => {
                 let mut changed = false;
                 let old = std::mem::take(map);
@@ -178,13 +177,6 @@ impl Placeholders {
             _ => false,
         }
     }
-}
-
-/// Whether `map` is a base64 media block (`{"type":"base64","data":…}`) still holding
-/// its data. See [`body`].
-pub fn is_base64_block(map: &serde_json::Map<String, Value>) -> bool {
-    map.get("type").and_then(Value::as_str) == Some("base64")
-        && map.get("data").is_some_and(Value::is_string)
 }
 
 /// Per-request numbering for matching: every distinct secret value or recorded

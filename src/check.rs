@@ -187,19 +187,13 @@ fn check_take(path: &Path, policy: &Arc<Policy>, blobs: &BlobDir, findings: &mut
 
     match crate::redact::scan::scan(&policy.patterns, bytes.as_slice()) {
         Ok(found) => {
-            for secret in found {
-                let (line, name) = match secret.split_once(": ") {
-                    Some((at, name)) => match at.strip_prefix("line ").map(str::parse) {
-                        Some(Ok(n)) => (Some(n), name.to_owned()),
-                        _ => (None, secret.clone()),
-                    },
-                    None => (None, secret.clone()),
-                };
+            for finding in found {
                 let msg = format!(
-                    "the current redaction patterns match ({name}); remove the secret and \
-                     re-record the take"
+                    "the current redaction patterns match ({}); remove the secret and \
+                     re-record the take",
+                    finding.pattern
                 );
-                add(line, Severity::Error, "secret", msg);
+                add(Some(finding.line), Severity::Error, "secret", msg);
             }
         }
         Err(e) => add(

@@ -119,12 +119,7 @@ impl Policy {
             unscanned,
         );
         if matches!(body, BodyForm::Multipart(_)) {
-            // The boundary is random on every run and not stored (ADR 0009 item 11).
-            for (name, value) in &mut headers {
-                if name == "content-type" {
-                    *value = "multipart/form-data".to_owned();
-                }
-            }
+            without_multipart_boundary(&mut headers);
         }
         StoredRequest {
             path,
@@ -154,6 +149,15 @@ impl Policy {
     }
 }
 
+// The boundary is random on every run and not stored (ADR 0009 item 11).
+fn without_multipart_boundary(headers: &mut Headers) {
+    for (name, value) in headers {
+        if name == "content-type" {
+            *value = "multipart/form-data".to_owned();
+        }
+    }
+}
+
 static USERINFO: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/?#]*@").expect("valid regex"));
 
@@ -165,6 +169,29 @@ pub fn without_userinfo(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_secrets_are_numbered_path_query_headers_then_body() {
+        let token = |c: char| format!("ghp_{}", c.to_string().repeat(36));
+        let request = Request {
+            provider: Provider::Anthropic,
+            method: "POST".into(),
+            path: format!("/v1/{}", token('a')),
+            query: Some(format!("k={}", token('b'))),
+            headers: vec![("x-key".into(), token('c'))],
+            body: bytes::Bytes::from(format!(r#"{{"k":"{}"}}"#, token('d'))),
+        };
+        let mut placeholders = Placeholders::default();
+        let stored = Policy::builtin().request(&request, &[], &mut placeholders, &mut Vec::new());
+        let n = |i: usize| format!("<redacted:github-token:{i}>");
+        assert_eq!(stored.path, format!("/v1/{}", n(1)));
+        assert_eq!(stored.query, Some(format!("k={}", n(2))));
+        assert_eq!(stored.headers, vec![("x-key".to_owned(), n(3))]);
+        let BodyForm::Json(body) = stored.body else {
+            panic!("expected JSON")
+        };
+        assert_eq!(body["k"], n(4));
+    }
 
     #[test]
     fn printable_drops_userinfo_and_redacts() {

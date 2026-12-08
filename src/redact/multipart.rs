@@ -204,7 +204,7 @@ pub fn build(
     parts: &[Value],
     blob: impl Fn(&BlobRef) -> anyhow::Result<Vec<u8>>,
 ) -> anyhow::Result<(String, Vec<u8>)> {
-    let boundary = format!("retake-{}", &sha256(&rand_bytes())[7..31]);
+    let boundary = format!("retake-{}", &sha256(&boundary_seed())[7..31]);
     let mut body = Vec::new();
     for part in parts {
         let map = part
@@ -242,7 +242,7 @@ pub fn build(
     Ok((format!("multipart/form-data; boundary={boundary}"), body))
 }
 
-fn rand_bytes() -> Vec<u8> {
+fn boundary_seed() -> Vec<u8> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();

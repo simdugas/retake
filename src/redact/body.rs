@@ -206,14 +206,28 @@ fn compressed(headers: &Headers) -> bool {
         .is_some_and(|e| !e.trim().is_empty() && !e.trim().eq_ignore_ascii_case("identity"))
 }
 
-fn unscannable(body: &[u8], headers: &Headers, media: Option<&str>) -> Option<&'static str> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unscannable {
+    Compressed,
+    Multipart,
+    Binary,
+    NotUtf8,
+}
+
+impl Unscannable {
+    fn may_store_blob(self) -> bool {
+        self != Unscannable::Compressed
+    }
+}
+
+fn unscannable(body: &[u8], headers: &Headers, media: Option<&str>) -> Option<Unscannable> {
     if compressed(headers) {
-        return Some("compressed");
+        return Some(Unscannable::Compressed);
     }
     if let Some(m) = media {
         let (main, sub) = m.split_once('/').unwrap_or((m, ""));
         if main == "multipart" {
-            return Some("multipart");
+            return Some(Unscannable::Multipart);
         }
         let binary = matches!(main, "image" | "audio" | "video" | "font")
             || matches!(
@@ -224,11 +238,11 @@ fn unscannable(body: &[u8], headers: &Headers, media: Option<&str>) -> Option<&'
                 )
             );
         if binary {
-            return Some("binary");
+            return Some(Unscannable::Binary);
         }
     }
     if std::str::from_utf8(body).is_err() {
-        return Some("not UTF-8");
+        return Some(Unscannable::NotUtf8);
     }
     None
 }
@@ -258,7 +272,7 @@ pub fn store(
     }
     if let Some(reason) = unscannable(body, headers, media.as_deref()) {
         let media = media.unwrap_or_else(|| "application/octet-stream".to_owned());
-        if reason != "compressed" && allowed(allow, &media) {
+        if reason.may_store_blob() && allowed(allow, &media) {
             let blob = BlobRef::of(body, &media);
             unscanned.push(UnscannedPart {
                 record: side.name(),
@@ -274,9 +288,7 @@ pub fn store(
     match serde_json::from_str::<Value>(text) {
         Ok(mut value) if !value.is_null() => {
             let mut parts = Vec::new();
-            let mut withheld = 0;
-            base64_blocks(&mut value, "", allow, side, &mut parts, &mut withheld);
-            if side == Side::Response && withheld > 0 {
+            if let Err(WithholdWholeBody) = base64_blocks(&mut value, "", allow, side, &mut parts) {
                 let media = media.unwrap_or_else(|| "application/json".to_owned());
                 return BodyForm::Withheld(Withheld::of(body, &media));
             }
@@ -292,14 +304,15 @@ pub fn store(
     }
 }
 
+struct WithholdWholeBody;
+
 fn base64_blocks(
     value: &mut Value,
     pointer: &str,
     allow: &[MediaRange],
     side: Side,
     parts: &mut Vec<UnscannedPart>,
-    withheld: &mut usize,
-) {
+) -> Result<(), WithholdWholeBody> {
     match value {
         Value::Object(map) => {
             if let Some((media, data)) = base64_block(map) {
@@ -309,7 +322,7 @@ fn base64_blocks(
                 {
                     map.remove("data");
                     map.insert("text".into(), Value::String(text.to_owned()));
-                    return;
+                    return Ok(());
                 }
                 match decoded {
                     Some(decoded) if allowed(allow, &media) => {
@@ -324,30 +337,29 @@ fn base64_blocks(
                             data: Bytes::from(decoded),
                         });
                     }
+                    _ if side == Side::Response => return Err(WithholdWholeBody),
                     decoded => {
                         let content = decoded.unwrap_or_else(|| data.clone().into_bytes());
-                        *withheld += 1;
-                        if side != Side::Response {
-                            map.remove("data");
-                            map.insert("withheld".into(), Value::String(sha256(&content)));
-                            map.insert("bytes".into(), Value::from(content.len()));
-                        }
+                        map.remove("data");
+                        map.insert("withheld".into(), Value::String(sha256(&content)));
+                        map.insert("bytes".into(), Value::from(content.len()));
                     }
                 }
-                return;
+                return Ok(());
             }
             for (key, v) in map.iter_mut() {
                 let child = format!("{pointer}/{}", key.replace('~', "~0").replace('/', "~1"));
-                base64_blocks(v, &child, allow, side, parts, withheld);
+                base64_blocks(v, &child, allow, side, parts)?;
             }
         }
         Value::Array(items) => {
             for (i, v) in items.iter_mut().enumerate() {
-                base64_blocks(v, &format!("{pointer}/{i}"), allow, side, parts, withheld);
+                base64_blocks(v, &format!("{pointer}/{i}"), allow, side, parts)?;
             }
         }
         _ => {}
     }
+    Ok(())
 }
 
 fn base64_block(map: &Map<String, Value>) -> Option<(String, String)> {
@@ -365,16 +377,10 @@ fn base64_block(map: &Map<String, Value>) -> Option<(String, String)> {
 
 /// The `data` of a streamed event as stored (ADR 0009 item 9): base64 blocks are
 /// decoded (text-like), moved to blobs (`allow`ed, pushed to `unscanned`) or withheld
-/// (hash only, in place), as in requests. Returns how many were withheld: a stream with
-/// a withheld block cannot be replayed (see [`withheld_block`]). Redact the rest after.
-pub fn event_blocks(
-    data: &mut Value,
-    allow: &[MediaRange],
-    unscanned: &mut Vec<UnscannedPart>,
-) -> usize {
-    let mut withheld = 0;
-    base64_blocks(data, "", allow, Side::Event, unscanned, &mut withheld);
-    withheld
+/// (hash only, in place), as in requests. A stream with a withheld block cannot be
+/// replayed (see [`withheld_block`]). Redact the rest after.
+pub fn event_blocks(data: &mut Value, allow: &[MediaRange], unscanned: &mut Vec<UnscannedPart>) {
+    let _ = base64_blocks(data, "", allow, Side::Event, unscanned);
 }
 
 /// The first base64 block in `value` withheld by [`event_blocks`], if any.
@@ -645,19 +651,20 @@ mod tests {
 
         let mut v = event("image/png", &png);
         let mut parts = Vec::new();
-        assert_eq!(event_blocks(&mut v, &[], &mut parts), 1);
+        event_blocks(&mut v, &[], &mut parts);
         let w = withheld_block(&v).unwrap();
         assert_eq!((w.hash, w.bytes), (sha256(&png), png.len()));
         assert!(parts.is_empty());
 
         let mut v = event("image/png", &png);
-        assert_eq!(event_blocks(&mut v, &allow, &mut parts), 0);
+        event_blocks(&mut v, &allow, &mut parts);
         assert_eq!(parts[0].record, "event");
         assert_eq!(parts[0].pointer, "/content_block/source");
         assert_eq!(withheld_block(&v), None);
 
         let mut v = event("text/plain", b"hello");
-        assert_eq!(event_blocks(&mut v, &[], &mut Vec::new()), 0);
+        event_blocks(&mut v, &[], &mut Vec::new());
+        assert_eq!(withheld_block(&v), None);
         assert_eq!(v["content_block"]["source"]["text"], "hello");
     }
 

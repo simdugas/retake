@@ -544,7 +544,7 @@ impl TakeStore for JsonlTakeStore {
                 "the final secret scan found {} match(es) the redaction missed ({}) in {}; \
                  it was deleted",
                 findings.len(),
-                findings.join(", "),
+                crate::redact::scan::describe(&findings),
                 partial.display()
             );
         }
@@ -953,7 +953,7 @@ impl TakeWriter for JsonlTakeWriter {
                 "the final secret scan found {} match(es) the redaction missed ({}); the \
                  recording was discarded and the previous take kept",
                 findings.len(),
-                findings.join(", ")
+                crate::redact::scan::describe(&findings)
             );
         }
         Ok(Sealed {
@@ -996,11 +996,11 @@ impl JsonlTakeWriter {
             "the final secret scan found {} match(es) the redaction missed ({}), so it was \
              deleted",
             findings.len(),
-            findings.join(", ")
+            crate::redact::scan::describe(&findings)
         )))
     }
 
-    fn final_scan(&self) -> anyhow::Result<Vec<String>> {
+    fn final_scan(&self) -> anyhow::Result<Vec<crate::redact::scan::Finding>> {
         let file = File::open(&self.partial)
             .with_context(|| format!("cannot reread {}", self.partial.display()))?;
         crate::redact::scan::scan(&self.policy.patterns, BufReader::new(file))

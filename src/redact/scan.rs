@@ -2,22 +2,43 @@
 //! becomes a take. It reads the file back line by line and looks for any pattern match
 //! outside placeholders: in every JSON string (keys included), and in each content
 //! block's streamed text joined across events, with a window-sized tail so memory stays
-//! bounded. Base64 blocks kept by `--allow-unscanned` are skipped, as they were stored
-//! unscanned on purpose.
+//! bounded.
 //!
 //! Findings name the pattern and the line, never the value.
 
 use super::patterns::PatternSet;
-use super::{Token, is_base64_block, tokens};
+use super::{Token, tokens};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::io::BufRead;
 
-/// Scans a take file. Returns one line per finding, e.g. `line 3: anthropic-api-key`.
-pub fn scan(set: &PatternSet, reader: impl BufRead) -> anyhow::Result<Vec<String>> {
+/// A pattern match the redaction missed: the line it is on and the pattern's name.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Finding {
+    pub line: usize,
+    pub pattern: String,
+}
+
+impl std::fmt::Display for Finding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "line {}: {}", self.line, self.pattern)
+    }
+}
+
+/// `findings` as one comma-separated list, for messages.
+pub fn describe(findings: &[Finding]) -> String {
+    findings
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Scans a take file. Returns its findings in line order.
+pub fn scan(set: &PatternSet, reader: impl BufRead) -> anyhow::Result<Vec<Finding>> {
     let mut findings = BTreeSet::new();
     let window = set.window() + 8;
-    let mut blocks: HashMap<(u64, u64, String), String> = HashMap::new();
+    let mut blocks: HashMap<DeltaStream, String> = HashMap::new();
     for (n, line) in reader.lines().enumerate() {
         let line = line?;
         let number = n + 1;
@@ -43,8 +64,11 @@ pub fn scan(set: &PatternSet, reader: impl BufRead) -> anyhow::Result<Vec<String
                 .unwrap_or(tail.len());
             tail.drain(..cut);
         }
-        for name in found {
-            findings.insert(format!("line {number}: {name}"));
+        for pattern in found {
+            findings.insert(Finding {
+                line: number,
+                pattern,
+            });
         }
     }
     Ok(findings.into_iter().collect())
@@ -61,7 +85,6 @@ fn strings(set: &PatternSet, value: &Value, found: &mut Vec<String>) {
     match value {
         Value::String(s) => check(s, found),
         Value::Array(items) => items.iter().for_each(|v| strings(set, v, found)),
-        Value::Object(map) if is_base64_block(map) => {}
         Value::Object(map) => {
             for (k, v) in map {
                 check(k, found);
@@ -72,7 +95,14 @@ fn strings(set: &PatternSet, value: &Value, found: &mut Vec<String>) {
     }
 }
 
-fn delta(record: &Value) -> Option<((u64, u64, String), &str)> {
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct DeltaStream {
+    exchange: u64,
+    index: u64,
+    field: &'static str,
+}
+
+fn delta(record: &Value) -> Option<(DeltaStream, &str)> {
     if record.get("type")?.as_str()? != "event" {
         return None;
     }
@@ -82,7 +112,12 @@ fn delta(record: &Value) -> Option<((u64, u64, String), &str)> {
     let delta = data.get("delta")?.as_object()?;
     for field in ["text", "partial_json", "thinking", "signature"] {
         if let Some(text) = delta.get(field).and_then(Value::as_str) {
-            return Some(((exchange, index, field.to_owned()), text));
+            let stream = DeltaStream {
+                exchange,
+                index,
+                field,
+            };
+            return Some((stream, text));
         }
     }
     None
@@ -121,9 +156,24 @@ mod tests {
             json!({"type": "header"}),
             json!({"type": "request", "body": {"k": "<redacted:github-token:1>"}}),
             event(0, 0, "<redacted:github-token:1> and more"),
-            json!({"type": "request", "body": {"source": {"type": "base64", "data": GH}}}),
         ]);
         assert!(scan(&set(), text.as_bytes()).unwrap().is_empty());
+    }
+
+    fn named(findings: Vec<Finding>) -> Vec<String> {
+        findings.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn base64_data_is_scanned_like_any_string() {
+        let text = lines(&[
+            json!({"type": "header"}),
+            json!({"type": "request", "body": {"source": {"type": "base64", "data": GH}}}),
+        ]);
+        assert_eq!(
+            named(scan(&set(), text.as_bytes()).unwrap()),
+            ["line 2: github-token"]
+        );
     }
 
     #[test]
@@ -141,10 +191,10 @@ mod tests {
         assert!(!redacted.to_string().contains("x1Y2"), "{redacted}");
         assert!(!redacted.to_string().contains(&GH[4..]), "{redacted}");
         let text = lines(&[json!({"type": "header"}), redacted]);
-        assert_eq!(scan(&set, text.as_bytes()).unwrap(), Vec::<String>::new());
+        assert!(scan(&set, text.as_bytes()).unwrap().is_empty());
         let text = lines(&[json!({"type": "header"}), raw]);
         assert_eq!(
-            scan(&set, text.as_bytes()).unwrap(),
+            named(scan(&set, text.as_bytes()).unwrap()),
             ["line 2: bearer", "line 2: slack-token"]
         );
     }
@@ -159,7 +209,7 @@ mod tests {
             event(1, 0, &GH[..10]),
             event(0, 0, &GH[10..]),
         ]);
-        let found = scan(&set(), text.as_bytes()).unwrap();
+        let found = named(scan(&set(), text.as_bytes()).unwrap());
         assert_eq!(
             found,
             [

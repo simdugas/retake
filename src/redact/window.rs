@@ -32,8 +32,8 @@ use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-const CONTEXT: usize = 16;
-const MARGIN: usize = 8;
+const RELEASED_CONTEXT_BYTES: usize = 16;
+const WINDOW_MARGIN_BYTES: usize = 8;
 
 #[derive(Debug)]
 struct Slot {
@@ -48,7 +48,7 @@ struct Slot {
 struct Held {
     event: StreamEvent,
     slot: Option<Slot>,
-    stops: Option<u64>,
+    stops_block: Option<u64>,
 }
 
 /// The redacting [`EventStage`] of one stream.
@@ -57,27 +57,41 @@ pub struct RedactingStage {
     placeholders: Arc<Mutex<Placeholders>>,
     window: usize,
     queue: VecDeque<Held>,
-    pending: HashMap<u64, usize>,
-    stopping: HashMap<u64, usize>,
+    queued_bytes: HashMap<u64, usize>,
+    queued_stops: HashMap<u64, usize>,
     context: HashMap<u64, Context>,
 }
 
-#[derive(Debug, Default)]
-struct Context {
-    text: String,
-    carried: bool,
+#[derive(Debug)]
+enum Context {
+    Released(String),
+    Carried(String),
+}
+
+impl Default for Context {
+    fn default() -> Context {
+        Context::Released(String::new())
+    }
+}
+
+impl Context {
+    fn text(&self) -> &str {
+        match self {
+            Context::Released(t) | Context::Carried(t) => t,
+        }
+    }
 }
 
 impl RedactingStage {
     pub fn new(patterns: Arc<PatternSet>, placeholders: Arc<Mutex<Placeholders>>) -> Self {
-        let window = patterns.window() + MARGIN;
+        let window = patterns.window() + WINDOW_MARGIN_BYTES;
         RedactingStage {
             patterns,
             placeholders,
             window,
             queue: VecDeque::new(),
-            pending: HashMap::new(),
-            stopping: HashMap::new(),
+            queued_bytes: HashMap::new(),
+            queued_stops: HashMap::new(),
             context: HashMap::new(),
         }
     }
@@ -86,13 +100,13 @@ impl RedactingStage {
         let Some(slot) = &held.slot else {
             return true;
         };
-        let after = self.pending.get(&slot.index).copied().unwrap_or(0) - slot.text.len();
-        after >= self.window || self.stopping.get(&slot.index).copied().unwrap_or(0) > 0
+        let after = self.queued_bytes.get(&slot.index).copied().unwrap_or(0) - slot.text.len();
+        after >= self.window || self.queued_stops.get(&slot.index).copied().unwrap_or(0) > 0
     }
 
     fn release(&mut self, mut held: Held, out: &mut Vec<StreamEvent>) {
-        if let Some(stop) = held.stops {
-            if let Some(n) = self.stopping.get_mut(&stop) {
+        if let Some(stop) = held.stops_block {
+            if let Some(n) = self.queued_stops.get_mut(&stop) {
                 *n -= 1;
             }
             self.context.remove(&stop);
@@ -106,14 +120,12 @@ impl RedactingStage {
 
     fn redact_head(&mut self, mut head: Slot) -> Slot {
         let index = head.index;
-        *self.pending.entry(index).or_default() -= head.text.len();
-        let Context {
-            text: context,
-            carried,
-        } = self.context.remove(&index).unwrap_or_default();
+        *self.queued_bytes.entry(index).or_default() -= head.text.len();
+        let previous = self.context.remove(&index).unwrap_or_default();
+        let context = previous.text();
         let start = context.len();
         let end = start + head.text.len();
-        let mut hay = context.clone();
+        let mut hay = context.to_owned();
         hay.push_str(&head.text);
         for held in &self.queue {
             if hay.len() >= end + self.window {
@@ -127,7 +139,10 @@ impl RedactingStage {
         let mut matches: Vec<(usize, usize, String)> = Vec::new();
         {
             let mut ph = self.placeholders.lock().unwrap_or_else(|e| e.into_inner());
-            let from = if carried { 0 } else { start };
+            let from = match previous {
+                Context::Carried(_) => 0,
+                Context::Released(_) => start,
+            };
             for (range, token) in tokens_in(&self.patterns, &hay, from..end) {
                 let Token::Secret { name, value } = token else {
                     continue;
@@ -145,7 +160,7 @@ impl RedactingStage {
             }
         }
         if matches.is_empty() {
-            self.context.insert(index, released(&head.text, &context));
+            self.context.insert(index, released(&head.text, context));
             return head;
         }
 
@@ -159,20 +174,21 @@ impl RedactingStage {
             overflow = e.saturating_sub(end);
         }
         text.push_str(&hay[copied..end]);
-        if overflow > 0 {
-            let cut = end + overflow;
-            let from = ceil_char(&hay, cut.saturating_sub(self.window));
-            let carry = Context {
-                text: hay[from..cut].to_owned(),
-                carried: true,
-            };
-            self.trim(index, overflow);
-            self.context.insert(index, carry);
+        let next = if overflow > 0 {
+            self.carry_overflow(index, &hay, end, overflow)
         } else {
-            self.context.insert(index, released(&text, &context));
-        }
+            released(&text, context)
+        };
+        self.context.insert(index, next);
         head.text = text;
         head
+    }
+
+    fn carry_overflow(&mut self, index: u64, hay: &str, end: usize, overflow: usize) -> Context {
+        let cut = end + overflow;
+        let from = ceil_char(hay, cut.saturating_sub(self.window));
+        self.trim(index, overflow);
+        Context::Carried(hay[from..cut].to_owned())
     }
 
     fn trim(&mut self, index: u64, mut bytes: usize) {
@@ -185,7 +201,7 @@ impl RedactingStage {
             };
             let cut = floor_char(&slot.text, bytes.min(slot.text.len()));
             slot.text.drain(..cut);
-            *self.pending.entry(index).or_default() -= cut;
+            *self.queued_bytes.entry(index).or_default() -= cut;
             bytes -= cut;
         }
     }
@@ -193,14 +209,18 @@ impl RedactingStage {
 
 impl EventStage for RedactingStage {
     fn push(&mut self, event: StreamEvent, out: &mut Vec<StreamEvent>) {
-        let (slot, stops) = classify(&event);
+        let (slot, stops_block) = classify(&event);
         if let Some(s) = &slot {
-            *self.pending.entry(s.index).or_default() += s.text.len();
+            *self.queued_bytes.entry(s.index).or_default() += s.text.len();
         }
-        if let Some(i) = stops {
-            *self.stopping.entry(i).or_default() += 1;
+        if let Some(i) = stops_block {
+            *self.queued_stops.entry(i).or_default() += 1;
         }
-        self.queue.push_back(Held { event, slot, stops });
+        self.queue.push_back(Held {
+            event,
+            slot,
+            stops_block,
+        });
         while self.queue.front().is_some_and(|h| self.ready(h)) {
             let held = self.queue.pop_front().expect("front exists");
             self.release(held, out);
@@ -265,11 +285,8 @@ fn released(text: &str, before: &str) -> Context {
     let mut all = String::with_capacity(before.len() + text.len());
     all.push_str(before);
     all.push_str(text);
-    let from = ceil_char(&all, all.len().saturating_sub(CONTEXT));
-    Context {
-        text: all[from..].to_owned(),
-        carried: false,
-    }
+    let from = ceil_char(&all, all.len().saturating_sub(RELEASED_CONTEXT_BYTES));
+    Context::Released(all[from..].to_owned())
 }
 
 fn floor_char(s: &str, mut i: usize) -> usize {
@@ -286,28 +303,42 @@ fn ceil_char(s: &str, mut i: usize) -> usize {
     i
 }
 
-fn widen_escapes(hay: &str, mut start: usize, mut end: usize, floor: usize) -> (usize, usize) {
+const U_ESCAPE_LEN: usize = "uXXXX".len();
+
+fn widen_escapes(hay: &str, start: usize, end: usize, floor: usize) -> (usize, usize) {
     let bytes = hay.as_bytes();
-    let backslashes_before =
-        |i: usize| bytes[..i].iter().rev().take_while(|b| **b == b'\\').count();
-    if start > floor && backslashes_before(start) % 2 == 1 {
-        start -= 1;
-    }
-    if backslashes_before(end) % 2 == 1 && end < bytes.len() {
-        end += if bytes[end] == b'u' { 5 } else { 1 };
+    (
+        widen_start(bytes, start, floor),
+        widen_end(bytes, end).min(bytes.len()),
+    )
+}
+
+fn escaped(bytes: &[u8], i: usize) -> bool {
+    bytes[..i].iter().rev().take_while(|b| **b == b'\\').count() % 2 == 1
+}
+
+fn widen_start(bytes: &[u8], start: usize, floor: usize) -> usize {
+    if start > floor && escaped(bytes, start) {
+        start - 1
     } else {
-        for back in 1..=4 {
-            if end > back
-                && bytes[end - back] == b'u'
-                && bytes[end - back - 1] == b'\\'
-                && backslashes_before(end - back - 1) % 2 == 0
-            {
-                end += 5 - back;
-                break;
-            }
+        start
+    }
+}
+
+fn widen_end(bytes: &[u8], end: usize) -> usize {
+    if escaped(bytes, end) && end < bytes.len() {
+        return end + if bytes[end] == b'u' { U_ESCAPE_LEN } else { 1 };
+    }
+    for into in 1..U_ESCAPE_LEN {
+        if end > into
+            && bytes[end - into] == b'u'
+            && bytes[end - into - 1] == b'\\'
+            && !escaped(bytes, end - into - 1)
+        {
+            return end + U_ESCAPE_LEN - into;
         }
     }
-    (start, end.min(bytes.len()))
+    end
 }
 
 #[cfg(test)]

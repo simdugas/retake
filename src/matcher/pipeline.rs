@@ -113,7 +113,7 @@ impl Pipeline {
         let body = run.structural(body, &mut path);
         let body = run.replace(body, &mut path);
         let body = run.sort(body, &mut path);
-        let body = number(body, &mut HashMap::new());
+        let body = number(body, &mut Numbering::default());
         Normalized {
             body,
             fired: run.fired,
@@ -204,7 +204,7 @@ impl Run<'_> {
 
     fn replace(&mut self, value: Value, path: &mut Vec<String>) -> Value {
         match value {
-            Value::String(text) => Value::String(self.replace_text(&text, path, true)),
+            Value::String(text) => Value::String(self.replace_text(&text, path, Position::Value)),
             Value::Number(n) => {
                 let tolerance =
                     self.p
@@ -240,7 +240,7 @@ impl Run<'_> {
                         let k = if k == EMBEDDED {
                             k
                         } else {
-                            self.replace_text(&k, path, false)
+                            self.replace_text(&k, path, Position::Key)
                         };
                         (k, v)
                     })
@@ -273,8 +273,8 @@ impl Run<'_> {
             })
     }
 
-    fn replace_text(&mut self, text: &str, path: &[String], values: bool) -> String {
-        let mut found: Vec<(usize, usize, usize, RuleId, String, String)> = Vec::new();
+    fn replace_text(&mut self, text: &str, path: &[String], position: Position) -> String {
+        let mut found: Vec<Replacement> = Vec::new();
         let rules = &self.p.rules.rules;
         let users = rules.iter().filter(|r| !r.builtin).count();
         if self.on(RuleId::Redaction) {
@@ -283,18 +283,18 @@ impl Run<'_> {
                     Token::Placeholder { name, number } => (name, format!("p{number}")),
                     Token::Secret { name, value } => (name, format!("v{value}")),
                 };
-                found.push((
-                    range.start,
-                    range.end,
-                    users,
-                    RuleId::Redaction,
-                    format!("{REDACTED_KIND}{kind}"),
+                found.push(Replacement {
+                    start: range.start,
+                    end: range.end,
+                    priority: Priority::Redaction,
+                    rule: RuleId::Redaction,
+                    kind: format!("{REDACTED_KIND}{kind}"),
                     identity,
-                ));
+                });
             }
         }
-        let active: Vec<(usize, &regex::Regex, &str)> = if values {
-            rules
+        let active: Vec<(usize, &regex::Regex, &str)> = match position {
+            Position::Value => rules
                 .iter()
                 .enumerate()
                 .filter(|(i, r)| self.on(RuleId::Rule(*i)) && self.selects(r, path))
@@ -302,9 +302,8 @@ impl Run<'_> {
                     Action::Replace { regex, kind } => Some((i, regex, kind.as_str())),
                     Action::Tolerance(_) | Action::AnyMedia(_) => None,
                 })
-                .collect()
-        } else {
-            Vec::new()
+                .collect(),
+            Position::Key => Vec::new(),
         };
         if found.is_empty() && active.is_empty() {
             return text.to_owned();
@@ -315,12 +314,9 @@ impl Run<'_> {
         let mut out = String::with_capacity(text.len());
         let mut at = 0;
         loop {
-            let mut best: Option<(usize, usize, usize, RuleId, String, String)> = None;
-            let mut consider = |c: (usize, usize, usize, RuleId, String, String)| {
-                let better = best.as_ref().is_none_or(|b| {
-                    (c.0, std::cmp::Reverse(c.1), c.2) < (b.0, std::cmp::Reverse(b.1), b.2)
-                });
-                if better {
+            let mut best: Option<Replacement> = None;
+            let mut consider = |c: Replacement| {
+                if best.as_ref().is_none_or(|b| c.beats(b)) {
                     best = Some(c);
                 }
             };
@@ -330,34 +326,38 @@ impl Run<'_> {
                     stale[j] = false;
                 }
                 if let Some((s, e)) = next[j] {
-                    let priority = if *i < users { *i } else { *i + 1 };
-                    consider((
-                        s,
-                        e,
+                    let priority = if *i < users {
+                        Priority::User(*i)
+                    } else {
+                        Priority::Builtin(*i)
+                    };
+                    consider(Replacement {
+                        start: s,
+                        end: e,
                         priority,
-                        RuleId::Rule(*i),
-                        kind.to_string(),
-                        text[s..e].to_owned(),
-                    ));
+                        rule: RuleId::Rule(*i),
+                        kind: kind.to_string(),
+                        identity: text[s..e].to_owned(),
+                    });
                 }
             }
-            while redacted.peek().is_some_and(|r| r.0 < at) {
+            while redacted.peek().is_some_and(|r| r.start < at) {
                 redacted.next();
             }
             if let Some(r) = redacted.peek() {
                 consider(r.clone());
             }
-            let Some((s, e, _, id, kind, identity)) = best else {
+            let Some(best) = best else {
                 break;
             };
-            self.fired.insert(id);
-            out.push_str(&text[at..s]);
+            self.fired.insert(best.rule);
+            out.push_str(&text[at..best.start]);
             out.push(TOKEN_OPEN);
-            out.push_str(&kind);
+            out.push_str(&best.kind);
             out.push(TOKEN_SEP);
-            out.push_str(&identity);
+            out.push_str(&best.identity);
             out.push(TOKEN_CLOSE);
-            at = e;
+            at = best.end;
         }
         out.push_str(&text[at..]);
         out
@@ -416,6 +416,49 @@ fn relax(mut map: Map<String, Value>, range: &crate::redact::body::MediaRange) -
     Value::Object(map)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Position {
+    Key,
+    Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Priority {
+    User(usize),
+    Redaction,
+    Builtin(usize),
+}
+
+#[derive(Debug, Clone)]
+struct Replacement {
+    start: usize,
+    end: usize,
+    priority: Priority,
+    rule: RuleId,
+    kind: String,
+    identity: String,
+}
+
+impl Replacement {
+    fn beats(&self, other: &Replacement) -> bool {
+        let rank = |r: &Replacement| (r.start, std::cmp::Reverse(r.end), r.priority);
+        rank(self) < rank(other)
+    }
+}
+
+#[derive(Debug, Default)]
+struct Numbering {
+    by_kind: HashMap<String, HashMap<String, usize>>,
+}
+
+impl Numbering {
+    fn number(&mut self, kind: &str, identity: &str) -> usize {
+        let numbers = self.by_kind.entry(kind.to_owned()).or_default();
+        let next = numbers.len() + 1;
+        *numbers.entry(identity.to_owned()).or_insert(next)
+    }
+}
+
 fn find_non_empty(regex: &regex::Regex, text: &str, mut at: usize) -> Option<(usize, usize)> {
     while at <= text.len() {
         let m = regex.find_at(text, at)?;
@@ -448,7 +491,7 @@ fn kind_only(text: &str) -> String {
     out
 }
 
-fn number(value: Value, seen: &mut HashMap<String, HashMap<String, usize>>) -> Value {
+fn number(value: Value, seen: &mut Numbering) -> Value {
     match value {
         Value::String(s) => Value::String(number_text(&s, seen)),
         Value::Array(items) => Value::Array(items.into_iter().map(|v| number(v, seen)).collect()),
@@ -466,7 +509,7 @@ fn number(value: Value, seen: &mut HashMap<String, HashMap<String, usize>>) -> V
     }
 }
 
-fn number_text(text: &str, seen: &mut HashMap<String, HashMap<String, usize>>) -> String {
+fn number_text(text: &str, seen: &mut Numbering) -> String {
     if !text.contains(TOKEN_OPEN) {
         return text.to_owned();
     }
@@ -481,9 +524,7 @@ fn number_text(text: &str, seen: &mut HashMap<String, HashMap<String, usize>>) -
         };
         let kind = &after[..sep];
         let identity = &after[sep + TOKEN_SEP.len_utf8()..close];
-        let numbers = seen.entry(kind.to_owned()).or_default();
-        let next = numbers.len() + 1;
-        let n = *numbers.entry(identity.to_owned()).or_insert(next);
+        let n = seen.number(kind, identity);
         match kind.strip_prefix(REDACTED_KIND) {
             Some(name) => out.push_str(&redact::placeholder(name, n)),
             None => out.push_str(&format!("<{kind}_{n}>")),
