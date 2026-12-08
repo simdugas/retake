@@ -61,7 +61,7 @@ impl EventStage for PassThrough {
 pub struct RecordContext {
     pub writer: SharedWriter,
     pub state: Arc<ProxyState>,
-    /// `None` with `--allow-errors`: every exchange is kept as recorded.
+    /// `None` when errors are not tracked: every exchange is kept as recorded.
     pub errors: Option<SharedErrors>,
 }
 

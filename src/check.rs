@@ -247,12 +247,20 @@ fn check_take(path: &Path, policy: &Arc<Policy>, blobs: &BlobDir, findings: &mut
         );
         add(None, warn, "unfinished_stream", msg);
     }
+    let kept_on_purpose = |exchange: u64| {
+        footer
+            .kept_errors
+            .iter()
+            .any(|id| u64::try_from(id.0).is_ok_and(|id| id == exchange))
+    };
     for ErrorEvent {
         line,
         exchange,
         kind,
         class,
     } in error_events(&bytes)
+        .into_iter()
+        .filter(|e| !kept_on_purpose(e.exchange))
     {
         let article = if kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
             "an"
@@ -275,6 +283,8 @@ fn check_take(path: &Path, policy: &Arc<Policy>, blobs: &BlobDir, findings: &mut
         class,
         by_status,
     } in error_bodies(&bytes)
+        .into_iter()
+        .filter(|b| !kept_on_purpose(b.exchange))
     {
         let msg = format!(
             "exchange {exchange} has a {status} response with error type {kind}, {} (by its \

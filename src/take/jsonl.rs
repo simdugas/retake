@@ -171,6 +171,8 @@ enum Record {
         outcome: Option<StoredOutcome>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unscanned: Vec<StoredUnscanned>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        kept_errors: Vec<usize>,
     },
 }
 
@@ -180,6 +182,10 @@ where
     T: Deserialize<'de>,
 {
     Option::<T>::deserialize(d).map(Some)
+}
+
+fn stored_kept_errors(footer: &TakeFooter) -> Vec<usize> {
+    footer.kept_errors.iter().map(|id| id.0).collect()
 }
 
 fn stored_run_exit(r: RunExit) -> Option<i32> {
@@ -530,6 +536,7 @@ impl TakeStore for JsonlTakeStore {
             run_exit: footer.run_exit.map(stored_run_exit),
             outcome: footer.outcome.map(Into::into),
             unscanned: Vec::new(),
+            kept_errors: stored_kept_errors(footer),
         };
         check_schema(&record)?;
         out.extend_from_slice(&serde_json::to_vec(&record)?);
@@ -941,6 +948,7 @@ impl TakeWriter for JsonlTakeWriter {
             run_exit: footer.run_exit.map(stored_run_exit),
             outcome: footer.outcome.map(Into::into),
             unscanned,
+            kept_errors: stored_kept_errors(footer),
         })?;
         self.out.flush()?;
         self.out.get_ref().sync_all()?;
@@ -1314,10 +1322,12 @@ fn parse(mut reader: impl BufRead, blobs: Option<&BlobDir>) -> anyhow::Result<Ta
                 run_exit,
                 outcome,
                 unscanned: _,
+                kept_errors,
             } => {
                 footer = Some(TakeFooter {
                     run_exit: run_exit.map(|r| r.map_or(RunExit::Unfinished, RunExit::Code)),
                     outcome: outcome.map(Into::into),
+                    kept_errors: kept_errors.into_iter().map(ExchangeId).collect(),
                 })
             }
         }
@@ -2066,6 +2076,7 @@ mod tests {
                 run_exit: footer.run_exit.map(stored_run_exit),
                 outcome: footer.outcome.map(Into::into),
                 unscanned: Vec::new(),
+                kept_errors: stored_kept_errors(&footer),
             })
             .unwrap();
             assert_eq!(written, line, "round trip");

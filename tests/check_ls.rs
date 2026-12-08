@@ -618,6 +618,42 @@ fn check_warns_about_error_bodies_that_recording_now_refuses() {
 }
 
 #[test]
+fn check_does_not_warn_about_errors_kept_on_purpose() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    write(
+        &takes,
+        "_main.take",
+        &format!(
+            "{}\n{}{}{}{}{{\"type\":\"footer\",\"run_exit\":0,\"kept_errors\":[0,2]}}\n",
+            header("_main", current()),
+            error_stream(0, "overloaded_error"),
+            error_stream(1, "billing_error"),
+            error_body(2, 400, "billing_error"),
+            error_body(3, 400, "overloaded_error"),
+        ),
+    );
+    let out = run(retake(dir.path())
+        .args(["check", "--json", "--takes-dir"])
+        .arg(&takes));
+    let report = json_output(&out, retake::schema::check_v1());
+    let found: Vec<(&Value, &Value)> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (&f["kind"], &f["line"]))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (&json!("error_event"), &json!(10)),
+            (&json!("error_body"), &json!(15)),
+        ],
+        "{report}"
+    );
+}
+
+#[test]
 fn ls_escapes_control_characters_from_takes() {
     let dir = tempfile::tempdir().unwrap();
     let takes = dir.path().join("takes");

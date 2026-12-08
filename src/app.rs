@@ -300,7 +300,12 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
     let header = TakeHeader::new(SystemTime::now(), None);
     let writer = backends.store.create(&path, &header)?;
     let writer = Arc::new(Mutex::new(Some(writer)));
-    let errors = (!args.allow_errors).then(|| Arc::new(Mutex::new(ErrorTracker::new())));
+    let tracker = if args.allow_errors {
+        ErrorTracker::keeping_all()
+    } else {
+        ErrorTracker::new()
+    };
+    let errors = Some(Arc::new(Mutex::new(tracker)));
 
     // Never follow a redirect: the client gets the 3xx as the
     // provider sent it, and the take records it. Following it would send `x-api-key`,
@@ -357,6 +362,7 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
             Err(_) => Verdict {
                 dropped: Vec::new(),
                 refusals: vec!["the error tracker is unusable after an earlier panic".into()],
+                kept: Vec::new(),
             },
         },
         None => Verdict::default(),
@@ -389,10 +395,13 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
             .await
             .map_err(|e| anyhow::anyhow!("take writer panicked: {e}"))
             .and_then(|r| r),
-        Some(w) => tokio::task::spawn_blocking(move || w.finish(&TakeFooter::run_exit(code)))
-            .await
-            .map_err(|e| anyhow::anyhow!("take writer panicked: {e}"))
-            .and_then(|r| r),
+        Some(w) => {
+            let footer = TakeFooter::run_exit(code).with_kept_errors(verdict.kept.clone());
+            tokio::task::spawn_blocking(move || w.finish(&footer))
+                .await
+                .map_err(|e| anyhow::anyhow!("take writer panicked: {e}"))
+                .and_then(|r| r)
+        }
         None => Err(anyhow::anyhow!(
             "take writer is unusable after an earlier panic"
         )),

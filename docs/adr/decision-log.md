@@ -341,3 +341,9 @@ Planning only: nothing is published until the owner says so.
 | # | Topic | Decision | Status |
 |---|-------|----------|--------|
 | PR1 | `_session.take` in a run with no requests outside tests | Kept, and the summary says so, instead of replaced by nothing (deleted). A subset run (`pytest -k`) that skips the session fixtures used to delete it silently, breaking the replay of the tests that use them; with dependents, it made every such run fail. A stale `_session.take` only warns on replay (I11) | Accepted → ADR 0006 #15, 0002 #7, 0007 #12 |
+
+## Errors kept on purpose (2026-12-07)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| KE1 | Telling `retake check` which errors were kept on purpose | The footer's optional `kept_errors` lists the exchanges whose account or transient errors `expect_errors` or `--allow-errors` kept; `check` skips them in `error_event` and `error_body`. Additive, so the format stays 1 (ADR 0011 #1). Exchanges, not the test's `expect_errors`, so `--allow-errors` and expected errors read the same way and a take records what happened, not the options. Takes without the field keep warning | Accepted → ADR 0001 #4, 0003 #4 |

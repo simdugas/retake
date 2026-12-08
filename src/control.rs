@@ -46,7 +46,7 @@ pub const SESSION_TAKE: &str = "_session.take";
 pub enum Sink {
     Record {
         writer: SharedWriter,
-        /// `None` with `--allow-errors`.
+        /// `None` when errors are not tracked.
         errors: Option<SharedErrors>,
     },
     Replay {
@@ -389,8 +389,12 @@ impl Takes {
                 }
                 let header = TakeHeader::new(SystemTime::now(), Some(test_id.to_owned()));
                 let writer = store.create(&path, &header).map_err(unusable)?;
-                let errors = (!allow_errors)
-                    .then(|| Arc::new(Mutex::new(ErrorTracker::expecting(expect_errors))));
+                let tracker = if *allow_errors {
+                    ErrorTracker::keeping_all()
+                } else {
+                    ErrorTracker::expecting(expect_errors)
+                };
+                let errors = Some(Arc::new(Mutex::new(tracker)));
                 let sink = Sink::Record {
                     writer: Arc::new(Mutex::new(Some(writer))),
                     errors,
@@ -756,11 +760,12 @@ impl Takes {
                 } else {
                     TestOutcome::Passed
                 };
+                let footer = TakeFooter::outcome(footer).with_kept_errors(verdict.kept);
                 let done = match (keep, self.deferred.is_some()) {
-                    (true, false) => writer.finish(&TakeFooter::outcome(footer)),
+                    (true, false) => writer.finish(&footer),
                     // ADR 0007 item 12: renamed at the end of the run.
                     (true, true) => writer
-                        .seal(&TakeFooter::outcome(footer))
+                        .seal(&footer)
                         .map(|sealed| self.defer(&test.name, Step::Rename(sealed))),
                     (false, _) => writer.discard(),
                 };
@@ -1007,7 +1012,7 @@ impl Takes {
                         "recorded {exchanges} exchange(s) outside tests to {}",
                         path.display()
                     ));
-                    let footer = TakeFooter::run_exit(run_exit);
+                    let footer = TakeFooter::run_exit(run_exit).with_kept_errors(verdict.kept);
                     if deferred {
                         writer.seal(&footer).map(|sealed| {
                             registry.pending.push(Pending {
