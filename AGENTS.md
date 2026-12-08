@@ -12,6 +12,8 @@ cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test
 python3 .github/scripts/check-escape-hatches.py
+cd python/pytest-retake
+uv run ruff check . ../../examples/pytest_refund ../../examples/pytest_docs
 ```
 
 ## Comments
@@ -28,5 +30,7 @@ python3 .github/scripts/check-escape-hatches.py
 These are enforced. Clippy denies `todo!`, `unimplemented!`, `dbg!` and `#[allow]`
 (`[lints.clippy]` in `Cargo.toml`). `.github/scripts/check-escape-hatches.py` fails on
 TODO, FIXME, HACK, XXX, "workaround" or "for now" in a non-doc comment, and on `#[ignore]`
-tests. Suppress a lint only when it is truly unavoidable, with
-`#[expect(lint, reason = "...")]`; never to get a check to pass.
+tests. In Python, Ruff's `FIX` and `TD` rules (`python/pytest-retake/pyproject.toml`)
+reject TODO, FIXME, XXX and HACK comments. Suppress a lint only when it is truly
+unavoidable, with `#[expect(lint, reason = "...")]` (in Python, `# noqa: RULE` plus a
+reason); never to get a check to pass.
