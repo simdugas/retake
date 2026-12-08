@@ -97,7 +97,12 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
    in-memory holding are needed.
 
 5. **Leftover `.partial` files are kept** until `retake clean` removes them, for debugging.
-   `retake init` adds `*.take.partial` to `.gitignore`.
+   `retake init` adds `*.take.partial` to `.gitignore`. A `.partial` is rewritten (marked
+   refused, completed by `retake finalize`) through a temporary copy next to it
+   (`.take.partial.refusing`, `.take.partial.completing`), which is removed if the rewrite
+   fails. `.gitignore` does not cover such a copy and the final scan never read it, so one
+   left by a run that stopped mid-rewrite is a leftover too: `retake check` warns about it
+   and `retake clean` removes it.
 
 6. **The plugin tells the proxy when a test ends, and its outcome, through an HTTP control
    endpoint on the proxy** (ADR 0006). If that signal never arrives (the plugin crashed, the

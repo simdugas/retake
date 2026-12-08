@@ -235,6 +235,11 @@ fn check_warns_about_stale_failed_and_unfinished_takes() {
             header("t::old", "0.0.1")
         ),
     );
+    write(
+        &takes,
+        "t/x.take.partial.refusing",
+        "a rewrite stopped here\n",
+    );
     let check = |extra: &[&str]| {
         run(retake(dir.path())
             .arg("check")
@@ -252,7 +257,8 @@ fn check_warns_about_stale_failed_and_unfinished_takes() {
             "/t/old.take: warning: stale: recorded by Retake 0.0.1; this is Retake {}",
             current()
         ),
-        "0 error(s), 3 warning(s)",
+        "/t/x.take.partial.refusing: warning: partial: leftover temporary copy of a .partial",
+        "0 error(s), 4 warning(s)",
     ] {
         assert!(text.contains(expected), "missing {expected:?} in\n{text}");
     }

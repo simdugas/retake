@@ -18,7 +18,8 @@ running tests or calling any API, so it needs no API key. For each take it check
   pattern name, never printed.
 
 `_resource.take` (see [`retake reap`](resources.md)) is checked too, but not counted as a
-take, as `retake ls` does not list it. It also warns about leftover `.partial` files,
+take, as `retake ls` does not list it. It also warns about leftover `.partial` files
+(and temporary copies of them left by a run that stopped while rewriting one),
 takes recorded from a run that exited non-zero or did not finish, takes from failed tests
 (`--keep-failed`), streams that never ended, streams holding an `error` event that
 recording now refuses or drops (`error_event`), non-streamed error responses whose body's

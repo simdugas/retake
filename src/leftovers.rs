@@ -7,6 +7,14 @@ use std::path::{Path, PathBuf};
 /// Suffix of a take still being written, or left behind (ADR 0003 item 2).
 pub const PARTIAL_SUFFIX: &str = ".take.partial";
 
+/// Suffix of the temporary copy a `.partial` is rewritten through to mark it refused
+/// (decision D4), after its own name: `<name>.take.partial.refusing`.
+pub const REFUSING_SUFFIX: &str = ".refusing";
+
+/// Suffix of the temporary copy a crashed run's `.partial` is completed through by
+/// `retake finalize`, after its own name.
+pub const COMPLETING_SUFFIX: &str = ".completing";
+
 /// The line `retake init` adds to `.gitignore`.
 pub const GITIGNORE_LINE: &str = "*.take.partial";
 
@@ -17,6 +25,18 @@ pub const RESOURCE_GITIGNORE_LINE: &str = crate::resource::RESOURCE_TAKE;
 /// Every `*.take.partial` under `dir`, at any depth, sorted. A missing `dir` has none.
 pub fn partials(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     files_ending(dir, PARTIAL_SUFFIX)
+}
+
+/// Every temporary copy of a `.partial` under `dir` ([`REFUSING_SUFFIX`],
+/// [`COMPLETING_SUFFIX`]), sorted.
+pub fn partial_copies(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut found = files_ending(dir, &format!("{PARTIAL_SUFFIX}{REFUSING_SUFFIX}"))?;
+    found.extend(files_ending(
+        dir,
+        &format!("{PARTIAL_SUFFIX}{COMPLETING_SUFFIX}"),
+    )?);
+    found.sort();
+    Ok(found)
 }
 
 /// Every file under `dir` whose name ends with `suffix`, at any depth, sorted. A missing
@@ -48,10 +68,14 @@ fn walk(dir: &Path, suffix: &str, found: &mut Vec<PathBuf>) -> std::io::Result<(
 }
 
 /// `retake clean`: removes (or with `dry_run` only lists) every leftover `.partial` under
-/// `dir`, then every blob in `dir/_blobs/` that no take refers to (ADR 0009 item 4),
+/// `dir` and every temporary copy of one ([`partial_copies`]), then every blob in `dir/_blobs/` that no take refers to (ADR 0009 item 4),
 /// writing one line per file to `out`. Returns how many files it found.
 pub fn clean(dir: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<usize> {
-    let found = partials(dir).map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))?;
+    let listed = |found: std::io::Result<Vec<PathBuf>>| {
+        found.map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))
+    };
+    let mut found = listed(partials(dir))?;
+    let copies = listed(partial_copies(dir))?;
     let verb = if dry_run { "would remove" } else { "removed" };
     if found.is_empty() {
         writeln!(
@@ -80,6 +104,10 @@ pub fn clean(dir: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<
         }
         remove(path, dry_run, out)?;
     }
+    for path in &copies {
+        remove(path, dry_run, out)?;
+    }
+    found.extend(copies);
     if !found.is_empty() {
         writeln!(
             out,
@@ -310,6 +338,28 @@ mod tests {
             clean(&dir.path().join("missing"), false, &mut out).unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn clean_removes_temporary_copies_of_partials() {
+        let dir = tempfile::tempdir().unwrap();
+        let copies = [
+            dir.path().join("_session.take.partial.refusing"),
+            dir.path().join("t.py/test_x.take.partial.completing"),
+        ];
+        std::fs::create_dir_all(dir.path().join("t.py")).unwrap();
+        for copy in &copies {
+            std::fs::write(copy, "x").unwrap();
+        }
+        std::fs::write(dir.path().join("notes.refusing"), "x").unwrap();
+        assert_eq!(partial_copies(dir.path()).unwrap(), copies);
+
+        let mut out = Vec::new();
+        assert_eq!(clean(dir.path(), false, &mut out).unwrap(), 2);
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("removed 2 leftover"), "{text}");
+        assert!(copies.iter().all(|c| !c.exists()));
+        assert!(dir.path().join("notes.refusing").exists());
     }
 
     #[test]

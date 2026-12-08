@@ -24,8 +24,8 @@ pub enum Command {
     /// without contacting the network.
     Replay(ReplayArgs),
     /// Remove leftover `.partial` files (takes left behind by a crash, a refused
-    /// recording or an unfinished end-of-run finalization) under the takes directory,
-    /// listing each one. Only deletes local files; their server-side resources are
+    /// recording or an unfinished end-of-run finalization) and temporary copies of them
+    /// under the takes directory, listing each one. Only deletes local files; their server-side resources are
     /// first saved to `_resource.take` for `retake reap`.
     Clean(CleanArgs),
     /// Finish a recording run that crashed while `_session.take` had dependents: rename

@@ -11,7 +11,7 @@ Usage: retake <COMMAND>
 Commands:
   record    Run a command through the proxy, forwarding to the provider and recording every exchange to `_main.take`, or to one take per test when a test-runner plugin is active
   replay    Run a command through the proxy, answering every request from `_main.take` (or each test's take when a test-runner plugin is active) without contacting the network
-  clean     Remove leftover `.partial` files (takes left behind by a crash, a refused recording or an unfinished end-of-run finalization) under the takes directory, listing each one. Only deletes local files; their server-side resources are first saved to `_resource.take` for `retake reap`
+  clean     Remove leftover `.partial` files (takes left behind by a crash, a refused recording or an unfinished end-of-run finalization) and temporary copies of them under the takes directory, listing each one. Only deletes local files; their server-side resources are first saved to `_resource.take` for `retake reap`
   finalize  Finish a recording run that crashed while `_session.take` had dependents: rename the `.partial` files it left (completing `_session.take.partial`) if every dependent test was re-recorded, as the run would have at its end; otherwise rename nothing and list the tests that must be included
   check     Check the takes statically, without running tests or calling any API: every line parses and matches the take schema, the take is complete, the current `retake.toml`'s rules and redaction patterns accept it; also lists leftover `.partial` files, takes from failed or unfinished runs and stale takes. Exits 1 on errors (and on stale takes with `--fail-on-stale`)
   ls        List every take: its test ID, age, the Retake version that recorded it, the models in its exchanges, its outcome or exit code, and why it is stale, if it is. Takes that cannot be read are listed with the reason and make it exit 1
@@ -74,7 +74,7 @@ Options:
 ## `retake clean`
 
 ```text
-Remove leftover `.partial` files (takes left behind by a crash, a refused recording or an unfinished end-of-run finalization) under the takes directory, listing each one. Only deletes local files; their server-side resources are first saved to `_resource.take` for `retake reap`
+Remove leftover `.partial` files (takes left behind by a crash, a refused recording or an unfinished end-of-run finalization) and temporary copies of them under the takes directory, listing each one. Only deletes local files; their server-side resources are first saved to `_resource.take` for `retake reap`
 
 Usage: retake clean [OPTIONS]
 

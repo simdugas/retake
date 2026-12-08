@@ -105,6 +105,11 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
   recording created could not be saved to `_resource.take`; `retake finalize` refuses a
   refused `_session.take.partial` and leaves the previous takes unchanged, and
   `retake check` shows the reason. A run that crashed still finalizes.
+- When marking a refused `.partial` file or completing a crashed one failed (a full disk,
+  for example), its temporary copy (`.take.partial.refusing` or
+  `.take.partial.completing`) was left in the takes directory, where `.gitignore` does not
+  cover it. It is now removed; `retake check` warns about one that a stopped run left,
+  and `retake clean` removes it.
 - Two tests that began at the same moment (with `pytest-xdist`, for example) could share
   one take file when their names differed only in case, and the same test could begin
   twice. The second is now refused, as it already was when they ran one after the other.

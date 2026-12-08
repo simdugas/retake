@@ -12,7 +12,7 @@
 //! - the guard passes with the current `retake.toml` (ADR 0008 item 16);
 //! - the redaction scan with the current patterns finds no secret (ADR 0005).
 //!
-//! It also reports, as warnings: stray `.partial` files, takes recorded from failing or
+//! It also reports, as warnings: stray `.partial` files and temporary copies of them, takes recorded from failing or
 //! unfinished runs, streams that never ended, streams holding a transient or account
 //! `error` event and non-streamed error responses whose body's error type makes them
 //! transient or account where their status alone did not (ADR 0003 item 4), and takes
@@ -108,6 +108,8 @@ pub fn run(dir: &Path, policy: &Arc<Policy>, fail_on_stale: bool) -> anyhow::Res
     takes.extend(list(".take.zst")?);
     takes.sort();
     let partials = list(PARTIAL_SUFFIX)?;
+    let copies = crate::leftovers::partial_copies(dir)
+        .map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))?;
 
     let mut findings = Vec::new();
     for take in &takes {
@@ -130,6 +132,18 @@ pub fn run(dir: &Path, policy: &Arc<Policy>, fail_on_stale: bool) -> anyhow::Res
             severity: Severity::Warning,
             kind: "partial",
             message,
+        });
+    }
+    for copy in &copies {
+        findings.push(Finding {
+            path: display(copy),
+            line: None,
+            severity: Severity::Warning,
+            kind: "partial",
+            message: "leftover temporary copy of a .partial file, from a run that stopped \
+                      while rewriting it; not scanned for secrets and not covered by \
+                      `.gitignore`; `retake clean` removes it"
+                .to_owned(),
         });
     }
     let count = |s| findings.iter().filter(|f| f.severity == s).count();

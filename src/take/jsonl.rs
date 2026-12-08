@@ -596,14 +596,7 @@ impl TakeStore for JsonlTakeStore {
                 partial.display()
             );
         }
-        let tmp = with_suffix(partial, ".completing");
-        let mut file =
-            File::create(&tmp).with_context(|| format!("cannot create {}", tmp.display()))?;
-        file.write_all(&out)?;
-        file.sync_all()?;
-        std::fs::rename(&tmp, partial)
-            .with_context(|| format!("cannot replace {}", partial.display()))?;
-        Ok(())
+        replace_through(partial, crate::leftovers::COMPLETING_SUFFIX, &out)
     }
 }
 
@@ -1153,13 +1146,7 @@ fn mark_refused(partial: &Path, reason: &str) -> anyhow::Result<()> {
     *refused = Some(reason.to_owned());
     let mut out = record_line(&header)?;
     out.extend_from_slice(&bytes[end..]);
-    let tmp = with_suffix(partial, ".refusing");
-    let mut file =
-        File::create(&tmp).with_context(|| format!("cannot create {}", tmp.display()))?;
-    file.write_all(&out)
-        .and_then(|()| file.sync_all())
-        .with_context(|| format!("cannot write {}", tmp.display()))?;
-    std::fs::rename(&tmp, partial).with_context(|| format!("cannot replace {}", partial.display()))
+    replace_through(partial, crate::leftovers::REFUSING_SUFFIX, &out)
 }
 
 fn mark_refused_or_remove(
@@ -1178,6 +1165,25 @@ fn mark_refused_or_remove(
     Ok(Some(Leftover::Deleted(format!(
         "it could not be marked as refused ({e:#}), so it was deleted"
     ))))
+}
+
+fn replace_through(path: &Path, suffix: &str, bytes: &[u8]) -> anyhow::Result<()> {
+    let tmp = with_suffix(path, suffix);
+    let replaced = File::create(&tmp)
+        .with_context(|| format!("cannot create {}", tmp.display()))
+        .and_then(|mut file| {
+            file.write_all(bytes)
+                .and_then(|()| file.sync_all())
+                .with_context(|| format!("cannot write {}", tmp.display()))
+        })
+        .and_then(|()| {
+            std::fs::rename(&tmp, path)
+                .with_context(|| format!("cannot replace {}", path.display()))
+        });
+    if replaced.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    replaced
 }
 
 /// Why the recording at `partial` (a `.partial` file) was refused, if its header says it
@@ -2585,6 +2591,34 @@ mod tests {
         assert_eq!(
             got,
             [("file_a", Some("a.take")), ("file_c", Some("c.take"))]
+        );
+    }
+
+    #[test]
+    fn a_failed_rewrite_removes_its_temporary_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        // A non-empty directory cannot be replaced by a file.
+        let target = dir.path().join("t.take.partial");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("inside"), "x").unwrap();
+        let err = replace_through(&target, crate::leftovers::REFUSING_SUFFIX, b"new").unwrap_err();
+        assert!(format!("{err:#}").contains("cannot replace"), "{err:#}");
+        assert!(!with_suffix(&target, crate::leftovers::REFUSING_SUFFIX).exists());
+        assert!(
+            crate::leftovers::partial_copies(dir.path())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(target.join("inside").exists());
+
+        let file = dir.path().join("u.take.partial");
+        std::fs::write(&file, "old").unwrap();
+        replace_through(&file, crate::leftovers::REFUSING_SUFFIX, b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+        assert!(
+            crate::leftovers::partial_copies(dir.path())
+                .unwrap()
+                .is_empty()
         );
     }
 
