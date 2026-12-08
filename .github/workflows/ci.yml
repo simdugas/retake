@@ -189,8 +189,9 @@ jobs:
       - name: gitleaks (all history)
         run: gitleaks git --config .gitleaks.toml --redact --no-banner .
 
-  # Fails on TODO/FIXME/HACK/XXX/"workaround"/"for now" in non-doc Rust comments and on
-  # #[ignore] tests (AGENTS.md). Clippy denies todo!, unimplemented!, dbg! and #[allow].
+  # Fails on TODO/FIXME/HACK/XXX/"workaround"/"for now" in Rust and Python comments (not
+  # doc comments or docstrings) and on #[ignore] tests (AGENTS.md). Clippy denies todo!,
+  # unimplemented!, dbg! and #[allow].
   escape-hatches:
     runs-on: ubuntu-24.04
     steps:

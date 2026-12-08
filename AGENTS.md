@@ -29,8 +29,8 @@ uv run ruff check . ../../examples/pytest_refund ../../examples/pytest_docs
 
 These are enforced. Clippy denies `todo!`, `unimplemented!`, `dbg!` and `#[allow]`
 (`[lints.clippy]` in `Cargo.toml`). `.github/scripts/check-escape-hatches.py` fails on
-TODO, FIXME, HACK, XXX, "workaround" or "for now" in a non-doc comment, and on `#[ignore]`
-tests. In Python, Ruff's `FIX` and `TD` rules (`python/pytest-retake/pyproject.toml`)
-reject TODO, FIXME, XXX and HACK comments. Suppress a lint only when it is truly
-unavoidable, with `#[expect(lint, reason = "...")]` (in Python, `# noqa: RULE` plus a
-reason); never to get a check to pass.
+TODO, FIXME, HACK, XXX, "workaround" or "for now" in a Rust or Python comment (not doc
+comments or docstrings), and on `#[ignore]` tests. Ruff's `FIX` and `TD` rules
+(`python/pytest-retake/pyproject.toml`) also reject TODO, FIXME, XXX and HACK in Python.
+Suppress a lint only when it is truly unavoidable, with `#[expect(lint, reason = "...")]`
+(in Python, `# noqa: RULE` plus a reason); never to get a check to pass.

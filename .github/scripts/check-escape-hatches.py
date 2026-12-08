@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""Fails on escape hatches left in the Rust sources (AGENTS.md, "Comments").
+"""Fails on escape hatches left in the sources (AGENTS.md, "Comments").
 
-Flags, in every tracked .rs file:
-- a non-doc comment (`//` or `/* */`) containing TODO, FIXME, HACK, XXX, "workaround"
-  or "for now", in any case;
-- an `#[ignore]` attribute.
+Flags, in every tracked .rs and .py file, a comment containing TODO, FIXME, HACK, XXX,
+"workaround" or "for now", in any case; and, in .rs files, an `#[ignore]` attribute.
 
-Doc comments (`///`, `//!`, `/** */`, `/*! */`) and string, byte-string, raw-string and
+Rust doc comments (`///`, `//!`, `/** */`, `/*! */`), Python docstrings, and string and
 char literals are not scanned.
 
-Usage: check-escape-hatches.py [FILE...]   (default: `git ls-files '*.rs'`)
+Usage: check-escape-hatches.py [FILE...]   (default: `git ls-files '*.rs' '*.py'`)
 """
 
+import io
 import re
 import subprocess
 import sys
+import tokenize
 
 BANNED = re.compile(r"\b(TODO|FIXME|HACK|XXX)\b|workaround|for now", re.IGNORECASE)
 IGNORE_ATTR = re.compile(r"#\s*\[\s*ignore\b")
@@ -87,9 +87,20 @@ def scan(src):
     return comments, "".join(code)
 
 
+def check_python(path, src):
+    tokens = tokenize.generate_tokens(io.StringIO(src).readline)
+    return [
+        f"{path}:{t.start[0]}: escape-hatch comment: {t.line.strip()}"
+        for t in tokens
+        if t.type == tokenize.COMMENT and BANNED.search(t.string)
+    ]
+
+
 def check(path):
     with open(path, encoding="utf-8") as f:
         src = f.read()
+    if path.endswith(".py"):
+        return check_python(path, src)
     lines = src.splitlines()
     comments, code = scan(src)
     hits = [(o, "escape-hatch comment") for o, text in comments if BANNED.search(text)]
@@ -105,7 +116,7 @@ def main():
     paths = (
         sys.argv[1:]
         or subprocess.run(
-            ["git", "ls-files", "*.rs"], check=True, capture_output=True, text=True
+            ["git", "ls-files", "*.rs", "*.py"], check=True, capture_output=True, text=True
         ).stdout.split()
     )
     found = [f for p in paths for f in check(p)]
