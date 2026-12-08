@@ -1,8 +1,23 @@
 name: CI
 
+# ADR 0016 items 1-4. Pull requests run the Linux matrix in full and macOS once (Rust
+# stable); pushes to main, merge queue groups, the nightly schedule and manual runs run
+# every job on every platform. Job names do not depend on the event: they are the
+# required status checks.
 on:
   push:
+    branches: [main]
   pull_request:
+  merge_group:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+# A new push to a pull request cancels its older run; every other run has a group of its
+# own, so a run on main is never cancelled, not even while it waits.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -21,17 +36,20 @@ jobs:
         # The MSRV (`rust-version` in Cargo.toml) and the latest stable (ADR 0013 item 4).
         # Keep the first entry equal to `rust-version`.
         rust: ["1.88", stable]
+        exclude: ${{ github.event_name == 'pull_request' && fromJSON('[{"os":"macos-latest","rust":"1.88"}]') || fromJSON('[]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       # Installs Rust with rustfmt and clippy, and caches ~/.cargo and target/
-      # (Swatinem/rust-cache) keyed on the OS, toolchain and Cargo.lock.
+      # (Swatinem/rust-cache) keyed on the OS, toolchain and Cargo.lock. Only main saves
+      # caches; other runs restore main's (ADR 0016 item 4).
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           toolchain: ${{ matrix.rust }}
           components: rustfmt, clippy
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: MSRV matches Cargo.toml
         if: matrix.rust != 'stable'
@@ -79,6 +97,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         python: ["3.10", "3.13"]
+        exclude: ${{ github.event_name == 'pull_request' && fromJSON('[{"os":"macos-latest"}]') || fromJSON('[]') }}
     defaults:
       run:
         working-directory: python/pytest-retake
@@ -90,6 +109,7 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           toolchain: stable
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The end-to-end tests run pytest under target/debug/retake.
       - name: Build retake
@@ -162,9 +182,9 @@ jobs:
       - name: cargo deny check
         run: cargo deny --locked check
 
-  # Scans every commit of every branch and tag for secrets (ADR 0013 item 7), with the
-  # default gitleaks rules plus .gitleaks.toml, which allows the fake test secrets by exact
-  # value. Findings are redacted in the log. Uses a checksum-verified gitleaks release.
+  # Scans the whole history of every pull request and of main for secrets (ADR 0013 item
+  # 7), with the default gitleaks rules plus .gitleaks.toml, which allows the fake test
+  # secrets by exact value. Findings are redacted in the log. Uses a checksum-verified gitleaks release.
   gitleaks:
     runs-on: ubuntu-24.04
     permissions:
@@ -233,6 +253,7 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           toolchain: stable
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Checksum-verified releases; pages.yml installs the same mdBook with this script.
       - name: Install mdBook and lychee
