@@ -17,9 +17,12 @@
 
 use crate::redact::body::sha256;
 use anyhow::Context;
+use bytes::Bytes;
 use serde_json::{Map, Value, json};
-use std::collections::BTreeSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The blob directory's name, at the root of the takes directory.
 pub const DIR: &str = "_blobs";
@@ -170,25 +173,45 @@ impl BlobDir {
     }
 
     /// Writes `data` as the blob `r` unless an intact copy is already there. The file is
-    /// written under a temporary name and renamed, so it is never seen half-written.
+    /// written under a temporary name of its own and renamed, so it is never seen
+    /// half-written, and writers of the same blob, in this process or another, do not
+    /// disturb each other.
     pub fn write(&self, r: &BlobRef, data: &[u8]) -> anyhow::Result<()> {
+        static WRITES: AtomicU64 = AtomicU64::new(0);
         let path = self.path(r);
         if self.read(r).is_ok() {
             return Ok(());
         }
         std::fs::create_dir_all(&self.dir)
             .with_context(|| format!("cannot create {}", self.dir.display()))?;
-        let tmp = self
-            .dir
-            .join(format!(".{}.{}.tmp", r.file_name(), std::process::id()));
-        std::fs::write(&tmp, data).with_context(|| format!("cannot write {}", tmp.display()))?;
-        std::fs::rename(&tmp, &path).with_context(|| format!("cannot write {}", path.display()))
+        let tmp = self.dir.join(format!(
+            ".{}.{}-{}.tmp",
+            r.file_name(),
+            std::process::id(),
+            WRITES.fetch_add(1, Ordering::Relaxed)
+        ));
+        let written = super::files::create_new(&tmp)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, data).and_then(|()| f.sync_all()))
+            .with_context(|| format!("cannot write {}", tmp.display()))
+            .and_then(|()| {
+                std::fs::rename(&tmp, &path)
+                    .with_context(|| format!("cannot write {}", path.display()))
+            });
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            if self.read(r).is_ok() {
+                return Ok(());
+            }
+        }
+        written
     }
 
-    /// The blob's content, checked against its hash and size (ADR 0009 item 5).
+    /// The blob's content, checked against its hash and size (ADR 0009 item 5). A blob
+    /// that is a symbolic link is refused, and no more than its size and one byte is read.
     pub fn read(&self, r: &BlobRef) -> anyhow::Result<Vec<u8>> {
         let path = self.path(r);
-        let data = match std::fs::read(&path) {
+        let limit = u64::try_from(r.bytes).unwrap_or(u64::MAX);
+        let data = match super::files::read_at_most(&path, limit) {
             Ok(d) => d,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 anyhow::bail!("blob {} is missing", path.display())
@@ -217,6 +240,75 @@ impl BlobDir {
             .collect();
         files.sort();
         Ok(files)
+    }
+}
+
+/// Where blob content comes from when a stored body is put back in wire form.
+pub trait BlobSource {
+    /// The content of the blob `r`, verified (ADR 0009 item 5).
+    fn content(&self, r: &BlobRef) -> anyhow::Result<Bytes>;
+}
+
+impl BlobSource for BlobDir {
+    fn content(&self, r: &BlobRef) -> anyhow::Result<Bytes> {
+        self.read(r).map(Bytes::from)
+    }
+}
+
+/// How many bytes of blob content the references in one take may stand for in total
+/// when it is loaded (ADR 0009 item 5).
+pub const LOAD_LIMIT: u64 = 1 << 30;
+
+/// The blobs of one take while it is loaded (ADR 0009 item 5): each distinct blob is read
+/// and verified once and its content shared by every reference to it, and the content
+/// the references stand for, counted once per reference, may not exceed a limit
+/// ([`LOAD_LIMIT`]), so a small take cannot make a load allocate without bound.
+pub struct TakeBlobs<'a> {
+    dir: &'a BlobDir,
+    read: RefCell<BTreeMap<BlobRef, Bytes>>,
+    used: Cell<u64>,
+    limit: u64,
+}
+
+impl<'a> TakeBlobs<'a> {
+    pub fn new(dir: &'a BlobDir) -> TakeBlobs<'a> {
+        TakeBlobs::with_limit(dir, LOAD_LIMIT)
+    }
+
+    pub fn with_limit(dir: &'a BlobDir, limit: u64) -> TakeBlobs<'a> {
+        TakeBlobs {
+            dir,
+            read: RefCell::new(BTreeMap::new()),
+            used: Cell::new(0),
+            limit,
+        }
+    }
+
+    /// Checks that the blob `r` exists and matches its hash, reading it the first time.
+    pub fn verify(&self, r: &BlobRef) -> anyhow::Result<Bytes> {
+        if let Some(data) = self.read.borrow().get(r) {
+            return Ok(data.clone());
+        }
+        let data = Bytes::from(self.dir.read(r)?);
+        self.read.borrow_mut().insert(r.clone(), data.clone());
+        Ok(data)
+    }
+}
+
+impl BlobSource for TakeBlobs<'_> {
+    fn content(&self, r: &BlobRef) -> anyhow::Result<Bytes> {
+        let used = self
+            .used
+            .get()
+            .saturating_add(u64::try_from(r.bytes).unwrap_or(u64::MAX));
+        anyhow::ensure!(
+            used <= self.limit,
+            "its blob references stand for more than {} MiB of content in total; a take \
+             that refers to the same blob this many times is refused",
+            self.limit >> 20
+        );
+        self.used.set(used);
+        self.verify(r)
     }
 }
 
@@ -267,6 +359,59 @@ mod tests {
 
         let take = dir.path().join("sub/dir/x.take");
         assert_eq!(BlobDir::near(&take), blobs);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_never_read_or_written_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = BlobDir::of_takes_dir(dir.path());
+        std::fs::create_dir(&blobs.dir).unwrap();
+        let r = BlobRef::of(b"content", "application/pdf");
+        let elsewhere = dir.path().join("elsewhere.pdf");
+        std::fs::write(&elsewhere, b"content").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, blobs.path(&r)).unwrap();
+        let e = format!("{:#}", blobs.read(&r).unwrap_err());
+        assert!(e.contains("symbolic link"), "{e}");
+
+        let victim = dir.path().join("victim.txt");
+        std::fs::write(&victim, b"precious").unwrap();
+        let old_tmp = format!(".{}.{}.tmp", r.file_name(), std::process::id());
+        std::os::unix::fs::symlink(&victim, blobs.dir.join(old_tmp)).unwrap();
+        blobs.write(&r, b"content").unwrap();
+        assert_eq!(std::fs::read(&victim).unwrap(), b"precious");
+        assert_eq!(std::fs::read(&elsewhere).unwrap(), b"content");
+        assert!(std::fs::symlink_metadata(blobs.path(&r)).unwrap().is_file());
+        assert_eq!(blobs.read(&r).unwrap(), b"content");
+    }
+
+    #[test]
+    fn concurrent_writers_of_one_blob_all_succeed() {
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = BlobDir::of_takes_dir(dir.path());
+        let data = vec![7u8; 1 << 20];
+        let r = BlobRef::of(&data, "image/png");
+        for _ in 0..25 {
+            let _ = std::fs::remove_file(blobs.path(&r));
+            let start = std::sync::Barrier::new(4);
+            let failed: Vec<String> = std::thread::scope(|s| {
+                let writers: Vec<_> = (0..4)
+                    .map(|_| {
+                        s.spawn(|| {
+                            start.wait();
+                            blobs.write(&r, &data)
+                        })
+                    })
+                    .collect();
+                writers
+                    .into_iter()
+                    .filter_map(|w| w.join().unwrap().err().map(|e| format!("{e:#}")))
+                    .collect()
+            });
+            assert!(failed.is_empty(), "{failed:?}");
+            assert_eq!(blobs.read(&r).unwrap(), data);
+        }
+        assert_eq!(blobs.files().unwrap(), [blobs.path(&r)]);
     }
 
     #[test]

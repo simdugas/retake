@@ -119,6 +119,19 @@ pub struct ResourceRecord {
 }
 
 impl ResourceRecord {
+    /// Checks what the take schema requires and `retake reap` relies on: a provider,
+    /// kind and ID that are not empty (ADR 0012 item 4, in release builds too).
+    pub fn check(&self) -> anyhow::Result<()> {
+        for (field, value) in [
+            ("provider", &self.provider),
+            ("kind", &self.kind),
+            ("id", &self.id),
+        ] {
+            anyhow::ensure!(!value.is_empty(), "resource record with an empty {field}");
+        }
+        Ok(())
+    }
+
     /// Identity of the resource: provider, kind and ID.
     pub fn key(&self) -> (&str, &str, &str) {
         (&self.provider, &self.kind, &self.id)
@@ -275,8 +288,8 @@ pub fn summary(records: &[ResourceRecord]) -> Vec<String> {
 /// the take parser: lines that are not JSON objects, or not `resource` records, are
 /// skipped, so a damaged take still gives up its resources.
 pub fn read(path: &Path) -> anyhow::Result<(Option<String>, Vec<ResourceRecord>)> {
-    let file =
-        std::fs::File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    let file = crate::take::files::open(path)
+        .with_context(|| format!("cannot open {}", path.display()))?;
     let mut test_id = None;
     let mut records = Vec::new();
     for line in BufReader::new(file).split(b'\n') {
@@ -292,7 +305,9 @@ pub fn read(path: &Path) -> anyhow::Result<(Option<String>, Vec<ResourceRecord>)
                     .map(str::to_owned);
             }
             Some("resource") => {
-                if let Ok(r) = serde_json::from_value::<ResourceRecord>(value) {
+                if let Ok(r) = serde_json::from_value::<ResourceRecord>(value)
+                    && r.check().is_ok()
+                {
                     records.push(r);
                 }
             }
@@ -320,17 +335,18 @@ pub fn stash(file: &Path, records: &[ResourceRecord]) -> anyhow::Result<usize> {
     let _guard = RESOURCE_TAKE_WRITE_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let existing = if file.exists() {
-        read(file)?.1
-    } else {
-        Vec::new()
-    };
+    let exists = std::fs::symlink_metadata(file).is_ok();
+    let existing = if exists { read(file)?.1 } else { Vec::new() };
     let mut have: BTreeSet<(String, String, String, Action)> = existing
         .iter()
         .map(|r| (r.provider.clone(), r.kind.clone(), r.id.clone(), r.action))
         .collect();
     let mut out = Vec::new();
-    if !file.exists() {
+    if exists {
+        if !ends_with_newline(file)? {
+            out.push(b'\n');
+        }
+    } else {
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir)
                 .with_context(|| format!("cannot create {}", dir.display()))?;
@@ -347,15 +363,28 @@ pub fn stash(file: &Path, records: &[ResourceRecord]) -> anyhow::Result<usize> {
     if added == 0 {
         return Ok(0);
     }
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(file)
+    let mut f = crate::take::files::append(file)
         .with_context(|| format!("cannot open {}", file.display()))?;
     f.write_all(&out)
         .and_then(|()| f.sync_all())
         .with_context(|| format!("cannot append to {}", file.display()))?;
     Ok(added)
+}
+
+/// Whether the file at `file` is empty or ends with a newline, so that an appended record
+/// does not join a line torn by an earlier, interrupted write.
+fn ends_with_newline(file: &Path) -> anyhow::Result<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = crate::take::files::open(file)
+        .with_context(|| format!("cannot open {}", file.display()))?;
+    if f.metadata()?.len() == 0 {
+        return Ok(true);
+    }
+    let mut last = [0u8];
+    f.seek(SeekFrom::End(-1))
+        .and_then(|_| f.read_exact(&mut last))
+        .with_context(|| format!("cannot read {}", file.display()))?;
+    Ok(last[0] == b'\n')
 }
 
 /// Replaces `_resource.take` at `file` with exactly `records` (used by `retake reap`),
@@ -379,8 +408,13 @@ pub fn rewrite(file: &Path, records: &[ResourceRecord]) -> anyhow::Result<()> {
     let mut tmp = file.as_os_str().to_owned();
     tmp.push(".rewriting");
     let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, &out).with_context(|| format!("cannot write {}", tmp.display()))?;
-    std::fs::rename(&tmp, file).with_context(|| format!("cannot replace {}", file.display()))
+    crate::take::files::replace(file, &tmp, &out).with_context(|| {
+        format!(
+            "cannot replace {} through {}",
+            file.display(),
+            tmp.display()
+        )
+    })
 }
 
 /// Copies the records worth keeping ([`net`]) of the take or `.partial` at `take` to

@@ -19,7 +19,7 @@
 
 use super::{Placeholders, patterns::PatternSet};
 use crate::exchange::{Headers, header};
-use crate::take::blobs::{BlobDir, BlobRef};
+use crate::take::blobs::{BlobRef, BlobSource};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use bytes::Bytes;
@@ -413,7 +413,7 @@ pub fn withheld_block(value: &Value) -> Option<Withheld> {
 /// A stored JSON response body back in wire form for replay: decoded text blocks are
 /// re-encoded and blob references replaced by their content, as base64 `data` (ADR 0009
 /// items 3 and 7). Fails when a blob is missing or changed.
-pub fn to_wire(value: &mut Value, blobs: &BlobDir) -> anyhow::Result<()> {
+pub fn to_wire(value: &mut Value, blobs: &impl BlobSource) -> anyhow::Result<()> {
     match value {
         Value::Object(map) => {
             if map.get("type").and_then(Value::as_str) == Some("base64")
@@ -426,7 +426,7 @@ pub fn to_wire(value: &mut Value, blobs: &BlobDir) -> anyhow::Result<()> {
                     return Ok(());
                 }
                 if let Some(blob) = BlobRef::from_map(map) {
-                    let data = BASE64.encode(blobs.read(&blob)?);
+                    let data = BASE64.encode(blobs.content(&blob)?);
                     map.remove("blob");
                     map.remove("bytes");
                     map.insert("data".into(), Value::String(data));
@@ -444,6 +444,7 @@ pub fn to_wire(value: &mut Value, blobs: &BlobDir) -> anyhow::Result<()> {
 mod tests {
     use super::super::patterns::{BUILTINS, Pattern};
     use super::*;
+    use crate::take::blobs::BlobDir;
 
     const GH: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
 

@@ -165,7 +165,9 @@ fn unreferenced_blobs(dir: &Path) -> anyhow::Result<Unreferenced> {
     }
     let mut refs = std::collections::BTreeSet::new();
     for take in list(".take")? {
-        let text = match std::fs::read_to_string(&take) {
+        let text = match crate::take::files::read(&take)
+            .and_then(|b| String::from_utf8(b).map_err(std::io::Error::other))
+        {
             Ok(t) => t,
             Err(e) => {
                 return Ok(Unreferenced::Unknown(format!(

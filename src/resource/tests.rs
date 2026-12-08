@@ -162,6 +162,62 @@ fn stash_creates_a_take_and_skips_what_it_has() {
 }
 
 #[test]
+fn stash_starts_a_new_line_after_a_torn_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(RESOURCE_TAKE);
+    let a = record("file", "file_a", Action::Created, 0);
+    stash(&file, std::slice::from_ref(&a)).unwrap();
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap();
+    std::io::Write::write_all(&mut f, br#"{"type":"resource","provider":"anthr"#).unwrap();
+    let b = record("file", "file_b", Action::Created, 1);
+    assert_eq!(stash(&file, std::slice::from_ref(&b)).unwrap(), 1);
+    assert_eq!(read(&file).unwrap().1, [a, b]);
+}
+
+#[test]
+fn records_without_an_id_are_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(RESOURCE_TAKE);
+    let a = record("file", "file_a", Action::Created, 0);
+    stash(&file, std::slice::from_ref(&a)).unwrap();
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap();
+    std::io::Write::write_all(
+        &mut f,
+        b"{\"type\":\"resource\",\"provider\":\"anthropic\",\"kind\":\"file\",\"id\":\"\",\"action\":\"created\"}\n",
+    )
+    .unwrap();
+    assert_eq!(read(&file).unwrap().1, [a]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_resource_take_is_never_read_or_written_through() {
+    let dir = tempfile::tempdir().unwrap();
+    let victim = dir.path().join("victim.txt");
+    std::fs::write(&victim, "precious").unwrap();
+    let file = dir.path().join(RESOURCE_TAKE);
+    std::os::unix::fs::symlink(&victim, &file).unwrap();
+    let a = record("file", "file_a", Action::Created, 0);
+    let e = format!("{:#}", stash(&file, std::slice::from_ref(&a)).unwrap_err());
+    assert!(e.contains("symbolic link"), "{e}");
+    assert!(read(&file).is_err());
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
+
+    std::fs::remove_file(&file).unwrap();
+    let rewriting = dir.path().join(format!("{RESOURCE_TAKE}.rewriting"));
+    std::os::unix::fs::symlink(&victim, &rewriting).unwrap();
+    rewrite(&file, std::slice::from_ref(&a)).unwrap();
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
+    assert_eq!(read(&file).unwrap().1, [a]);
+}
+
+#[test]
 fn superseded_takes_hand_over_what_the_new_take_does_not_name() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join(RESOURCE_TAKE);

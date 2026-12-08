@@ -355,3 +355,13 @@ Planning only: nothing is published until the owner says so.
 | PL1 | Decoded size of a compressed response | At most 64 MiB per body; past that, decoding fails as for a corrupt body: a whole body is withheld and passed on as sent, a stream is cut off as `upstream_error` | Accepted → ADR 0009 #10 |
 | PL2 | Size of one streamed event | At most 16 MiB held while parsing; a longer event cuts the stream off as `upstream_error` for the client and the take | Accepted → ADR 0004 #1, #5 |
 | PL3 | Several `content-encoding` lines | Read together as one list of layered encodings, which are not decoded: the body is withheld, the stream is not recorded | Accepted → ADR 0009 #10, 0005 #9 |
+
+## Untrusted take files (2026-12-08)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| UT1 | Symbolic links in a takes directory | Takes, `.partial` files, blobs and `_resource.take` that are links are refused; temporary copies are created only where nothing exists. A committed link must not redirect a write or make a read endless | Accepted → ADR 0003 item 10 |
+| UT2 | Saving resources fails | Nothing that names them is removed: a discarded recording keeps its `.partial` (marked refused), a take is not replaced, and the command fails | Accepted → ADR 0003 item 9 |
+| UT3 | A failure while sealing | Footer write, flush, sync or final-scan reread failing refuses the recording like any failed write; the kept `.partial` has no footer | Accepted → ADR 0003 item 4 |
+| UT4 | Blob reads on load | Read at most size + 1; each distinct blob verified once and shared; references may stand for at most 1 GiB per take | Accepted → ADR 0009 item 5 |
+| UT5 | Schema checks in release builds | Full record validation stays debug-only (cost); safety constraints (non-empty resource `provider`, `kind`, `id`) are checked in every build, on write and read | Accepted → ADR 0012 item 4 |

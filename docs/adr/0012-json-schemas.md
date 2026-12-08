@@ -37,7 +37,12 @@ written by people and scripts.
    minimum.
 
 4. **The take schema accepts exactly what Retake accepts** (ADR 0011 #2): extra fields on
-   known records are allowed, and an unknown record `type` is rejected.
+   known records are allowed, and an unknown record `type` is rejected. Validating every
+   record Retake writes against the schema costs a copy of each record, so it runs only
+   in debug builds (the test suite); constraints that matter for safety are checked in
+   every build, when a record is written and when it is read. So far that is a
+   `resource` record's `provider`, `kind` and `id`, which must not be empty: a take that
+   breaks it is refused, and `retake reap` skips such a record.
 
 5. **Rules a per-line schema cannot express are documented next to it** and enforced by
    `retake check`: the header is the first line and the footer the last; exchange numbers
