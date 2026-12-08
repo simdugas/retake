@@ -74,17 +74,17 @@ pub fn clean(dir: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<
     let listed = |found: std::io::Result<Vec<PathBuf>>| {
         found.map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))
     };
-    let mut found = listed(partials(dir))?;
+    let partials = listed(partials(dir))?;
     let copies = listed(partial_copies(dir))?;
     let verb = if dry_run { "would remove" } else { "removed" };
-    if found.is_empty() {
+    if partials.is_empty() && copies.is_empty() {
         writeln!(
             out,
             "retake: no leftover .partial files in {}",
             dir.display()
         )?;
     }
-    for path in &found {
+    for path in &partials {
         // ADR 0003 item 9: a leftover's resources stay findable by `retake reap`.
         if !dry_run {
             let file = dir.join(crate::resource::RESOURCE_TAKE);
@@ -107,19 +107,15 @@ pub fn clean(dir: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<
     for path in &copies {
         remove(path, dry_run, out)?;
     }
-    found.extend(copies);
-    if !found.is_empty() {
-        writeln!(
-            out,
-            "retake: {verb} {} leftover .partial file(s)",
-            found.len()
-        )?;
+    let found = partials.len() + copies.len();
+    if found > 0 {
+        writeln!(out, "retake: {verb} {found} leftover .partial file(s)")?;
     }
     let blobs = match unreferenced_blobs(dir)? {
         Unreferenced::Blobs(blobs) => blobs,
         Unreferenced::Unknown(why) => {
             writeln!(out, "retake: blobs were not cleaned: {why}")?;
-            return Ok(found.len());
+            return Ok(found);
         }
     };
     for path in &blobs {
@@ -132,7 +128,7 @@ pub fn clean(dir: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<
             blobs.len()
         )?;
     }
-    Ok(found.len() + blobs.len())
+    Ok(found + blobs.len())
 }
 
 fn remove(path: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<()> {
@@ -364,8 +360,15 @@ mod tests {
         assert_eq!(partial_copies(dir.path()).unwrap(), copies);
 
         let mut out = Vec::new();
+        assert_eq!(clean(dir.path(), true, &mut out).unwrap(), 2);
+        let text = String::from_utf8(out).unwrap();
+        assert!(!text.contains("no leftover"), "{text}");
+        assert!(text.contains("would remove 2 leftover"), "{text}");
+
+        let mut out = Vec::new();
         assert_eq!(clean(dir.path(), false, &mut out).unwrap(), 2);
         let text = String::from_utf8(out).unwrap();
+        assert!(!text.contains("no leftover"), "{text}");
         assert!(text.contains("removed 2 leftover"), "{text}");
         assert!(copies.iter().all(|c| !c.exists()));
         assert!(dir.path().join("notes.refusing").exists());

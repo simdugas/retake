@@ -57,6 +57,9 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
   `regex = '\b'` or `'^'`, was accepted, and the proxy then hung on the first request
   that contained a word. Such a pattern is now refused when the file loads, like one
   that matches the empty string on its own.
+- `retake clean` said there were no leftover `.partial` files and then removed some when
+  the only leftovers were temporary copies (`.take.partial.refusing`,
+  `.take.partial.completing`). It now says there are none only when there are none.
 - Recording only some tests (e.g. `pytest -k`) deleted `_session.take` when none of them
   used the session fixtures, without saying so, and the tests that did use them then
   failed on replay with "no take recorded for `_session`". When tests depended on IDs
