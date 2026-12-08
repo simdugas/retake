@@ -159,9 +159,11 @@ fn without_multipart_boundary(headers: &mut Headers) {
 }
 
 static USERINFO: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/?#]*@").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"(?i)\b([a-z][a-z0-9+.-]*://)\S*@").expect("valid regex"));
 
-/// `text` with the userinfo of every URL in it removed.
+/// `text` with the userinfo of every URL in it removed: everything from `//` to the last
+/// `@` before the next whitespace, so a password holding `/`, `?` or `#` goes too (ADR
+/// 0005 item 10).
 pub fn without_userinfo(text: &str) -> String {
     USERINFO.replace_all(text, "${1}").into_owned()
 }
@@ -198,12 +200,20 @@ mod tests {
         let policy = Policy::builtin();
         assert_eq!(
             policy.printable("via https://u:p@ss@host:1/v1?x=1 and http://h/a@b"),
-            "via https://host:1/v1?x=1 and http://h/a@b"
+            "via https://host:1/v1?x=1 and http://b"
         );
         assert_eq!(
             policy.printable("for url (http://h/v1?key=AIzaSyA1234567890abcdefghijklmnopqrstuv)"),
             "for url (http://h/v1?key=<redacted:google-api-key:1>)"
         );
         assert_eq!(policy.printable("http://127.0.0.1:9"), "http://127.0.0.1:9");
+        assert_eq!(
+            policy.printable("via https://bob:abc/def+ghi=@gw.example.com/v1 then"),
+            "via https://gw.example.com/v1 then"
+        );
+        assert_eq!(
+            policy.printable("https://abc/d?e#f@gw.example.com"),
+            "https://gw.example.com"
+        );
     }
 }

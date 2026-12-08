@@ -15,9 +15,12 @@
 //! delta's context, so the rest of the chain is redacted there.
 //!
 //! `text` and `thinking` are scanned as decoded text. `partial_json` is a raw JSON
-//! fragment and is scanned as such (item 5); a match is widened so it never ends inside
-//! an escape sequence, and placeholders contain no quotes or backslashes, so the
-//! reassembled JSON stays valid.
+//! fragment and is scanned as such, through its escapes (item 5, [`super::escapes`]); a
+//! match is widened so it never starts or ends inside an escape sequence, an escape
+//! sequence cut off at the end of a delta is moved whole into the next one, and
+//! placeholders contain no quotes or backslashes, so the reassembled JSON stays valid.
+//! Context kept between deltas starts between escape sequences, so backslashes are read
+//! with the right parity.
 //!
 //! Events are released in the order they arrived: an event behind a held delta waits for
 //! it. The client is never delayed: it gets the provider's bytes as they come
@@ -25,7 +28,7 @@
 //! redacted by the take writer, one event at a time.
 
 use super::patterns::PatternSet;
-use super::{Placeholders, Token, tokens_in};
+use super::{Placeholders, Token, escapes, tokens_in};
 use crate::exchange::StreamEvent;
 use crate::stream::EventStage;
 use serde_json::Value;
@@ -150,16 +153,18 @@ impl RedactingStage {
                 if range.end <= start {
                     continue;
                 }
-                let s = range.start.max(start);
-                let (s, e) = if head.raw_json {
-                    widen_escapes(&hay, s, range.end, start)
-                } else {
-                    (s, range.end)
-                };
-                matches.push((s, e, ph.get(name, value)));
+                let mut span = range.start.max(start)..range.end;
+                if head.raw_json {
+                    span = escapes::widen(&hay, span);
+                    span.start = span.start.max(start);
+                }
+                matches.push((span.start, span.end, ph.get(name, value)));
             }
         }
         if matches.is_empty() {
+            if head.raw_json {
+                self.move_cut_off_escape(&mut head, context);
+            }
             self.context.insert(index, released(&head.text, context));
             return head;
         }
@@ -174,19 +179,45 @@ impl RedactingStage {
             overflow = e.saturating_sub(end);
         }
         text.push_str(&hay[copied..end]);
+        head.text = text;
         let next = if overflow > 0 {
             self.carry_overflow(index, &hay, end, overflow)
         } else {
-            released(&text, context)
+            if head.raw_json {
+                self.move_cut_off_escape(&mut head, context);
+            }
+            released(&head.text, context)
         };
         self.context.insert(index, next);
-        head.text = text;
         head
+    }
+
+    /// Moves an escape sequence cut off at the end of `head` to the front of the block's
+    /// next held delta, so no escape is split between two released deltas.
+    fn move_cut_off_escape(&mut self, head: &mut Slot, context: &str) {
+        let mut all = String::with_capacity(context.len() + head.text.len());
+        all.push_str(context);
+        all.push_str(&head.text);
+        let len = escapes::cut_off_tail(&all).min(head.text.len());
+        if len == 0 {
+            return;
+        }
+        let index = head.index;
+        let Some(next) = self
+            .queue
+            .iter_mut()
+            .find_map(|h| h.slot.as_mut().filter(|s| s.index == index))
+        else {
+            return;
+        };
+        let tail = head.text.split_off(head.text.len() - len);
+        next.text.insert_str(0, &tail);
+        *self.queued_bytes.entry(index).or_default() += len;
     }
 
     fn carry_overflow(&mut self, index: u64, hay: &str, end: usize, overflow: usize) -> Context {
         let cut = end + overflow;
-        let from = ceil_char(hay, cut.saturating_sub(self.window));
+        let from = escapes::boundary_after(hay, ceil_char(hay, cut.saturating_sub(self.window)));
         self.trim(index, overflow);
         Context::Carried(hay[from..cut].to_owned())
     }
@@ -286,6 +317,7 @@ fn released(text: &str, before: &str) -> Context {
     all.push_str(before);
     all.push_str(text);
     let from = ceil_char(&all, all.len().saturating_sub(RELEASED_CONTEXT_BYTES));
+    let from = escapes::boundary_after(&all, from);
     Context::Released(all[from..].to_owned())
 }
 
@@ -301,44 +333,6 @@ fn ceil_char(s: &str, mut i: usize) -> usize {
         i += 1;
     }
     i
-}
-
-const U_ESCAPE_LEN: usize = "uXXXX".len();
-
-fn widen_escapes(hay: &str, start: usize, end: usize, floor: usize) -> (usize, usize) {
-    let bytes = hay.as_bytes();
-    (
-        widen_start(bytes, start, floor),
-        widen_end(bytes, end).min(bytes.len()),
-    )
-}
-
-fn escaped(bytes: &[u8], i: usize) -> bool {
-    bytes[..i].iter().rev().take_while(|b| **b == b'\\').count() % 2 == 1
-}
-
-fn widen_start(bytes: &[u8], start: usize, floor: usize) -> usize {
-    if start > floor && escaped(bytes, start) {
-        start - 1
-    } else {
-        start
-    }
-}
-
-fn widen_end(bytes: &[u8], end: usize) -> usize {
-    if escaped(bytes, end) && end < bytes.len() {
-        return end + if bytes[end] == b'u' { U_ESCAPE_LEN } else { 1 };
-    }
-    for into in 1..U_ESCAPE_LEN {
-        if end > into
-            && bytes[end - into] == b'u'
-            && bytes[end - into - 1] == b'\\'
-            && !escaped(bytes, end - into - 1)
-        {
-            return end + U_ESCAPE_LEN - into;
-        }
-    }
-    end
 }
 
 #[cfg(test)]

@@ -15,6 +15,7 @@
 //!   [`normalize_json`] runs it with redaction alone.
 
 pub mod body;
+pub mod escapes;
 pub mod multipart;
 pub mod patterns;
 pub mod policy;
@@ -144,13 +145,21 @@ impl Placeholders {
         changed.then_some(out)
     }
 
-    /// Redacts every string (and object key) in `value`. Returns whether anything
-    /// changed.
+    /// Redacts every string (and object key) in `value`, and every number whose text
+    /// holds a match: it becomes a string with the placeholder in it (ADR 0005 item 3).
+    /// Returns whether anything changed.
     pub fn redact_json(&mut self, set: &PatternSet, value: &mut Value) -> bool {
         match value {
             Value::String(s) => match self.redact(set, s) {
                 Some(r) => {
                     *s = r;
+                    true
+                }
+                None => false,
+            },
+            Value::Number(n) => match self.redact(set, &n.to_string()) {
+                Some(r) => {
+                    *value = Value::String(r);
                     true
                 }
                 None => false,
@@ -325,5 +334,35 @@ mod tests {
                                  "<redacted:github-token:7>", "<redacted:github-token:7>"],
                            "z": "<redacted:github-token:4>"});
         assert_ne!(normalize_json(&set, incoming), normalize_json(&set, wrong));
+    }
+
+    #[test]
+    fn keys_after_escape_letters_in_decoded_strings_are_redacted() {
+        let set = set();
+        let mut ph = Placeholders::default();
+        let mut v = json!({"tool_result": format!(r#"{{"out":"a\n{GH}\tb\u0001{GH2}"}}"#)});
+        assert!(ph.redact_json(&set, &mut v));
+        assert_eq!(
+            v["tool_result"],
+            r#"{"out":"a\n<redacted:github-token:1>\tb\u0001<redacted:github-token:2>"}"#
+        );
+    }
+
+    #[test]
+    fn numbers_matching_a_pattern_become_placeholders_and_still_match() {
+        let set = PatternSet::new(
+            vec![Pattern::user("acct", "[0-9]{12}", None).unwrap()],
+            Vec::new(),
+        );
+        let real: Value = serde_json::from_str(r#"{"acct": 123456789012, "n": 1.5}"#).unwrap();
+        let mut recorded = real.clone();
+        assert!(Placeholders::default().redact_json(&set, &mut recorded));
+        assert_eq!(recorded, json!({"acct": "<redacted:acct:1>", "n": 1.5}));
+        assert_eq!(
+            normalize_json(&set, real),
+            normalize_json(&set, recorded.clone())
+        );
+        let other: Value = serde_json::from_str(r#"{"acct": 999999999999, "n": 1.5}"#).unwrap();
+        assert_eq!(normalize_json(&set, other), normalize_json(&set, recorded));
     }
 }

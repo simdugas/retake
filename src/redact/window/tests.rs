@@ -215,15 +215,6 @@ fn blocks_are_windowed_separately() {
     assert_eq!(pieces(&out, 1, "partial_json"), ["{\"a\":"]);
 }
 
-#[test]
-fn escape_widening() {
-    let hay = r#"ab\"cd\u00e9f"#;
-    assert_eq!(widen_escapes(hay, 3, 5, 0), (2, 5));
-    assert_eq!(widen_escapes(hay, 0, 3, 0), (0, 4));
-    assert_eq!(widen_escapes(hay, 0, 8, 0), (0, 12));
-    assert_eq!(widen_escapes(hay, 0, 2, 0), (0, 2));
-}
-
 const SLACK: &str = "xoxb-123456789012-1234567890123-AbCdEfGhIjKl";
 const GH: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
 
@@ -291,5 +282,60 @@ fn a_chain_of_overlaps_longer_than_the_window_is_redacted() {
         );
         let findings = crate::redact::scan::scan(&set(), as_take(&out).as_bytes()).unwrap();
         assert!(findings.is_empty(), "{findings:?}");
+    }
+}
+
+fn reassembled(set: PatternSet, fragments: &[&str]) -> String {
+    let mut events: Vec<_> = fragments.iter().map(|p| json_delta(0, p)).collect();
+    events.push(stop(0));
+    pieces(&run_with(set, events), 0, "partial_json").concat()
+}
+
+#[test]
+fn keys_after_a_json_escape_letter_are_caught_at_every_split() {
+    let set = || PatternSet::new(Vec::new(), SET.patterns().to_vec());
+    let aws = "AKIAIOSFODNN7EXAMPLE";
+    for (name, key) in [("github-token", GH), ("aws-access-key-id", aws)] {
+        for escape in ["\n", "\t", "\u{1}", "\""] {
+            let input = json!({"content": format!("line1{escape}{key}{escape}line3")}).to_string();
+            for i in 1..input.len() {
+                let parts = split(&input, &[i]);
+                let joined = reassembled(set(), &[&parts[0], &parts[1]]);
+                let parsed: Value = serde_json::from_str(&joined)
+                    .unwrap_or_else(|e| panic!("{name} {escape:?} split {i}: {e}: {joined}"));
+                assert_eq!(
+                    parsed["content"],
+                    format!("line1{escape}<redacted:{name}:1>{escape}line3"),
+                    "{escape:?} split {i}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_match_after_a_dangling_backslash_keeps_the_json_valid() {
+    let set = || {
+        PatternSet::new(
+            vec![Pattern::user("n", "n[0-9]{8}", None).unwrap()],
+            Vec::new(),
+        )
+    };
+    let joined = reassembled(set(), &[r#"{"a":"x\"#, r#"n12345678"}"#]);
+    let parsed: Value = serde_json::from_str(&joined).unwrap_or_else(|e| panic!("{e}: {joined}"));
+    assert!(
+        !parsed["a"].as_str().unwrap().contains("12345678"),
+        "{joined}"
+    );
+    let input = r#"{"a":"xAn12345678\n12345678"}"#;
+    for i in 1..input.len() {
+        let parts = split(input, &[i]);
+        let joined = reassembled(set(), &[&parts[0], &parts[1]]);
+        let parsed: Value =
+            serde_json::from_str(&joined).unwrap_or_else(|e| panic!("split {i}: {e}: {joined}"));
+        assert!(
+            !parsed["a"].as_str().unwrap().contains("12345678"),
+            "{joined}"
+        );
     }
 }

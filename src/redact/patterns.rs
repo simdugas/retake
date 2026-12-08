@@ -214,20 +214,26 @@ impl PatternSet {
 
     /// [`PatternSet::find`] for spans starting before `until`. A span starting before
     /// `until` still takes in the matches after `until` that overlap it.
+    ///
+    /// `hay` is scanned as it is and again with its JSON escapes blanked out
+    /// ([`super::escapes::shadow`], ADR 0005 item 5); the matches of both count.
     pub fn find_in(&self, hay: &str, from: usize, until: usize) -> Vec<Found> {
         let mut all = Vec::new();
-        for (index, p) in self.patterns.iter().enumerate() {
-            let mut at = from;
-            while at <= hay.len() {
-                let Some(m) = p.regex.find_at(hay, at) else {
-                    break;
-                };
-                all.push(Found {
-                    start: m.start(),
-                    end: m.end(),
-                    pattern: index,
-                });
-                at = m.end();
+        let shadow = super::escapes::shadow(hay);
+        for text in std::iter::once(hay).chain(shadow.as_deref()) {
+            for (index, p) in self.patterns.iter().enumerate() {
+                let mut at = from;
+                while at <= text.len() {
+                    let Some(m) = p.regex.find_at(text, at) else {
+                        break;
+                    };
+                    all.push(Found {
+                        start: m.start(),
+                        end: m.end(),
+                        pattern: index,
+                    });
+                    at = m.end();
+                }
             }
         }
         all.sort_by_key(|f| (f.start, std::cmp::Reverse(f.end), f.pattern));
