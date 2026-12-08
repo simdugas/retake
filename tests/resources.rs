@@ -43,38 +43,48 @@ fn stderr(out: &Output) -> String {
 }
 
 const PRELUDE: &str = r#"set -u
-t() { if [ -n "$1" ]; then echo "x-retake-test: $1"; else echo "x-no-test: 1"; fi; }
+test_header() {
+  test_id=$1
+  if [ -n "$test_id" ]; then echo "x-retake-test: $test_id"; else echo "x-no-test: 1"; fi
+}
 upload() {
-  echo "hello" > "$1.txt"
-  curl -sS --noproxy '*' -o "$1.json" -w '%{http_code}' -X POST "$ANTHROPIC_BASE_URL/v1/files" \
-    -H "$(t "$2")" -H 'x-api-key: sk-test' -H 'anthropic-version: 2023-06-01' \
-    -F "file=@$1.txt;type=text/plain" > "$1.status"
+  name=$1 test_id=$2
+  echo "hello" > "$name.txt"
+  curl -sS --noproxy '*' -o "$name.json" -w '%{http_code}' -X POST "$ANTHROPIC_BASE_URL/v1/files" \
+    -H "$(test_header "$test_id")" -H 'x-api-key: sk-test' -H 'anthropic-version: 2023-06-01' \
+    -F "file=@$name.txt;type=text/plain" > "$name.status"
 }
 delete() {
-  curl -sS --noproxy '*' -o "$1.json" -w '%{http_code}' -X DELETE "$ANTHROPIC_BASE_URL/v1/files/$3" \
-    -H "$(t "$2")" -H 'x-api-key: sk-test' -H 'anthropic-version: 2023-06-01' > "$1.status"
+  name=$1 test_id=$2 file_id=$3
+  curl -sS --noproxy '*' -o "$name.json" -w '%{http_code}' -X DELETE "$ANTHROPIC_BASE_URL/v1/files/$file_id" \
+    -H "$(test_header "$test_id")" -H 'x-api-key: sk-test' -H 'anthropic-version: 2023-06-01' > "$name.status"
 }
 batch() {
-  curl -sS --noproxy '*' -o "$1.json" -w '%{http_code}' -X POST "$ANTHROPIC_BASE_URL/v1/messages/batches" \
-    -H "$(t "$2")" -H 'x-api-key: sk-test' -H 'anthropic-version: 2023-06-01' \
-    -H 'content-type: application/json' --data-binary '{"requests":[]}' > "$1.status"
+  name=$1 test_id=$2
+  curl -sS --noproxy '*' -o "$name.json" -w '%{http_code}' -X POST "$ANTHROPIC_BASE_URL/v1/messages/batches" \
+    -H "$(test_header "$test_id")" -H 'x-api-key: sk-test' -H 'anthropic-version: 2023-06-01' \
+    -H 'content-type: application/json' --data-binary '{"requests":[]}' > "$name.status"
 }
 ask() {
-  curl -sS --noproxy '*' -o "$1.json" -w '%{http_code}' -X POST "$ANTHROPIC_BASE_URL/v1/messages" \
-    -H "$(t "$2")" -H 'x-api-key: sk-test' -H 'anthropic-version: 2023-06-01' \
+  name=$1 test_id=$2 prompt=$3
+  curl -sS --noproxy '*' -o "$name.json" -w '%{http_code}' -X POST "$ANTHROPIC_BASE_URL/v1/messages" \
+    -H "$(test_header "$test_id")" -H 'x-api-key: sk-test' -H 'anthropic-version: 2023-06-01' \
     -H 'content-type: application/json' \
-    --data-binary "{\"model\":\"m\",\"max_tokens\":8,\"messages\":[{\"role\":\"user\",\"content\":\"$3\"}]}" \
-    > "$1.status"
+    --data-binary "{\"model\":\"m\",\"max_tokens\":8,\"messages\":[{\"role\":\"user\",\"content\":\"$prompt\"}]}" \
+    > "$name.status"
 }
 ctl() {
-  curl -sS --noproxy '*' -o "$1.json" -w '%{http_code}' -X POST "$RETAKE_URL$2" \
+  name=$1 route=$2 body=$3
+  curl -sS --noproxy '*' -o "$name.json" -w '%{http_code}' -X POST "$RETAKE_URL$route" \
     -H "authorization: Bearer $RETAKE_TOKEN" -H 'content-type: application/json' \
-    --data-binary "$3" > "$1.status"
+    --data-binary "$body" > "$name.status"
 }
 hello() { curl -sS --noproxy '*' -o hello.json "$RETAKE_URL/_retake/hello" -H "authorization: Bearer $RETAKE_TOKEN"; }
-begin() { ctl "$1" /_retake/v1/test/begin "{\"id\":\"$2\"}"; }
-end() { ctl "$1" /_retake/v1/test/end "{\"id\":\"$2\",\"outcome\":\"$3\"}"; }
+begin() { name=$1 test_id=$2; ctl "$name" /_retake/v1/test/begin "{\"id\":\"$test_id\"}"; }
+end() { name=$1 test_id=$2 outcome=$3; ctl "$name" /_retake/v1/test/end "{\"id\":\"$test_id\",\"outcome\":\"$outcome\"}"; }
 "#;
+
+const UNSHAPED_FILE_ID: &str = "file_up";
 
 async fn provider() -> MockServer {
     let server = MockServer::start().await;
@@ -85,12 +95,12 @@ async fn provider() -> MockServer {
         .respond_with(move |_: &Request| {
             let i = uploads.fetch_add(1, Ordering::SeqCst) + 1;
             ResponseTemplate::new(200)
-                .set_body_json(json!({"id": format!("file_up{i}"), "type": "file"}))
+                .set_body_json(json!({"id": format!("{UNSHAPED_FILE_ID}{i}"), "type": "file"}))
         })
         .mount(&server)
         .await;
     Mock::given(method("DELETE"))
-        .and(path_regex("^/v1/files/file_up[0-9]+$"))
+        .and(path_regex(format!("^/v1/files/{UNSHAPED_FILE_ID}[0-9]+$")))
         .respond_with(|req: &Request| {
             let id = req.url.path().rsplit('/').next().unwrap().to_owned();
             ResponseTemplate::new(200).set_body_json(json!({"id": id, "type": "file_deleted"}))

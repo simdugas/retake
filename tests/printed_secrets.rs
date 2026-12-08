@@ -5,13 +5,17 @@ use std::process::{Command, Stdio};
 const KEY: &str = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ_-xyz";
 const GOOGLE: &str = "AIzaSyA1234567890abcdefghijklmnopqrstuv";
 
-#[test]
-fn upstream_url_secrets_stay_off_stderr_and_error_bodies() {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
+fn unbound_loopback_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
-        .port();
+        .port()
+}
+
+#[test]
+fn upstream_url_secrets_stay_off_stderr_and_error_bodies() {
+    let port = unbound_loopback_port();
     let upstream = format!("http://user:{KEY}@127.0.0.1:{port}");
     let dir = tempfile::tempdir().unwrap();
     let body = dir.path().join("body");

@@ -29,9 +29,9 @@ fn run(cmd: &mut Command) -> (Output, String) {
     (out, err)
 }
 
-struct Counter(AtomicU32);
+struct MessageIds(AtomicU32);
 
-impl Respond for Counter {
+impl Respond for MessageIds {
     fn respond(&self, _: &Request) -> ResponseTemplate {
         let n = self.0.fetch_add(1, Ordering::SeqCst);
         ResponseTemplate::new(200)
@@ -63,7 +63,7 @@ fn script(dir: &Path, prefix: &str, bodies: &[Value]) -> String {
 async fn record(dir: &Path, bodies: &[Value]) {
     let server = MockServer::start().await;
     Mock::given(wiremock::matchers::method("POST"))
-        .respond_with(Counter(AtomicU32::new(0)))
+        .respond_with(MessageIds(AtomicU32::new(0)))
         .mount(&server)
         .await;
     let (out, _) = run(retake()
@@ -93,6 +93,12 @@ const KEY2: &str = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
 const TOOLS_AB: &str = r#"[{"name": "a", "input_schema": {}}, {"name": "b", "input_schema": {}}]"#;
 
+struct Case {
+    name: &'static str,
+    recorded: Value,
+    sent: Value,
+}
+
 fn agent_turn(system: &str, tool_result: &str, tools: &str, text: &str) -> Value {
     json!({
         "model": "claude-test",
@@ -118,41 +124,62 @@ async fn built_ins_hide_run_to_run_noise_and_the_summary_counts_them() {
     let base = |system: &str, result: &str, tools: &str, text: &str| {
         agent_turn(system, result, tools, text)
     };
-    let recorded = [
-        base("Now: 2026-12-01T09:00:00Z", "ok", TOOLS_AB, "one"),
-        base(
-            "s",
-            r#"{"job": "123e4567-e89b-12d3-a456-426614174000", "state": "done"}"#,
-            TOOLS_AB,
-            "two",
-        ),
-        base("line 1\r\nline 2", "ok", TOOLS_AB, "three"),
-        base("s", "ok", TOOLS_AB, "four"),
-        base("s", "ok", TOOLS_AB, "five"),
-        base("s", "ok", TOOLS_AB, KEY1),
-        base("s", "ok", TOOLS_AB, KEY2),
+    let tools_ba = r#"[{"name": "b", "input_schema": {}}, {"name": "a", "input_schema": {}}]"#;
+    let cases = [
+        Case {
+            name: "timestamp in the system prompt",
+            recorded: base("Now: 2026-12-01T09:00:00Z", "ok", TOOLS_AB, "one"),
+            sent: base("Now: 2026-12-05T17:45:12Z", "ok", TOOLS_AB, "one"),
+        },
+        Case {
+            name: "per-run UUID in a reserialized JSON tool result",
+            recorded: base(
+                "s",
+                r#"{"job": "123e4567-e89b-12d3-a456-426614174000", "state": "done"}"#,
+                TOOLS_AB,
+                "two",
+            ),
+            sent: base(
+                "s",
+                r#"{"state":"done","job":"9f1c2d3e-0000-4abc-8def-0123456789ab"}"#,
+                TOOLS_AB,
+                "two",
+            ),
+        },
+        Case {
+            name: "Windows line endings",
+            recorded: base("line 1\r\nline 2", "ok", TOOLS_AB, "three"),
+            sent: base("line 1\nline 2", "ok", TOOLS_AB, "three"),
+        },
+        Case {
+            name: "tool definitions in another order",
+            recorded: base("s", "ok", TOOLS_AB, "four"),
+            sent: base("s", "ok", tools_ba, "four"),
+        },
+        Case {
+            name: "identical",
+            recorded: base("s", "ok", TOOLS_AB, "five"),
+            sent: base("s", "ok", TOOLS_AB, "five"),
+        },
+        Case {
+            name: "first secret: redaction only, so exact",
+            recorded: base("s", "ok", TOOLS_AB, KEY1),
+            sent: base("s", "ok", TOOLS_AB, KEY1),
+        },
+        Case {
+            name: "second secret: numbered :2 in the take, :1 in its request, still exact",
+            recorded: base("s", "ok", TOOLS_AB, KEY2),
+            sent: base("s", "ok", TOOLS_AB, KEY2),
+        },
     ];
+    let recorded: Vec<Value> = cases.iter().map(|c| c.recorded.clone()).collect();
     record(d, &recorded).await;
 
-    let tools_ba = r#"[{"name": "b", "input_schema": {}}, {"name": "a", "input_schema": {}}]"#;
-    let sent = [
-        base("Now: 2026-12-05T17:45:12Z", "ok", TOOLS_AB, "one"),
-        base(
-            "s",
-            r#"{"state":"done","job":"9f1c2d3e-0000-4abc-8def-0123456789ab"}"#,
-            TOOLS_AB,
-            "two",
-        ),
-        base("line 1\nline 2", "ok", TOOLS_AB, "three"),
-        base("s", "ok", tools_ba, "four"),
-        base("s", "ok", TOOLS_AB, "five"),
-        base("s", "ok", TOOLS_AB, KEY1),
-        base("s", "ok", TOOLS_AB, KEY2),
-    ];
+    let sent: Vec<Value> = cases.iter().map(|c| c.sent.clone()).collect();
     let (out, err) = replay(d, &sent, &["--verbose"]);
     assert!(out.status.success(), "{err}");
-    for i in 0..7 {
-        assert_eq!(served(d, i)["id"], format!("msg_{i}"));
+    for (i, case) in cases.iter().enumerate() {
+        assert_eq!(served(d, i)["id"], format!("msg_{i}"), "{}", case.name);
     }
     assert!(
         err.contains(

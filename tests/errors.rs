@@ -456,6 +456,7 @@ async fn drops_first_connection() -> (String, tokio::task::JoinHandle<()>) {
                 }
             }
             if std::mem::take(&mut first) {
+                drop(socket);
                 continue;
             }
             let body = r#"{"id":"msg_ok","content":[]}"#;

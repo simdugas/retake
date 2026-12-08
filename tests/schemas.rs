@@ -42,7 +42,9 @@ fn guide_toml_examples_match_the_toml_schema() {
         .collect();
     pages.sort();
     let mut blocks = Vec::new();
+    let mut pages_with_toml = Vec::new();
     for page in &pages {
+        let before = blocks.len();
         let mut current: Option<String> = None;
         for line in std::fs::read_to_string(page).unwrap().lines() {
             match (&mut current, line.trim_start()) {
@@ -58,8 +60,16 @@ fn guide_toml_examples_match_the_toml_schema() {
                 _ => {}
             }
         }
+        if blocks.len() > before {
+            pages_with_toml.push(page.clone());
+        }
     }
-    assert!(blocks.len() >= 3, "{blocks:?}");
+    for page in ["configuration.md", "normalization.md", "redaction.md"] {
+        assert!(
+            pages_with_toml.iter().any(|p: &PathBuf| p.ends_with(page)),
+            "{page} has no toml example: {pages_with_toml:?}"
+        );
+    }
     for block in &blocks {
         retake::config::Config::parse(block, None).unwrap();
         let table: toml::Table = toml::from_str(block).unwrap();

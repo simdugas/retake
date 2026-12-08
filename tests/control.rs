@@ -44,13 +44,14 @@ fn stderr(out: &Output) -> String {
 
 const PRELUDE: &str = r#"set -u
 ctl() {
+  name=$1 route=$2
   if [ $# -ge 3 ]; then
-    curl -sS --noproxy '*' -o "$1.json" -w '%{http_code}' -X POST "$RETAKE_URL$2" \
+    curl -sS --noproxy '*' -o "$name.json" -w '%{http_code}' -X POST "$RETAKE_URL$route" \
       -H "authorization: Bearer $RETAKE_TOKEN" -H 'content-type: application/json' \
-      --data-binary "$3" > "$1.status"
+      --data-binary "$3" > "$name.status"
   else
-    curl -sS --noproxy '*' -o "$1.json" -w '%{http_code}' "$RETAKE_URL$2" \
-      -H "authorization: Bearer $RETAKE_TOKEN" > "$1.status"
+    curl -sS --noproxy '*' -o "$name.json" -w '%{http_code}' "$RETAKE_URL$route" \
+      -H "authorization: Bearer $RETAKE_TOKEN" > "$name.status"
   fi
 }
 ask() {
@@ -62,8 +63,8 @@ ask() {
     --data-binary "{\"model\":\"m\",\"max_tokens\":8,\"messages\":[{\"role\":\"user\",\"content\":\"$turn\"}]}" \
     > "$name.status"
 }
-begin() { ctl "$1" /_retake/v1/test/begin "{\"id\":\"$2\"}"; }
-end() { ctl "$1" /_retake/v1/test/end "{\"id\":\"$2\",\"outcome\":\"$3\"}"; }
+begin() { name=$1 test_id=$2; ctl "$name" /_retake/v1/test/begin "{\"id\":\"$test_id\"}"; }
+end() { name=$1 test_id=$2 outcome=$3; ctl "$name" /_retake/v1/test/end "{\"id\":\"$test_id\",\"outcome\":\"$outcome\"}"; }
 "#;
 
 fn read(work: &Path, name: &str) -> (String, Value) {

@@ -9,8 +9,10 @@ fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+const DEC_7_2026_MIDNIGHT_UTC: u64 = 1_796_601_600;
+
 fn now() -> SystemTime {
-    UNIX_EPOCH + Duration::from_secs(1_796_601_600)
+    UNIX_EPOCH + Duration::from_secs(DEC_7_2026_MIDNIGHT_UTC)
 }
 
 fn show(dir: &Path, args: &[&str], options: Options) -> String {

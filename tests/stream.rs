@@ -19,6 +19,11 @@ enum Step {
     Sleep(Duration),
     Wait(Arc<Notify>),
     Abort,
+}
+
+#[derive(Clone)]
+enum Script {
+    Stream(Vec<Step>),
     Reply(u16, &'static str),
 }
 
@@ -44,10 +49,10 @@ impl Drop for SseUpstream {
 
 impl SseUpstream {
     async fn start(script: Vec<Step>) -> SseUpstream {
-        SseUpstream::start_many(vec![script]).await
+        SseUpstream::start_per_connection(vec![Script::Stream(script)]).await
     }
 
-    async fn start_many(scripts: Vec<Vec<Step>>) -> SseUpstream {
+    async fn start_per_connection(scripts: Vec<Script>) -> SseUpstream {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let uri = format!("http://{}", listener.local_addr().unwrap());
         let connections = Arc::new(AtomicUsize::new(0));
@@ -58,7 +63,7 @@ impl SseUpstream {
                     return;
                 };
                 let n = counter.fetch_add(1, Ordering::SeqCst);
-                let script = scripts[n.min(scripts.len() - 1)].clone();
+                let script = scripts.get(n).or(scripts.last()).unwrap().clone();
                 tokio::spawn(serve(socket, script));
             }
         });
@@ -74,7 +79,7 @@ impl SseUpstream {
     }
 }
 
-async fn serve(mut socket: TcpStream, script: Vec<Step>) {
+async fn serve(mut socket: TcpStream, script: Script) {
     socket.set_nodelay(true).unwrap();
     let mut buf = Vec::new();
     let head_end = loop {
@@ -99,23 +104,26 @@ async fn serve(mut socket: TcpStream, script: Vec<Step>) {
         buf.extend_from_slice(&chunk[..n]);
     }
 
-    if let [Step::Reply(status, body)] = script.as_slice() {
-        let reply = format!(
-            "HTTP/1.1 {status} Error\r\ncontent-type: application/json\r\n\
+    let steps = match script {
+        Script::Stream(steps) => steps,
+        Script::Reply(status, body) => {
+            let reply = format!(
+                "HTTP/1.1 {status} Error\r\ncontent-type: application/json\r\n\
              content-length: {}\r\nconnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        let _ = socket.write_all(reply.as_bytes()).await;
-        let _ = socket.shutdown().await;
-        return;
-    }
+                body.len()
+            );
+            let _ = socket.write_all(reply.as_bytes()).await;
+            let _ = socket.shutdown().await;
+            return;
+        }
+    };
     let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream; charset=utf-8\r\n\
                 request-id: req_stream\r\nx-internal-trace: abc\r\n\
                 transfer-encoding: chunked\r\nconnection: close\r\n\r\n";
     if socket.write_all(head.as_bytes()).await.is_err() {
         return;
     }
-    for step in script {
+    for step in steps {
         match step {
             Step::Send(bytes) => {
                 let mut chunk = format!("{:x}\r\n", bytes.len()).into_bytes();
@@ -128,7 +136,6 @@ async fn serve(mut socket: TcpStream, script: Vec<Step>) {
             Step::Sleep(d) => tokio::time::sleep(d).await,
             Step::Wait(gate) => gate.notified().await,
             Step::Abort => return,
-            Step::Reply(..) => unreachable!("only as the only step"),
         }
     }
     let _ = socket.write_all(b"0\r\n\r\n").await;
@@ -283,6 +290,9 @@ const BLOCK_STOP: &str =
 const MESSAGE_STOP: &str = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
 const OVERLOADED: &str = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n";
 
+const PAUSE_BEFORE_BLOCK_MS: u64 = 300;
+const PAUSE_BEFORE_DELTAS_MS: u64 = 200;
+
 #[tokio::test(flavor = "multi_thread")]
 async fn streams_through_unbuffered_and_records_events_with_offsets() {
     let dir = tempfile::tempdir().unwrap();
@@ -291,10 +301,10 @@ async fn streams_through_unbuffered_and_records_events_with_offsets() {
     let upstream = SseUpstream::start(vec![
         send(MESSAGE_START),
         Step::Wait(Arc::clone(&gate)),
-        sleep(300),
+        sleep(PAUSE_BEFORE_BLOCK_MS),
         send(BLOCK_START),
         send(PING),
-        sleep(200),
+        sleep(PAUSE_BEFORE_DELTAS_MS),
         send(DELTA_1),
         send(DELTA_2),
         send(BLOCK_STOP),
@@ -387,8 +397,11 @@ async fn streams_through_unbuffered_and_records_events_with_offsets() {
         .map(|e| e["offset_ms"].as_u64().unwrap())
         .collect();
     assert!(ms.windows(2).all(|w| w[0] <= w[1]), "{ms:?}");
-    assert!(ms[1] >= ms[0] + 300, "{ms:?}");
-    assert!(ms[3] >= ms[0] + 300 + 200, "{ms:?}");
+    assert!(ms[1] >= ms[0] + PAUSE_BEFORE_BLOCK_MS, "{ms:?}");
+    assert!(
+        ms[3] >= ms[0] + PAUSE_BEFORE_BLOCK_MS + PAUSE_BEFORE_DELTAS_MS,
+        "{ms:?}"
+    );
     let end = records(&lines, "stream_end");
     assert_eq!(end.len(), 1);
     assert_eq!(end[0]["outcome"], "complete");
@@ -678,9 +691,9 @@ async fn unfinished_streams_are_not_replayed() {
 async fn cut_off_stream_retried_successfully_is_dropped() {
     let dir = tempfile::tempdir().unwrap();
     let takes = dir.path().join("takes");
-    let upstream = SseUpstream::start_many(vec![
-        cut_off(),
-        vec![send(MESSAGE_START), send(MESSAGE_STOP)],
+    let upstream = SseUpstream::start_per_connection(vec![
+        Script::Stream(cut_off()),
+        Script::Stream(vec![send(MESSAGE_START), send(MESSAGE_STOP)]),
     ])
     .await;
     let (first, retry) = (dir.path().join("first.sse"), dir.path().join("retry.sse"));
@@ -816,9 +829,9 @@ async fn error_events_in_a_stream_are_classified_by_type() {
 async fn an_in_band_overload_retried_successfully_is_dropped() {
     let dir = tempfile::tempdir().unwrap();
     let takes = dir.path().join("takes");
-    let upstream = SseUpstream::start_many(vec![
-        vec![send(MESSAGE_START), send(OVERLOADED)],
-        vec![send(MESSAGE_START), send(MESSAGE_STOP)],
+    let upstream = SseUpstream::start_per_connection(vec![
+        Script::Stream(vec![send(MESSAGE_START), send(OVERLOADED)]),
+        Script::Stream(vec![send(MESSAGE_START), send(MESSAGE_STOP)]),
     ])
     .await;
     let (first, retry) = (dir.path().join("first.sse"), dir.path().join("retry.sse"));
@@ -844,12 +857,12 @@ async fn an_in_band_overload_does_not_resolve_an_earlier_529() {
     let dir = tempfile::tempdir().unwrap();
     let takes = dir.path().join("takes");
     let (first, retry) = (dir.path().join("first.sse"), dir.path().join("retry.sse"));
-    let upstream = SseUpstream::start_many(vec![
-        vec![Step::Reply(
+    let upstream = SseUpstream::start_per_connection(vec![
+        Script::Reply(
             529,
             r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
-        )],
-        vec![send(MESSAGE_START), send(OVERLOADED)],
+        ),
+        Script::Stream(vec![send(MESSAGE_START), send(OVERLOADED)]),
     ])
     .await;
     let script = stream_post(&first) + &stream_post(&retry);

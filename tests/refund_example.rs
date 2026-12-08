@@ -56,17 +56,8 @@ fn refund_example_replays_from_committed_take() {
         .lines()
         .find(|l| l.starts_with("retake: replayed "))
         .expect("replay summary line");
-    let prefix = "retake: replayed ";
-    let suffix = format!(
-        " exchange(s) from {}",
-        takes_dir.join("_main.take").display()
-    );
     assert!(
-        summary_line.starts_with(prefix)
-            && summary_line.ends_with(&suffix)
-            && summary_line[prefix.len()..summary_line.len() - suffix.len()]
-                .parse::<usize>()
-                .is_ok(),
+        replayed_count(summary_line, &takes_dir.join("_main.take")).is_some(),
         "every exchange replayed, none unmatched or exhausted: {summary_line}"
     );
     assert!(
@@ -77,4 +68,12 @@ fn refund_example_replays_from_committed_take() {
         stdout.contains("order 100 refunded 4000 cents"),
         "the agent refunded half of the order"
     );
+}
+
+fn replayed_count(summary_line: &str, take: &std::path::Path) -> Option<usize> {
+    summary_line
+        .strip_prefix("retake: replayed ")?
+        .strip_suffix(&format!(" exchange(s) from {}", take.display()))?
+        .parse()
+        .ok()
 }

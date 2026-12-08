@@ -73,38 +73,54 @@ fn takes_under(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn example_takes_dirs() -> Vec<(PathBuf, &'static str)> {
+struct ExampleTakes {
+    example: PathBuf,
+    takes_dir: &'static str,
+}
+
+fn counted_takes(dir: &Path) -> usize {
+    takes_under(dir)
+        .iter()
+        .filter(|p| !p.ends_with("_resource.take"))
+        .count()
+}
+
+fn example_takes_dirs() -> Vec<ExampleTakes> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(root().join("examples")).unwrap() {
         let example = entry.unwrap().path();
         if !example.is_dir() {
             continue;
         }
-        let takes = if example.join("takes").is_dir() {
+        let takes_dir = if example.join("takes").is_dir() {
             "takes"
         } else {
             "."
         };
-        if !takes_under(&example.join(takes)).is_empty() {
-            out.push((example, takes));
+        if !takes_under(&example.join(takes_dir)).is_empty() {
+            out.push(ExampleTakes { example, takes_dir });
         }
     }
-    out.sort();
+    out.sort_by(|a, b| a.example.cmp(&b.example));
     out
 }
 
 #[test]
 fn check_passes_on_the_committed_examples() {
     let dirs = example_takes_dirs();
-    let names: Vec<_> = dirs.iter().map(|(e, _)| e.file_name().unwrap()).collect();
+    let names: Vec<_> = dirs
+        .iter()
+        .map(|d| d.example.file_name().unwrap())
+        .collect();
     for expected in ["pytest_refund", "refund", "refund_stream"] {
         assert!(names.iter().any(|n| *n == expected), "{names:?}");
     }
-    for (example, takes) in &dirs {
-        let count = takes_under(&example.join(takes))
-            .iter()
-            .filter(|p| !p.ends_with("_resource.take"))
-            .count();
+    for ExampleTakes {
+        example,
+        takes_dir: takes,
+    } in &dirs
+    {
+        let count = counted_takes(&example.join(takes));
         let out = run(retake(example).args(["check", "--takes-dir", takes]));
         assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
         let text = stdout(&out);
@@ -319,10 +335,7 @@ fn ls_lists_the_committed_examples() {
     assert_eq!(out.status.code(), Some(0));
     let listing = json_output(&out, retake::schema::ls_v1());
     let takes = listing["takes"].as_array().unwrap();
-    let on_disk = takes_under(&root().join("examples"))
-        .iter()
-        .filter(|p| !p.ends_with("_resource.take"))
-        .count();
+    let on_disk = counted_takes(&root().join("examples"));
     assert_eq!(takes.len(), on_disk);
     let streamed = takes
         .iter()

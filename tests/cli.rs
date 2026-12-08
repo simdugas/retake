@@ -47,7 +47,7 @@ fn messages_body(turn: &str) -> String {
     .to_string()
 }
 
-fn post(body: &str, out: &Path) -> String {
+fn curl_post_script(body: &str, out: &Path) -> String {
     format!(
         "curl -sS --noproxy '*' -o '{out}' -w '%{{http_code}}' -X POST \"$ANTHROPIC_BASE_URL/v1/messages\" \
          -H 'x-api-key: {API_KEY}' -H 'authorization: Bearer tok-SECRET' -H 'cookie: session=SECRET' \
@@ -109,7 +109,8 @@ async fn record_then_replay_with_upstream_stopped() {
 
     let upstream = mock_upstream().await;
     let (r1, r2) = (dir.path().join("rec1.json"), dir.path().join("rec2.json"));
-    let script = post(&messages_body("turn 1"), &r1) + &post(&messages_body("turn 2"), &r2);
+    let script = curl_post_script(&messages_body("turn 1"), &r1)
+        + &curl_post_script(&messages_body("turn 2"), &r2);
     let out = run(retake().args(["record", "--takes-dir"]).arg(&takes).args([
         "--record-anthropic-url",
         &upstream.uri(),
@@ -169,7 +170,8 @@ async fn record_then_replay_with_upstream_stopped() {
         .mount(&tripwire)
         .await;
     let (p1, p2) = (dir.path().join("rep1.json"), dir.path().join("rep2.json"));
-    let script = post(&messages_body("turn 2"), &p2) + &post(&messages_body("turn 1"), &p1);
+    let script = curl_post_script(&messages_body("turn 2"), &p2)
+        + &curl_post_script(&messages_body("turn 1"), &p1);
     let out = run(retake()
         .args(["replay", "--takes-dir"])
         .arg(&takes)
@@ -197,7 +199,7 @@ async fn record_one(takes: &Path, work: &Path) {
         )
         .mount(&upstream)
         .await;
-    let script = post(&messages_body("turn 1"), &work.join("seed.json"));
+    let script = curl_post_script(&messages_body("turn 1"), &work.join("seed.json"));
     let out = run(retake()
         .args(["record", "--yes", "--takes-dir"])
         .arg(takes)
@@ -213,7 +215,7 @@ async fn replay_without_match_returns_provider_style_400() {
     record_one(&takes, dir.path()).await;
 
     let out_file = dir.path().join("miss.json");
-    let script = post(&messages_body("turn 1, but different"), &out_file);
+    let script = curl_post_script(&messages_body("turn 1, but different"), &out_file);
     let out = run(retake()
         .args(["replay", "--takes-dir"])
         .arg(&takes)
@@ -246,7 +248,8 @@ async fn replay_exhausted_fails_the_run() {
     record_one(&takes, dir.path()).await;
 
     let (a, b) = (dir.path().join("a.json"), dir.path().join("b.json"));
-    let script = post(&messages_body("turn 1"), &a) + &post(&messages_body("turn 1"), &b);
+    let script = curl_post_script(&messages_body("turn 1"), &a)
+        + &curl_post_script(&messages_body("turn 1"), &b);
     let out = run(retake()
         .args(["replay", "--takes-dir"])
         .arg(&takes)
@@ -287,7 +290,7 @@ async fn inherited_anthropic_base_url_is_the_record_destination() {
         .await;
 
     let out_file = dir.path().join("out.json");
-    let script = post(&messages_body("turn 1"), &out_file);
+    let script = curl_post_script(&messages_body("turn 1"), &out_file);
     let out = run(retake()
         .args(["record", "--takes-dir"])
         .arg(dir.path().join("takes"))
@@ -512,7 +515,7 @@ async fn replay_reports_a_different_api_version_as_stale() {
     let dir = tempfile::tempdir().unwrap();
     let takes = dir.path().join("takes");
     record_one(&takes, dir.path()).await;
-    let script = post(&messages_body("turn 1"), &dir.path().join("r.json")).replace(
+    let script = curl_post_script(&messages_body("turn 1"), &dir.path().join("r.json")).replace(
         "anthropic-version: 2023-06-01",
         "anthropic-version: 2026-10-21",
     );
