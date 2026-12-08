@@ -75,7 +75,8 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
    its `.partial` is kept for debugging like any leftover (item 5), unless the final
    redaction scan found a secret in it (ADR 0005 #8), in which case it is deleted. The
    kept `.partial`'s header is rewritten with an optional `refused` field holding the
-   reason (redacted, then covered by the final scan); a `.partial` that cannot be marked is
+   reason (redacted, then covered by the final scan), even when the resources it created
+   cannot be saved to `_resource.take` (item 9); a `.partial` that cannot be marked is
    deleted rather than left looking like a crash's leftover. `retake finalize` never
    finalizes a marked `.partial`: a refused `_session.take.partial` makes it finalize
    nothing and exit 1, and other refused leftovers are listed as refused. Leftovers

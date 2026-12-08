@@ -690,7 +690,7 @@ impl Takes {
                     // Decision D4: the `.partial` is kept for debugging.
                     let kept = match writer.keep(&reasons) {
                         Ok(l) => l.describe(),
-                        Err(e) => format!("its .partial could not be kept: {e:#}"),
+                        Err(e) => format!("{e:#}"),
                     };
                     let mut result = format!("recording refused; previous take kept; {kept}");
                     for line in &verdict.dropped {

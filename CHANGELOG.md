@@ -101,7 +101,8 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
   take stays, the new one is kept as a `.partial` file for debugging, the test fails, and
   the run exits non-zero. Before, the test passed.
 - `retake finalize` no longer turns a refused recording into a take. A refused
-  recording's `.partial` file now says why in its first line; `retake finalize` refuses a
+  recording's `.partial` file now says why in its first line, even when the resources the
+  recording created could not be saved to `_resource.take`; `retake finalize` refuses a
   refused `_session.take.partial` and leaves the previous takes unchanged, and
   `retake check` shows the reason. A run that crashed still finalizes.
 - Two tests that began at the same moment (with `pytest-xdist`, for example) could share

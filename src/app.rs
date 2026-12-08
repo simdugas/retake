@@ -498,8 +498,11 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
         }
     }
     if let Err(e) = finished {
-        let action = if refused { "keep" } else { "finish" };
-        eprintln!("retake: could not {action} {}: {e:#}", path.display());
+        if refused {
+            eprintln!("retake: {}: {e:#}", path.display());
+        } else {
+            eprintln!("retake: could not finish {}: {e:#}", path.display());
+        }
         failed = true;
     }
     Ok(fail_if(code, failed))

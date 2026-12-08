@@ -995,50 +995,12 @@ impl TakeWriter for JsonlTakeWriter {
         stashed
     }
 
-    fn keep(mut self: Box<Self>, reason: &str) -> anyhow::Result<Leftover> {
-        self.stash_resources()?;
-        // A failed flush (e.g. after a failed write) still keeps what reached the disk.
-        let flushed = self
-            .out
-            .flush()
-            .and_then(|()| self.out.get_ref().sync_all());
-        let reason = {
-            let policy = Arc::clone(&self.policy);
-            policy.text(reason, &mut self.placeholders())
-        };
-        let JsonlTakeWriter {
-            partial,
-            out,
-            policy,
-            ..
-        } = *self;
-        drop(out);
-        // Unmarked, it would look like a crash's leftover, which `retake finalize`
-        // completes; better gone than finalizable.
-        if let Err(e) = flushed
-            .map_err(anyhow::Error::from)
-            .and_then(|()| mark_refused(&partial, &reason))
-        {
-            std::fs::remove_file(&partial)
-                .with_context(|| format!("cannot remove {}", partial.display()))?;
-            return Ok(Leftover::Deleted(format!(
-                "it could not be marked as refused ({e:#}), so it was deleted"
-            )));
-        }
-        let file =
-            File::open(&partial).with_context(|| format!("cannot reread {}", partial.display()))?;
-        let findings = crate::redact::scan::scan(&policy.patterns, BufReader::new(file))?;
-        if findings.is_empty() {
-            return Ok(Leftover::Kept(partial));
-        }
-        std::fs::remove_file(&partial)
-            .with_context(|| format!("cannot remove {}", partial.display()))?;
-        Ok(Leftover::Deleted(format!(
-            "the final secret scan found {} match(es) the redaction missed ({}), so it was \
-             deleted",
-            findings.len(),
-            findings.join(", ")
-        )))
+    fn keep(self: Box<Self>, reason: &str) -> anyhow::Result<Leftover> {
+        let stashed = self.stash_resources();
+        let leftover = self
+            .keep_marked(reason)
+            .context("its .partial could not be kept")?;
+        stashed.map(|()| leftover)
     }
 
     fn exchanges(&self) -> usize {
@@ -1052,7 +1014,7 @@ impl TakeWriter for JsonlTakeWriter {
         if let Some(e) = self.write_error.clone() {
             let left = match self.keep(&format!("a write failed: {e}")) {
                 Ok(l) => l.describe(),
-                Err(k) => format!("its .partial could not be kept: {k:#}"),
+                Err(k) => format!("{k:#}"),
             };
             bail!(
                 "a write failed ({e}); the recording was refused and the previous take kept; {left}"
@@ -1089,6 +1051,41 @@ impl TakeWriter for JsonlTakeWriter {
 }
 
 impl JsonlTakeWriter {
+    fn keep_marked(mut self: Box<Self>, reason: &str) -> anyhow::Result<Leftover> {
+        let flushed = self
+            .out
+            .flush()
+            .and_then(|()| self.out.get_ref().sync_all());
+        let reason = {
+            let policy = Arc::clone(&self.policy);
+            policy.text(reason, &mut self.placeholders())
+        };
+        let JsonlTakeWriter {
+            partial,
+            out,
+            policy,
+            ..
+        } = *self;
+        drop(out);
+        if let Some(deleted) = mark_refused_or_remove(&partial, flushed, &reason)? {
+            return Ok(deleted);
+        }
+        let file =
+            File::open(&partial).with_context(|| format!("cannot reread {}", partial.display()))?;
+        let findings = crate::redact::scan::scan(&policy.patterns, BufReader::new(file))?;
+        if findings.is_empty() {
+            return Ok(Leftover::Kept(partial));
+        }
+        std::fs::remove_file(&partial)
+            .with_context(|| format!("cannot remove {}", partial.display()))?;
+        Ok(Leftover::Deleted(format!(
+            "the final secret scan found {} match(es) the redaction missed ({}), so it was \
+             deleted",
+            findings.len(),
+            findings.join(", ")
+        )))
+    }
+
     /// The final secret scan (ADR 0005 item 8) over the `.partial` as written so far.
     fn final_scan(&self) -> anyhow::Result<Vec<String>> {
         let file = File::open(&self.partial)
@@ -1163,6 +1160,24 @@ fn mark_refused(partial: &Path, reason: &str) -> anyhow::Result<()> {
         .and_then(|()| file.sync_all())
         .with_context(|| format!("cannot write {}", tmp.display()))?;
     std::fs::rename(&tmp, partial).with_context(|| format!("cannot replace {}", partial.display()))
+}
+
+fn mark_refused_or_remove(
+    partial: &Path,
+    flushed: std::io::Result<()>,
+    reason: &str,
+) -> anyhow::Result<Option<Leftover>> {
+    let Err(e) = flushed
+        .map_err(anyhow::Error::from)
+        .and_then(|()| mark_refused(partial, reason))
+    else {
+        return Ok(None);
+    };
+    std::fs::remove_file(partial)
+        .with_context(|| format!("cannot remove {}", partial.display()))?;
+    Ok(Some(Leftover::Deleted(format!(
+        "it could not be marked as refused ({e:#}), so it was deleted"
+    ))))
 }
 
 /// Why the recording at `partial` (a `.partial` file) was refused, if its header says it
@@ -2571,6 +2586,28 @@ mod tests {
             got,
             [("file_a", Some("a.take")), ("file_c", Some("c.take"))]
         );
+    }
+
+    #[test]
+    fn a_refused_partial_is_marked_when_its_resources_cannot_be_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JsonlTakeStore::default().with_takes_dir(dir.path());
+        std::fs::create_dir(dir.path().join(crate::resource::RESOURCE_TAKE)).unwrap();
+        let path = dir.path().join(crate::control::SESSION_TAKE);
+        let mut w = store.create(&path, &header(SystemTime::now())).unwrap();
+        let e = w.append(&exchange(0)).unwrap();
+        w.resource(e, &detected("file_a", Action::Created)).unwrap();
+
+        let err = format!("{:#}", w.keep("account error: #0 (401)").unwrap_err());
+        let partial = with_suffix(&path, ".partial");
+        assert!(err.starts_with("cannot save its resources"), "{err}");
+        assert_eq!(
+            refused(&partial).unwrap().as_deref(),
+            Some("account error: #0 (401)")
+        );
+        let outcome = crate::finalize::from_disk(&store, dir.path()).unwrap();
+        assert!(outcome.failed, "{:?}", outcome.lines);
+        assert!(!path.exists(), "never finalized");
     }
 
     #[test]
