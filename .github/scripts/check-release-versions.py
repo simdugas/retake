@@ -2,13 +2,16 @@
 
 retake-cli takes its version from Cargo.toml (maturin); pytest-retake states its own and
 pins retake-cli to it. With a tag argument (`v0.1.0`), also checks the tag names that
-version and that CHANGELOG.md has a section for it.
+version, that CHANGELOG.md has a section for it, and that no changelog fragment is left in
+changelog.d/ (ADR 0016 item 5): their entries would be missing from the release notes.
 """
 
 import re
 import sys
 import tomllib
 from pathlib import Path
+
+from changelog import fragment_paths
 
 root = Path(__file__).resolve().parents[2]
 crate = tomllib.loads((root / "Cargo.toml").read_text())["package"]["version"]
@@ -28,6 +31,12 @@ if len(sys.argv) > 1:
     changelog = (root / "CHANGELOG.md").read_text()
     if not re.search(rf"^## \[{re.escape(crate)}\]", changelog, re.M):
         errors.append(f"CHANGELOG.md has no '## [{crate}]' section for the release notes")
+    left = [p.name for p in fragment_paths(root)]
+    if left:
+        errors.append(
+            f"changelog.d/ still holds {', '.join(left)}: run "
+            "`python3 .github/scripts/changelog.py assemble` before the release"
+        )
 for e in errors:
     print(f"error: {e}", file=sys.stderr)
 if errors:

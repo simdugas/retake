@@ -12,9 +12,24 @@ cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test
 python3 .github/scripts/check-escape-hatches.py
+python3 .github/scripts/changelog.py check
 cd python/pytest-retake
-uv run ruff check . ../../examples/pytest_refund ../../examples/pytest_docs
+uv run ruff check . ../../examples/pytest_refund ../../examples/pytest_docs \
+  ../../.github/scripts/changelog.py ../../.github/scripts/test_changelog.py
 ```
+
+## Changelog and decision log
+
+Never edit `CHANGELOG.md` or append to `docs/adr/decision-log.md`: every pull request
+would conflict with every other one ([ADR 0016](docs/adr/0016-merging-pull-requests.md)).
+
+- A user-visible change adds `changelog.d/<short-slug>.md`: one heading (`### Added`,
+  `### Changed`, `### Deprecated`, `### Removed`, `### Fixed` or `### Security`), a blank
+  line, then the entry's bullets. One fragment per section; see
+  [changelog.d/README.md](changelog.d/README.md).
+- A new round of decisions is a new file, `docs/adr/decisions/YYYY-MM-DD-<slug>.md`, with
+  the decision log's heading and table, and row IDs with a prefix no earlier round uses;
+  see [docs/adr/decisions/README.md](docs/adr/decisions/README.md).
 
 ## Comments
 

@@ -129,8 +129,10 @@ jobs:
 
       - name: Lint
         run: |
-          uv run ruff check . ../../examples/pytest_refund ../../examples/pytest_docs
-          uv run ruff format --check . ../../examples/pytest_refund ../../examples/pytest_docs
+          set -- . ../../examples/pytest_refund ../../examples/pytest_docs \
+            ../../.github/scripts/changelog.py ../../.github/scripts/test_changelog.py
+          uv run ruff check "$@"
+          uv run ruff format --check "$@"
 
       # Unit tests, and end-to-end runs against a local mock upstream (no API key).
       - name: Test
@@ -224,6 +226,21 @@ jobs:
 
       - name: Check for escape hatches
         run: python3 .github/scripts/check-escape-hatches.py
+
+  # Changelog fragments in changelog.d/ are well-formed (ADR 0016 item 5), and the script
+  # that checks and assembles them passes its tests.
+  changelog:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check fragments
+        run: python3 .github/scripts/changelog.py check
+
+      - name: Test the script
+        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
 
   # Lints every Markdown file with rumdl (.rumdl.toml); `rumdl fmt` fixes most findings.
   # Uses a checksum-verified rumdl release.

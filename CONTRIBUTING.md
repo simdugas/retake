@@ -37,6 +37,7 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 python3 .github/scripts/check-escape-hatches.py   # comment rules in AGENTS.md
+python3 .github/scripts/changelog.py check        # changelog fragments
 
 cd python/pytest-retake
 uv run ruff check . && uv run ruff format --check .
@@ -102,8 +103,11 @@ the code.
 
 - Keep commits small and focused; each commit should build and pass the tests on its own.
 - Describe what changed and why, and link the ADR or issue it relates to.
-- Add an entry under `Unreleased` in [`CHANGELOG.md`](CHANGELOG.md) for user-visible
-  changes.
+- For a user-visible change, add a changelog fragment, `changelog.d/<short-slug>.md`,
+  instead of editing [`CHANGELOG.md`](CHANGELOG.md): a section heading (`### Added`,
+  `### Changed`, `### Deprecated`, `### Removed`, `### Fixed` or `### Security`), a blank
+  line, and the entry's bullets ([`changelog.d/README.md`](changelog.d/README.md)).
+  `python3 .github/scripts/changelog.py check` checks it, as CI does.
 - A new round of design decisions goes in a new file in
   [`docs/adr/decisions/`](docs/adr/decisions/README.md), not at the end of
   `decision-log.md`.
@@ -124,8 +128,11 @@ Maintainers only. Retake, `retake-cli` and `pytest-retake` share one version
 
 1. Set the version in `Cargo.toml` and in `python/pytest-retake/pyproject.toml` (its
    `version` and its `retake-cli==` dependency); `retake-cli` takes the crate's version.
-2. Rename `## [Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD`; that section
-   becomes the release notes.
+2. Run `python3 .github/scripts/changelog.py assemble`, which moves the fragments in
+   `changelog.d/` into `## [Unreleased]` in `CHANGELOG.md` and deletes them; read the
+   result. Then rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`; that section
+   becomes the release notes. Commit both and merge them before tagging: the Release
+   workflow refuses a tag while fragments remain.
 3. Run the Release workflow by hand (a dry run that publishes nothing) and check it
    passes.
 4. Push the tag `vX.Y.Z`. The Release workflow builds everything, then, after a reviewer
