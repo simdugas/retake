@@ -1,6 +1,6 @@
 [project]
 name = "pytest-retake"
-version = "0.1.0"
+version = "0.2.0"
 description = "pytest plugin for Retake: one recorded take per test, replayed deterministically"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
@@ -8,7 +8,7 @@ license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 requires-python = ">=3.10"
 # retake-cli bundles the `retake` binary, so installing the plugin needs no Rust. It shares
 # this package's version and is released with it (ADR 0013 items 1 and 3).
-dependencies = ["pytest>=7.0", "retake-cli==0.1.0"]
+dependencies = ["pytest>=7.0", "retake-cli==0.2.0"]
 classifiers = [
     "Framework :: Pytest",
     "Topic :: Software Development :: Testing",
