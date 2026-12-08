@@ -54,3 +54,6 @@ style = "backtick"
 # mdBook's SUMMARY.md uses `# Part title` headings to split the table of contents into
 # parts, so it has several level-1 headings by design.
 "docs/guide/src/SUMMARY.md" = ["MD025"]
+# A changelog fragment is one `### Section` heading and its entry, moved into CHANGELOG.md
+# at release time (changelog.d/README.md), so it does not start with a level-1 heading.
+"changelog.d/*.md" = ["MD041"]
