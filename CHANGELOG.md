@@ -88,6 +88,26 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
 - Resource records with an empty `provider`, `kind` or `id` are refused when a take is
   read or written in release builds too, as the take schema requires; `retake reap`
   skips them.
+- A take whose tool result nested JSON inside strings many levels deep made replay (and
+  `retake check`) overflow the stack and abort. Embedded JSON is now parsed at most 4
+  strings deep and within 128 nested arrays and objects; deeper strings compare as text.
+- Replay decided whether a take was shared, and which `tests`-scoped rules applied, from
+  the take's own header. A test's take whose header said `_session` let the test pass
+  with recorded calls it never made. The take the run opened now decides; a take whose
+  header says it is the other kind is refused, and `retake check` reports a `_main.take`
+  or `_session.take` whose header names something else. A test's take recorded under
+  another test ID is replayed with a warning.
+- Text in a request that looked like a placeholder (`delete <UUID_1>`) matched a recorded
+  request with a real UUID there, and private-use characters U+E000 to U+E006 in a
+  request could act as the matcher's internal markers (for example, a numeric tolerance
+  no rule configured). Both are now compared as plain text.
+- A `resource` record with an empty or very short ID made every test take a dependent of
+  `_session.take`. IDs under 8 characters are now ignored.
+- `--inflight-timeout` accepted any number of seconds, and a huge value wrapped around in
+  `hello`'s `inflight_timeout_ms`, so the plugin timed out `test/end` almost at once. It is
+  now at most 86400 (a day).
+- A test whose `test/end` was still waiting for its requests when the run stopped had no
+  result and was not reported. It is now listed as unfinished and fails the run.
 - A `retake.toml` redact pattern that matches an empty string only in context, such as
   `regex = '\b'` or `'^'`, was accepted, and the proxy then hung on the first request
   that contained a word. Such a pattern is now refused when the file loads, like one

@@ -1,5 +1,6 @@
 //! Command-line interface.
 
+use crate::control::MAX_INFLIGHT_TIMEOUT_SECS;
 use crate::stream::Pacing;
 use clap::{Args, Parser, Subcommand};
 use std::ffi::OsString;
@@ -323,12 +324,13 @@ pub struct CommonArgs {
     pub config: Option<PathBuf>,
 
     /// How long the end of a test waits for that test's requests still in flight before
-    /// dropping them (test-runner plugins only).
+    /// dropping them (test-runner plugins only), at most a day.
     #[arg(
         long,
         env = "RETAKE_INFLIGHT_TIMEOUT",
         default_value = "120",
-        value_name = "SECONDS"
+        value_name = "SECONDS",
+        value_parser = clap::value_parser!(u64).range(..=MAX_INFLIGHT_TIMEOUT_SECS)
     )]
     pub inflight_timeout: u64,
 
@@ -412,6 +414,28 @@ mod tests {
             "{tiny}"
         );
         assert!(Cli::try_parse_from(["retake", "record", "--pacing", "4", "--", "true"]).is_err());
+    }
+
+    #[test]
+    fn inflight_timeout_is_at_most_a_day() {
+        let timeout = |value: &str| {
+            let cli = Cli::try_parse_from([
+                "retake",
+                "replay",
+                "--inflight-timeout",
+                value,
+                "--",
+                "true",
+            ])?;
+            let Command::Replay(args) = cli.command else {
+                panic!("expected replay")
+            };
+            Ok::<_, clap::Error>(args.common.inflight_timeout)
+        };
+        assert_eq!(timeout("0").unwrap(), 0);
+        assert_eq!(timeout("86400").unwrap(), 86_400);
+        assert!(timeout("86401").is_err());
+        assert!(timeout("18446744073709552").is_err());
     }
 
     #[test]

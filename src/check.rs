@@ -19,15 +19,18 @@
 //! stale by Retake version (ADR 0010 item 4). Errors make it exit 1; warnings do not, unless `--fail-on-stale` applies to
 //! a stale take.
 
+use crate::app::MAIN_TAKE;
+use crate::control::SESSION_TAKE;
 use crate::errors::ErrorClass;
 use crate::exchange::ResponseBody;
 use crate::leftovers::{PARTIAL_SUFFIX, files_ending};
+use crate::matcher::Role;
 use crate::matcher::content::ContentMatcher;
 use crate::redact::policy::Policy;
 use crate::take::blobs::BlobDir;
 use crate::take::format::{self, Readable};
 use crate::take::jsonl;
-use crate::take::{Take, TestOutcome};
+use crate::take::{SESSION_TEST_ID, Take, TestOutcome};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -305,9 +308,24 @@ fn check_take(path: &Path, policy: &Arc<Policy>, blobs: &BlobDir, findings: &mut
     for problem in check_blobs(blobs, &take) {
         add(None, Severity::Error, "blob", problem);
     }
+    // ADR 0007 item 9: replay matches `_main.take` and `_session.take` as shared takes
+    // whatever their header says; other takes as the test that opens them.
+    let role = match (
+        path.file_name().and_then(|n| n.to_str()),
+        &take.header.test_id,
+    ) {
+        (Some(MAIN_TAKE), _) => Role::Main,
+        (Some(SESSION_TAKE), _) => Role::Session,
+        (_, None) => Role::Main,
+        (_, Some(id)) if id == SESSION_TEST_ID => Role::Session,
+        (_, Some(id)) => Role::Test(id.clone()),
+    };
+    if let Err(e) = role.check(&take.header) {
+        return add(None, Severity::Error, "structure", format!("{e:#}"));
+    }
     // ADR 0008 item 16: the rules of the current retake.toml must not make two different
     // recordings indistinguishable.
-    if let Err(e) = ContentMatcher::with_policy(take, Arc::clone(policy)) {
+    if let Err(e) = ContentMatcher::with_policy(take, &role, Arc::clone(policy)) {
         add(None, Severity::Error, "guard", format!("{e:#}"));
     }
 }

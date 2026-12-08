@@ -25,7 +25,7 @@
 //! so a match that differs only in redacted values is exact.
 
 use super::pipeline::{self, Pipeline, RuleId};
-use super::{MatchStats, Matched, Matcher, MatcherReport, NoMatch, NoMatchKind};
+use super::{MatchStats, Matched, Matcher, MatcherReport, NoMatch, NoMatchKind, Role};
 use crate::exchange::{Exchange, Headers, Request, Response, ResponseBody};
 use crate::redact::body::MediaRange;
 use crate::redact::policy::Policy;
@@ -247,22 +247,31 @@ impl ContentMatcher {
     /// A [`crate::matcher::MatcherCtor`] matching with `policy`'s redaction patterns and
     /// normalization rules. Refuses a take the rules make ambiguous (ADR 0008 item 16).
     pub fn ctor(policy: Arc<Policy>) -> crate::matcher::MatcherCtor {
-        Arc::new(move |take| {
-            Ok(
-                Box::new(ContentMatcher::with_policy(take, Arc::clone(&policy))?)
-                    as Box<dyn Matcher>,
-            )
+        Arc::new(move |take, role| {
+            Ok(Box::new(ContentMatcher::with_policy(
+                take,
+                role,
+                Arc::clone(&policy),
+            )?) as Box<dyn Matcher>)
         })
     }
 
     /// With the built-in redaction patterns and normalization rules.
-    pub fn new(take: Take) -> anyhow::Result<ContentMatcher> {
-        ContentMatcher::with_policy(take, Arc::new(Policy::builtin()))
+    pub fn new(take: Take, role: &Role) -> anyhow::Result<ContentMatcher> {
+        ContentMatcher::with_policy(take, role, Arc::new(Policy::builtin()))
     }
 
-    pub fn with_policy(take: Take, policy: Arc<Policy>) -> anyhow::Result<ContentMatcher> {
-        let shared = take.header.is_shared();
-        let rules = policy.match_rules.for_test(take.header.test_id.as_deref());
+    /// Matches `take` as `role`, which decides whether unused exchanges fail (ADR 0007
+    /// item 9) and which rules limited by `tests` apply (ADR 0008 item 8). Refuses a take
+    /// whose header does not fit `role` ([`Role::check`]).
+    pub fn with_policy(
+        take: Take,
+        role: &Role,
+        policy: Arc<Policy>,
+    ) -> anyhow::Result<ContentMatcher> {
+        role.check(&take.header)?;
+        let shared = role.is_shared();
+        let rules = policy.match_rules.for_test(role.test_id());
         let pipeline = Pipeline::new(rules, policy.patterns.clone());
         let candidates: Vec<Candidate> = take
             .exchanges
@@ -466,7 +475,7 @@ fn guard(
             let (la, lb) = (format!("#{i}"), format!("#{j}"));
             let renumbered = |p: &Prepared| {
                 let json = p.json_before_rules.clone().expect("checked");
-                redaction_only.run(json, None).body
+                pipeline::display(&redaction_only.run(json, None).body)
             };
             diff_labelled(
                 String::new(),
@@ -520,8 +529,8 @@ fn hidden_differences(
         rules.join(", ")
     )];
     if let (Some(a), Some(b)) = (&recorded.json_before_rules, &sent.json_before_rules) {
-        let a = redaction_only.run(a.clone(), None).body;
-        let b = redaction_only.run(b.clone(), None).body;
+        let a = pipeline::display(&redaction_only.run(a.clone(), None).body);
+        let b = pipeline::display(&redaction_only.run(b.clone(), None).body);
         let mut lines = Vec::new();
         diff_json(String::new(), &a, &b, &mut lines);
         out.extend(lines.into_iter().map(|l| format!("  body {l}")));
@@ -728,6 +737,20 @@ mod tests {
         }
     }
 
+    /// The role a take of `t`'s header is opened as.
+    pub(super) fn role_of(t: &Take) -> Role {
+        match t.header.test_id.as_deref() {
+            None => Role::Main,
+            Some(crate::take::SESSION_TEST_ID) => Role::Session,
+            Some(id) => Role::Test(id.to_owned()),
+        }
+    }
+
+    fn new_matcher(t: Take) -> anyhow::Result<ContentMatcher> {
+        let role = role_of(&t);
+        ContentMatcher::new(t, &role)
+    }
+
     fn served(m: &mut ContentMatcher, req: &Request) -> String {
         let matched = m.find(req).expect("should match");
         let v: Value = serde_json::from_slice(matched.response.body.full().unwrap()).unwrap();
@@ -739,7 +762,7 @@ mod tests {
 
     #[test]
     fn matches_canonical_json_in_any_order() {
-        let mut m = ContentMatcher::new(take(
+        let mut m = new_matcher(take(
             None,
             vec![(request(A, &[]), "1"), (request(B, &[]), "2")],
         ))
@@ -752,7 +775,7 @@ mod tests {
 
     #[test]
     fn identical_requests_served_in_recorded_order_then_exhausted() {
-        let mut m = ContentMatcher::new(take(
+        let mut m = new_matcher(take(
             None,
             vec![(request(A, &[]), "first"), (request(A, &[]), "second")],
         ))
@@ -766,7 +789,7 @@ mod tests {
 
     #[test]
     fn method_path_and_query_must_match() {
-        let mut m = ContentMatcher::new(take(None, vec![(request(A, &[]), "1")])).unwrap();
+        let mut m = new_matcher(take(None, vec![(request(A, &[]), "1")])).unwrap();
         let mut other = request(A, &[]);
         other.query = Some("beta=true".into());
         assert_eq!(m.find(&other).unwrap_err().kind, NoMatchKind::Unmatched);
@@ -785,8 +808,8 @@ mod tests {
                 ("anthropic-beta", "a, b"),
             ],
         );
-        let mut m = ContentMatcher::new(take(None, vec![(recorded.clone(), "1"), (recorded, "2")]))
-            .unwrap();
+        let mut m =
+            new_matcher(take(None, vec![(recorded.clone(), "1"), (recorded, "2")])).unwrap();
 
         let sent = request(
             A,
@@ -819,7 +842,7 @@ mod tests {
                 r#"{{"model":"m","messages":[{{"role":"user","content":"hi"}},{{"role":"assistant","content":"yo"}},{{"role":"user","content":"{last}"}}]}}"#
             )
         };
-        let mut m = ContentMatcher::new(take(
+        let mut m = new_matcher(take(
             None,
             vec![
                 (request(A, &[]), "unrelated"),
@@ -844,7 +867,7 @@ mod tests {
 
     #[test]
     fn ties_go_to_earliest_recorded() {
-        let mut m = ContentMatcher::new(take(
+        let mut m = new_matcher(take(
             None,
             vec![(request(A, &[]), "1"), (request(B, &[]), "2")],
         ))
@@ -856,12 +879,12 @@ mod tests {
 
     #[test]
     fn unused_exchanges_warn_in_shared_takes_and_fail_in_test_takes() {
-        let mut shared = ContentMatcher::new(take(None, vec![(request(A, &[]), "1")])).unwrap();
+        let mut shared = new_matcher(take(None, vec![(request(A, &[]), "1")])).unwrap();
         let report = shared.finish();
         assert!(!report.failed);
         assert!(report.lines[0].starts_with("warning"), "{:?}", report.lines);
 
-        let mut per_test = ContentMatcher::new(take(
+        let mut per_test = new_matcher(take(
             Some("tests/test_x.py::test_y"),
             vec![(request(A, &[]), "1")],
         ))
@@ -875,7 +898,7 @@ mod tests {
     #[test]
     fn recorded_placeholders_match_the_real_secret_sent_again() {
         let recorded = r#"{"messages":[{"role":"user","content":"use <redacted:github-token:2> then <redacted:github-token:1> and <redacted:github-token:2>"}]}"#;
-        let mut m = ContentMatcher::new(take(None, vec![(request(recorded, &[]), "1")])).unwrap();
+        let mut m = new_matcher(take(None, vec![(request(recorded, &[]), "1")])).unwrap();
         let sent = format!(
             r#"{{"messages":[{{"role":"user","content":"use {KEY} then {KEY2} and {KEY}"}}]}}"#
         );
@@ -909,8 +932,7 @@ mod tests {
         );
         obj.insert("bytes".into(), 8.into());
         let mut m =
-            ContentMatcher::new(take(None, vec![(request(&stored.to_string(), &[]), "img")]))
-                .unwrap();
+            new_matcher(take(None, vec![(request(&stored.to_string(), &[]), "img")])).unwrap();
         assert!(m.find(&request(&block("AAAA"), &[])).is_err());
         assert_eq!(served(&mut m, &request(&block("iVBORw0KGgo="), &[])), "img");
     }
@@ -924,7 +946,9 @@ mod tests {
         .unwrap();
         let policy = Arc::new(Policy::new(&config, None, Vec::new()));
         let recorded = request(A, &[("x-tenant", "acme"), ("x-trace", "1")]);
-        let mut m = ContentMatcher::with_policy(take(None, vec![(recorded, "1")]), policy).unwrap();
+        let mut m =
+            ContentMatcher::with_policy(take(None, vec![(recorded, "1")]), &Role::Main, policy)
+                .unwrap();
         assert!(
             m.find(&request(A, &[("x-tenant", "other"), ("x-trace", "1")]))
                 .is_err()
@@ -937,10 +961,61 @@ mod tests {
             "1"
         );
     }
+
+    /// A tool result holding JSON nested in a string `levels` times, each level 120
+    /// arrays deep.
+    fn nested_embedded_json(levels: usize) -> String {
+        let mut inner = "1".to_owned();
+        for _ in 0..levels {
+            let encoded = serde_json::to_string(&inner).unwrap();
+            inner = format!("{}{encoded}{}", "[".repeat(120), "]".repeat(120));
+        }
+        serde_json::json!({"messages": [{"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t", "content": inner}
+        ]}]})
+        .to_string()
+    }
+
+    const DEEP_CHILD: &str = "RETAKE_TEST_DEEP_EMBEDDED_JSON_CHILD";
+
+    #[test]
+    fn deeply_embedded_json_fits_a_blocking_thread_stack() {
+        let body = nested_embedded_json(18);
+        assert!(body.len() < 4 << 20, "{} bytes", body.len());
+        if std::env::var_os(DEEP_CHILD).is_some() {
+            let worker = std::thread::Builder::new()
+                .stack_size(2 << 20)
+                .spawn(move || {
+                    let mut m = new_matcher(take(None, vec![(request(&body, &[]), "1")])).unwrap();
+                    assert_eq!(served(&mut m, &request(&body, &[])), "1");
+                })
+                .unwrap();
+            worker.join().unwrap();
+            return;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "matcher::content::tests::deeply_embedded_json_fits_a_blocking_thread_stack",
+                "--test-threads=1",
+            ])
+            .env(DEEP_CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{:?}\n{}{}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+    }
 }
 
 #[cfg(test)]
 mod rule_tests {
+    use super::tests::role_of;
     use super::*;
     use crate::config::Config;
     use crate::exchange::Provider;
@@ -988,7 +1063,8 @@ mod rule_tests {
 
     fn matcher(toml: &str, t: Take) -> anyhow::Result<ContentMatcher> {
         let config = Config::parse(toml, None).unwrap();
-        ContentMatcher::with_policy(t, Arc::new(Policy::new(&config, None, Vec::new())))
+        let role = role_of(&t);
+        ContentMatcher::with_policy(t, &role, Arc::new(Policy::new(&config, None, Vec::new())))
     }
 
     fn system(text: &str) -> String {
@@ -1203,5 +1279,46 @@ mod rule_tests {
         assert!(on.find(&request(&system("refund order 9"))).is_ok());
         let mut off = matcher(rule, take(Some("tests/b.py::t"), &[(&recorded, "1")])).unwrap();
         assert!(off.find(&request(&system("refund order 9"))).is_err());
+    }
+
+    #[test]
+    fn rules_and_unused_exchanges_follow_the_role_not_the_header() {
+        let rule = "[[match.rules]]\nname = 'order'\nselect = 'system'\npattern = 'order [0-9]+'\nreplace = 'ORDER'\ntests = ['*']\n";
+        let policy = || {
+            let config = Config::parse(rule, None).unwrap();
+            Arc::new(Policy::new(&config, None, Vec::new()))
+        };
+        let recorded = system("refund order 7");
+        let as_test = Role::Test("tests/a.py::t".into());
+        let mut m = ContentMatcher::with_policy(
+            take(Some("tests/b.py::t"), &[(&recorded, "1"), (&recorded, "2")]),
+            &as_test,
+            policy(),
+        )
+        .unwrap();
+        assert!(m.find(&request(&system("refund order 9"))).is_ok());
+        assert!(m.finish().failed, "an unused exchange fails a test take");
+
+        let mut session = ContentMatcher::with_policy(
+            take(Some(crate::take::SESSION_TEST_ID), &[(&recorded, "1")]),
+            &Role::Session,
+            policy(),
+        )
+        .unwrap();
+        assert!(
+            session.find(&request(&system("refund order 9"))).is_err(),
+            "rules limited by tests skip _session.take"
+        );
+
+        for (header, role) in [
+            (Some(crate::take::SESSION_TEST_ID), as_test.clone()),
+            (None, as_test),
+            (Some("tests/a.py::t"), Role::Session),
+            (Some("tests/a.py::t"), Role::Main),
+        ] {
+            let refused =
+                ContentMatcher::with_policy(take(header, &[(&recorded, "1")]), &role, policy());
+            assert!(refused.is_err(), "{header:?} as {role:?}");
+        }
     }
 }

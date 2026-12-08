@@ -7,7 +7,7 @@ use crate::control::{Kind, RunReport, Sink, Takes, new_token};
 use crate::errors::{ErrorTracker, Verdict};
 use crate::exchange::Provider;
 use crate::guard::{self, Decision};
-use crate::matcher::{MatcherCtor, MatcherReport, content::ContentMatcher};
+use crate::matcher::{MatcherCtor, MatcherReport, Role, content::ContentMatcher};
 use crate::proxy::{Counters, Mode, Proxy, ProxyState, SharedMatcher, SharedWriter, Upstreams};
 use crate::redact::body::MediaRange;
 use crate::redact::policy::Policy;
@@ -681,7 +681,7 @@ fn load_main(path: &Path, backends: &Backends) -> anyhow::Result<(SharedMatcher,
         eprintln!("retake: warning: {warning}");
     }
     let stale = crate::staleness::by_version(take.header.retake_version.as_deref());
-    let matcher = (backends.matcher)(take)
+    let matcher = (backends.matcher)(take, &Role::Main)
         .map_err(|e| e.context(format!("cannot load {}", path.display())))?;
     Ok((Arc::new(Mutex::new(matcher)), stale))
 }

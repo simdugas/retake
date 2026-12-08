@@ -59,6 +59,12 @@ Several earlier decisions constrain this:
      subset runs and unused fixtures leave exchanges unused legitimately.
      `--fail-on-unused-shared` makes it a failure for full-suite runs.
      *Not yet implemented:* `--fail-on-unused-shared`.
+   - Whether a take is shared comes from how the run opened it (`_main.take` without a
+     plugin, `_session.take`, or the take of the test `test/begin` named), not from the
+     take's header. Replay refuses a take whose header says it was recorded as another kind
+     (a test's take claiming `_session`, a shared take claiming a test), and `retake check`
+     reports `_main.take` and `_session.take` that do; a test's take recorded under
+     another test ID is replayed as the test that opened it, with a warning.
 
 ### IDs issued by the provider
 
@@ -82,7 +88,9 @@ Several earlier decisions constrain this:
     - An **ID** is a whole JSON string value in a `_session.take` response (bodies and stream
       event data) that is a prefixed provider ID (2–20 lowercase letters, `_` or `-`, then
       16 or more ASCII letters and digits with at least one of each) or a canonical UUID.
-      Model names, stop reasons and event types never match. A test take is a dependent
+      Model names, stop reasons and event types never match. IDs from `resource` records
+      count whatever their shape, but only from 8 characters long: a shorter one (an empty
+      ID above all) would be found in almost every request. A test take is a dependent
       when a request contains such an ID in its path, query or body.
     - A dependent is **re-recorded** when it ran in this run and left a new `.partial`,
       including one kept with `--keep-failed`.

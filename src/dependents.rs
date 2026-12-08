@@ -25,7 +25,8 @@
 //! text, while values that merely look alike (numbers, words, short codes) never count.
 //!
 //! The IDs named by `_session.take`'s `resource` records (ADR 0003 item 9) count too,
-//! whatever their shape.
+//! whatever their shape, when they are at least [`MIN_RESOURCE_ID`] characters long: a
+//! shorter one (an empty ID most of all) would be found in almost any request.
 
 use crate::control::SESSION_TAKE;
 use crate::exchange::ResponseBody;
@@ -36,6 +37,9 @@ use std::path::{Path, PathBuf};
 
 /// Shortest ID tail after the prefix and separator.
 pub const MIN_TAIL: usize = 16;
+
+/// Shortest `resource` record ID that counts (see the module docs).
+pub const MIN_RESOURCE_ID: usize = 8;
 
 /// Whether `s` has the shape of a provider-issued ID (see the module docs).
 pub fn is_id_like(s: &str) -> bool {
@@ -84,7 +88,12 @@ pub fn session_ids(take: &Take) -> BTreeSet<String> {
             ResponseBody::Withheld(_) => {}
         }
     }
-    ids.extend(take.resources.iter().map(|r| r.id.clone()));
+    ids.extend(
+        take.resources
+            .iter()
+            .filter(|r| r.id.chars().count() >= MIN_RESOURCE_ID)
+            .map(|r| r.id.clone()),
+    );
     ids
 }
 
@@ -289,6 +298,19 @@ mod tests {
             session_ids(&take).into_iter().collect::<Vec<_>>(),
             ["file_short"]
         );
+    }
+
+    #[test]
+    fn short_resource_ids_do_not_count() {
+        let text = r#"{"type":"header","format":1,"test_id":"_session","recorded_at":"2026-12-04T10:00:00.000Z"}
+{"type":"request","exchange":0,"provider":"anthropic","method":"POST","path":"/v1/files","headers":[]}
+{"type":"response","exchange":0,"status":200,"headers":[],"body_text":"uploaded"}
+{"type":"resource","exchange":0,"provider":"anthropic","kind":"file","id":"f1","action":"created"}
+{"type":"resource","exchange":0,"provider":"anthropic","kind":"file","id":"file_ab","action":"created"}
+{"type":"footer","run_exit":0}
+"#;
+        let take = crate::take::jsonl::parse_bytes(text.as_bytes(), None).unwrap();
+        assert!(session_ids(&take).is_empty(), "{:?}", session_ids(&take));
     }
 
     use crate::exchange::{Exchange, Provider, Request, Response};
