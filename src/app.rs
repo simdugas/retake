@@ -5,6 +5,7 @@ use crate::cli::{Cli, Command, CommonArgs, RecordArgs, ReplayArgs};
 use crate::config::Config;
 use crate::control::{Kind, RunReport, Sink, Takes, new_token};
 use crate::errors::{ErrorTracker, Verdict};
+use crate::escape;
 use crate::exchange::Provider;
 use crate::guard::{self, Decision};
 use crate::matcher::{MatcherCtor, MatcherReport, Role, content::ContentMatcher};
@@ -106,7 +107,7 @@ pub async fn run(cli: Cli, backends: fn(Arc<Policy>, &Path) -> Backends) -> i32 
         Command::Reap(args) => reap(&args).await,
     };
     result.unwrap_or_else(|e| {
-        eprintln!("retake: {e:#}");
+        eprintln!("retake: {}", escape::text(&format!("{e:#}")));
         SETUP_FAILURE
     })
 }
@@ -173,11 +174,11 @@ fn show(args: &crate::cli::ShowArgs) -> anyhow::Result<i32> {
     for target in targets {
         let shown = target.and_then(|t| {
             let view = crate::show::load(&t, SystemTime::now())
-                .map_err(|e| format!("cannot read {}: {e:#}", t.path.display()))?;
+                .map_err(|e| escape::line(&format!("cannot read {}: {e:#}", t.path.display())))?;
             match args.exchange {
                 Some(n) if !view.exchanges.iter().any(|e| e.index == n) => Err(format!(
                     "{} has no exchange {n} ({})",
-                    t.label,
+                    escape::line(&t.label),
                     crate::show::exchange_numbers(&view)
                 )),
                 _ => Ok(crate::show::terminal::render(&view, &options)),

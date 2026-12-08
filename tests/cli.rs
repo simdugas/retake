@@ -509,6 +509,47 @@ fn replay_warns_about_takes_from_an_older_retake_and_can_fail_on_them() {
     assert_eq!(out.status.code(), Some(1));
 }
 
+#[test]
+fn replay_escapes_strings_from_takes_in_warnings_and_errors() {
+    // ADR 0015 item 7.
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    std::fs::create_dir_all(&takes).unwrap();
+    let osc = "\u{1b}]0;X\u{7}\u{202e}";
+    let head = json!({"type": "header", "format": 1, "test_id": "_main",
+        "recorded_at": "2026-12-01T00:00:00.000Z", "retake_version": format!("0.0.9+{osc}")});
+    let take = takes.join("_main.take");
+    std::fs::write(
+        &take,
+        format!("{head}\n{{\"type\":\"footer\",\"run_exit\":0}}\n"),
+    )
+    .unwrap();
+    let replay = || {
+        let mut cmd = retake();
+        cmd.args(["replay", "--takes-dir"])
+            .arg(&takes)
+            .args(["--", "true"]);
+        cmd
+    };
+    let err = stderr(&run(&mut replay()));
+    assert_eq!(retake::escape::text(&err), err, "{err:?}");
+    assert!(
+        err.contains("recorded by Retake 0.0.9+\\x1b]0;X\\x07\\u{202e};"),
+        "{err}"
+    );
+
+    let footer = json!({"type": "footer", "outcome": osc});
+    std::fs::write(&take, format!("{head}\n{footer}\n")).unwrap();
+    let out = run(&mut replay());
+    assert_eq!(out.status.code(), Some(2));
+    let err = stderr(&out);
+    assert_eq!(retake::escape::text(&err), err, "{err:?}");
+    assert!(
+        err.contains("unknown variant `\\x1b]0;X\\x07\\u{202e}`"),
+        "{err}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn replay_reports_a_different_api_version_as_stale() {
     // ADR 0007 item 14, ADR 0010 item 4.

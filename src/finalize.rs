@@ -133,8 +133,10 @@ pub fn end_of_run(
             Ok(()) => done += 1,
             Err(e) => {
                 out.failed = true;
-                out.lines
-                    .push(format!("could not finalize {}: {e:#}", display(&p.name)));
+                out.lines.push(crate::escape::line(&format!(
+                    "could not finalize {}: {e:#}",
+                    display(&p.name)
+                )));
             }
         }
     }
@@ -194,9 +196,10 @@ pub fn from_disk(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Outcome> {
     {
         out.failed = true;
         out.lines.push(format!(
-            "nothing finalized: {SESSION_TAKE}.partial is a refused recording ({why}), \
+            "nothing finalized: {SESSION_TAKE}.partial is a refused recording ({}), \
              not a crashed one, and a refused recording is never finalized; the previous \
-             takes are unchanged"
+             takes are unchanged",
+            crate::escape::line(&why)
         ));
         out.lines.push(
             "re-record to replace them; `retake clean` removes the leftover .partial files".into(),
@@ -234,10 +237,13 @@ pub fn from_disk(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Outcome> {
             continue;
         }
         let reason = match store.load(&partial) {
-            Err(e) => Some(format!("unreadable: {e:#}")),
+            Err(e) => Some(format!(
+                "unreadable: {}",
+                crate::escape::line(&format!("{e:#}"))
+            )),
             Ok(Take {
                 refused: Some(why), ..
-            }) => Some(format!("refused: {why}")),
+            }) => Some(format!("refused: {}", crate::escape::line(&why))),
             Ok(t) if t.footer.is_none() => Some("unfinished (the test never ended)".to_owned()),
             Ok(t) if t.header.recorded_at < started => Some("from an earlier run".to_owned()),
             Ok(_) => None,
@@ -446,6 +452,21 @@ mod tests {
             out.lines
         );
         assert!(!d.join(SESSION_TAKE).exists());
+
+        std::fs::remove_file(d.join(format!("{SESSION_TAKE}.partial"))).unwrap();
+        open(SESSION_TAKE).keep("\u{1b}]0;X\u{7}\nforged").unwrap();
+        open("t.py/refused.take").keep("\u{202e}x").unwrap();
+        let out = from_disk(&store, d).unwrap();
+        let text = out.lines.join("\n");
+        assert!(text.contains("(\\x1b]0;X\\x07\\x0aforged)"), "{text}");
+        assert!(!text.lines().any(|l| l.starts_with("forged")), "{text}");
+        std::fs::remove_file(d.join(format!("{SESSION_TAKE}.partial"))).unwrap();
+        let mut session = open(SESSION_TAKE);
+        session.append(&exchange()).unwrap();
+        drop(session);
+        let out = from_disk(&store, d).unwrap();
+        let text = out.lines.join("\n");
+        assert!(text.contains("(refused: \\u{202e}x)"), "{text}");
     }
 
     #[test]

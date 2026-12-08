@@ -5,9 +5,11 @@
 //! first line, messages before the new turn, thinking, text past [`TEXT_LINES`] lines
 //! (tool results past [`RESULT_LINES`]) and JSON past [`JSON_CHARS`] characters.
 //!
-//! Every string from the take is shown with its control characters escaped
-//! ([`escape::text`]), so a take (model output, or a take edited by hand) cannot send the
-//! terminal a control sequence. The only escapes written are the renderer's own colours.
+//! Every string from the take is shown escaped, so a take (model output, or a take edited
+//! by hand) cannot send the terminal a control sequence or reorder or hide text: text shown
+//! over several lines (messages, thinking, the system prompt, documents) with
+//! [`escape::text`], every other value with [`escape::line`], so it cannot start a line of
+//! its own either. The only escapes written are the renderer's own colours.
 
 use super::model::{
     ApiError, Block, ExchangeView, Fate, Message, MessagesRequest, Part, Payload, ResponseView,
@@ -129,7 +131,7 @@ impl Out {
     }
 
     fn json(&self, value: &Value) -> String {
-        let text = escape::text(&value.to_string());
+        let text = escape::line(&value.to_string());
         if self.options.full {
             return text;
         }
@@ -139,9 +141,10 @@ impl Out {
 
 fn escaped(view: &TakeView) -> TakeView {
     fn one(s: &mut String) {
-        if s.contains(|c: char| c.is_control() && c != '\n' && c != '\t') {
-            *s = escape::text(s);
-        }
+        *s = escape::line(s);
+    }
+    fn lines(s: &mut String) {
+        *s = escape::text(s);
     }
     fn opt(s: &mut Option<String>) {
         s.iter_mut().for_each(one);
@@ -229,7 +232,7 @@ fn escaped(view: &TakeView) -> TakeView {
                 m.iter_mut().for_each(message);
                 errors.iter_mut().for_each(api_error);
             }
-            Payload::Text(t) => one(t),
+            Payload::Text(t) => lines(t),
             Payload::Withheld(s) | Payload::Blob(s) => stored(s),
             Payload::Multipart(parts) => {
                 for Part {
@@ -257,7 +260,7 @@ fn escaped(view: &TakeView) -> TakeView {
             new_from: _,
         } = r;
         opt(model);
-        opt(system);
+        system.iter_mut().for_each(lines);
         all(tools);
         messages.iter_mut().for_each(message);
     }
@@ -278,8 +281,8 @@ fn escaped(view: &TakeView) -> TakeView {
     }
     fn block(b: &mut Block) {
         match b {
-            Block::Text(t) => one(t),
-            Block::Thinking { text, redacted: _ } => one(text),
+            Block::Text(t) => lines(t),
+            Block::Thinking { text, redacted: _ } => lines(text),
             Block::ToolUse { id, name, input: _ } => {
                 opt(id);
                 one(name);
@@ -302,7 +305,7 @@ fn escaped(view: &TakeView) -> TakeView {
                 match source {
                     Source::Text { media_type, text } => {
                         one(media_type);
-                        one(text);
+                        lines(text);
                     }
                     Source::Blob(s) | Source::Withheld(s) => stored(s),
                     Source::Inline {
@@ -794,7 +797,12 @@ fn payload(out: &mut Out, indent: usize, label: &str, p: &Payload) {
                 };
                 match &part.content {
                     Payload::Text(t) if !t.contains('\n') => {
-                        out.line(indent + 2, &format!("{name}: {}", cut(t, JSON_CHARS)));
+                        let t = if out.options.full {
+                            t.clone()
+                        } else {
+                            cut(t, JSON_CHARS)
+                        };
+                        out.line(indent + 2, &format!("{name}: {t}"));
                     }
                     Payload::Blob(s) => {
                         let s = stored(out, s, "blob");

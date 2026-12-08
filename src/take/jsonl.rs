@@ -503,10 +503,11 @@ impl TakeStore for JsonlTakeStore {
                 Record::Header {
                     refused: Some(why), ..
                 } => bail!(
-                    "{} is the recording of a run that refused it ({why}); a refused \
+                    "{} is the recording of a run that refused it ({}); a refused \
                      recording can never be finalized: re-record it, or remove it with \
                      `retake clean`",
-                    partial.display()
+                    partial.display(),
+                    crate::escape::line(why)
                 ),
                 Record::Header {
                     allow_unscanned, ..
@@ -1942,6 +1943,20 @@ mod tests {
         );
         assert!(err.contains("can never be finalized"), "{err}");
         assert_eq!(std::fs::read(&partial).unwrap(), marked, "left as it is");
+
+        let mut w = store.create(&path, &header(SystemTime::now())).unwrap();
+        w.append(&exchange(1)).unwrap();
+        w.keep("\u{1b}]0;X\u{7}\nforged").unwrap();
+        let err = format!(
+            "{:#}",
+            store
+                .complete(&partial, &TakeFooter::unfinished_run())
+                .unwrap_err()
+        );
+        assert!(
+            err.contains("refused it (\\x1b]0;X\\x07\\x0aforged)"),
+            "{err}"
+        );
 
         let mut w = store.open(&path, &header(SystemTime::now())).unwrap();
         w.out

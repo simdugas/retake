@@ -87,9 +87,13 @@ its first line, the earlier messages of each request, thinking, text after 20 li
 `--exchange N` shows only exchange `N` of each take; a take without one exits 1.
 
 Output is coloured when it goes to a terminal, unless the `NO_COLOR` environment variable
-is set to a non-empty value. Control characters in the take other than newline and tab
-(such as the escape sequences that set a terminal's title or clear its screen) are shown
-escaped, as `\x1b`, so a take cannot send them to the terminal. There is no `--json`:
+is set to a non-empty value. Control characters in the take (such as the escape
+sequences that set a terminal's title or clear its screen) are shown escaped, as `\x1b`,
+so a take cannot send them to the terminal; invisible characters that reorder or hide
+text (such as the right-to-left override) are shown as `\u{202e}`. Newline and tab are
+kept only in text shown over several lines, such as messages; a test ID, model or path
+always stays on its line. Other commands (`check`, `reap`, `replay`) escape what they
+quote from a take the same way. There is no `--json`:
 the take is already JSON, described by [its schema](schemas.md), and tools such as `jq`
 read it directly.
 

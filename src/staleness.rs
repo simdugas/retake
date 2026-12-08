@@ -23,7 +23,12 @@ pub fn by_version_against(recorded: &str, current: &str) -> Option<String> {
     } else {
         r.0 < c.0
     };
-    older.then(|| format!("recorded by Retake {recorded}; this is Retake {current}"))
+    older.then(|| {
+        format!(
+            "recorded by Retake {}; this is Retake {current}",
+            crate::escape::line(recorded)
+        )
+    })
 }
 
 fn release(version: &str) -> Option<(u64, u64)> {
@@ -43,12 +48,12 @@ pub struct StaleTake {
 }
 
 impl StaleTake {
-    /// The warning line, without the `retake: ` prefix.
+    /// The warning line, without the `retake: ` prefix, escaped (ADR 0015 item 7).
     pub fn warning(&self) -> String {
         format!(
             "warning: {} is stale ({}); re-record it",
-            self.path.display(),
-            self.reason
+            crate::escape::line(&self.path.display().to_string()),
+            crate::escape::line(&self.reason)
         )
     }
 }
@@ -73,6 +78,23 @@ mod tests {
         assert_eq!(
             by_version_against("0.3.1", "0.4.0").unwrap(),
             "recorded by Retake 0.3.1; this is Retake 0.4.0"
+        );
+    }
+
+    #[test]
+    fn reasons_and_warnings_escape_the_take() {
+        let reason = by_version_against("0.0.0+\u{1b}]0;X\u{7}\n  forged", "0.4.0").unwrap();
+        assert_eq!(
+            reason,
+            "recorded by Retake 0.0.0+\\x1b]0;X\\x07\\x0a  forged; this is Retake 0.4.0"
+        );
+        let take = StaleTake {
+            path: PathBuf::from("t\u{1b}[2J.take"),
+            reason: "anthropic-version \u{202e}x".into(),
+        };
+        assert_eq!(
+            take.warning(),
+            "warning: t\\x1b[2J.take is stale (anthropic-version \\u{202e}x); re-record it"
         );
     }
 

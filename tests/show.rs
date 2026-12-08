@@ -1,4 +1,4 @@
-use retake::show::terminal::{Options, render};
+use retake::show::terminal::{JSON_CHARS, Options, render};
 use retake::show::{Target, load, resolve};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -414,24 +414,49 @@ fn failures_exit_1() {
     assert_eq!(out.status.code(), Some(2));
 }
 
+/// Record fields whose values the take format checks (record and block types, enums,
+/// timestamps, blob references), so a take with them poisoned would not load.
+const STRUCTURAL: &[&str] = &[
+    "type",
+    "provider",
+    "recorded_at",
+    "outcome",
+    "action",
+    "format",
+    "blob",
+    "withheld",
+    "record",
+    "pointer",
+    "allow_unscanned",
+];
+
+/// Fields shown over several lines, where a newline from the take is kept.
+const MULTI_LINE: &[&str] = &["text", "thinking", "system", "body_text"];
+
+/// Appends to every string a terminal control sequence, a bidi override and, outside
+/// [`MULTI_LINE`] fields, a newline starting a forged line, each marked with its field
+/// (header values with the header's name) so the test can tell which fields are shown.
 fn poison(value: &mut serde_json::Value, key: Option<&str>) {
-    const STRUCTURAL: &[&str] = &[
-        "type",
-        "provider",
-        "path",
-        "role",
-        "recorded_at",
-        "outcome",
-        "action",
-        "format",
-        "media_type",
-    ];
+    use serde_json::Value;
     match value {
-        serde_json::Value::String(s) if !key.is_some_and(|k| STRUCTURAL.contains(&k)) => {
-            s.push_str("\u{1b}]0;PWNED\u{7}\u{9b}2J");
+        Value::String(s) => {
+            let Some(key) = key.filter(|k| !STRUCTURAL.contains(k)) else {
+                return;
+            };
+            s.push_str(&format!("\u{1b}]0;PWNED:{key}:\u{7}\u{9b}2J\u{202e}"));
+            if !MULTI_LINE.contains(&key) {
+                s.push_str("\n  FORGED\tline");
+            }
         }
-        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| poison(v, key)),
-        serde_json::Value::Object(map) => {
+        Value::Array(items) if key == Some("headers") => {
+            for pair in items {
+                if let [Value::String(name), value] = pair.as_array_mut().unwrap().as_mut_slice() {
+                    poison(value, Some(&name.clone()));
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|v| poison(v, key)),
+        Value::Object(map) => {
             for (k, v) in map.iter_mut() {
                 poison(v, Some(k));
             }
@@ -440,43 +465,209 @@ fn poison(value: &mut serde_json::Value, key: Option<&str>) {
     }
 }
 
+fn takes_under(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(takes_under(&path));
+        } else if path.extension().is_some_and(|e| e == "take") {
+            found.push(path);
+        }
+    }
+    found.sort();
+    found
+}
+
 #[test]
 fn no_string_from_a_take_reaches_the_terminal_unescaped() {
     let dir = tempfile::tempdir().unwrap();
-    let control = |c: char| c.is_control() && c != '\n' && c != '\t';
     let sgr = regex::Regex::new("\x1b\\[[0-9;]*m").unwrap();
-    for example in ["curl", "refund", "refund_stream"] {
-        let text =
-            std::fs::read_to_string(root().join("examples").join(example).join("_main.take"))
-                .unwrap();
+    let marker = regex::Regex::new("PWNED:([^:]+):").unwrap();
+    let mut shown = std::collections::BTreeSet::new();
+    let mut takes = Vec::new();
+    for example in [
+        "curl",
+        "refund",
+        "refund_stream",
+        "pytest_refund",
+        "pytest_docs",
+    ] {
+        takes.extend(takes_under(&root().join("examples").join(example)));
+    }
+    assert!(takes.len() > 5, "{takes:?}");
+    for (n, take) in takes.iter().enumerate() {
+        let text = std::fs::read_to_string(take).unwrap();
         let mut poisoned = String::new();
         for line in text.lines() {
             let mut v: serde_json::Value = serde_json::from_str(line).unwrap();
             poison(&mut v, None);
             poisoned.push_str(&format!("{v}\n"));
         }
-        let path = dir.path().join(format!("{example}.take"));
+        let path = dir.path().join(format!("{n}.take"));
         std::fs::write(&path, poisoned).unwrap();
         let target = Target {
             path,
-            label: format!("{example}.take"),
+            label: format!("{n}.take"),
         };
-        let view = load(&target, now()).unwrap();
-        for color in [false, true] {
-            let options = Options {
-                full: true,
-                color,
-                ..Options::default()
-            };
-            let out = render(&view, &options);
-            let rest = sgr.replace_all(&out, "");
-            assert!(!rest.contains(control), "{example}: {rest:?}");
-            assert!(
-                rest.contains("PWNED"),
-                "{example}: the poisoned strings are shown"
-            );
+        let name = take.display();
+        let view = load(&target, now()).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+        for full in [false, true] {
+            for color in [false, true] {
+                let options = Options {
+                    full,
+                    color,
+                    ..Options::default()
+                };
+                let out = render(&view, &options);
+                let rest = if color {
+                    sgr.replace_all(&out, "").into_owned()
+                } else {
+                    assert!(!out.contains('\x1b'), "{name}: {out:?}");
+                    out
+                };
+                assert_eq!(
+                    retake::escape::text(&rest),
+                    rest,
+                    "{name}: control or invisible characters reach the terminal"
+                );
+                assert!(
+                    !rest.lines().any(|l| l.trim_start().starts_with("FORGED")),
+                    "{name}: a single-line field started a line: {rest}"
+                );
+                if full {
+                    shown.extend(marker.captures_iter(&rest).map(|c| c[1].to_owned()));
+                }
+            }
         }
     }
+    for field in [
+        "test_id",
+        "retake_version",
+        "path",
+        "method",
+        "role",
+        "model",
+        "name",
+        "text",
+        "thinking",
+        "system",
+        "media_type",
+        "id",
+        "kind",
+        "request-id",
+        "anthropic-version",
+    ] {
+        assert!(shown.contains(field), "{field} is never shown: {shown:?}");
+    }
+}
+
+#[test]
+fn single_line_fields_cannot_forge_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let forged = "test_x\n  recorded  2026-01-01\n  result    passed\n  stale     no";
+    let head = json!({"type": "header", "format": 1, "test_id": forged,
+        "recorded_at": "2026-12-06T12:00:00.000Z", "retake_version": "0.1.0"});
+    let mut text = format!("{head}\n");
+    for r in [
+        request(0, "hi", false),
+        json!({"type": "response", "exchange": 0, "status": 200, "headers": [],
+            "body": {"type": "message", "role": "assistant", "model": "m\n  forged model", "content": [{"type": "text", "text": "a\nb"}]}}),
+        json!({"type": "footer", "outcome": "failed"}),
+    ] {
+        text.push_str(&format!("{r}\n"));
+    }
+    let path = dir.path().join("forged.take");
+    std::fs::write(&path, text).unwrap();
+    let target = Target {
+        path,
+        label: "forged.take".to_owned(),
+    };
+    let out = render(&load(&target, now()).unwrap(), &Options::default());
+    assert!(
+        out.contains("test_x\\x0a  recorded  2026-01-01\\x0a  result    passed"),
+        "{out}"
+    );
+    assert!(out.contains("(served by m\\x0a  forged model)"), "{out}");
+    assert!(
+        out.contains("\n     a\n     b\n"),
+        "text keeps its lines: {out}"
+    );
+    assert_eq!(
+        out.lines().filter(|l| l.starts_with("  result")).count(),
+        1,
+        "{out}"
+    );
+}
+
+#[test]
+fn full_shows_single_line_multipart_text_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let long = "x".repeat(JSON_CHARS * 2);
+    let target = write_take(
+        dir.path(),
+        "multipart.take",
+        &[
+            json!({"type": "request", "exchange": 0, "provider": "anthropic", "method": "POST",
+                "path": "/v1/files", "headers": [],
+                "body_multipart": [{"name": "purpose", "text": long}]}),
+            json!({"type": "response", "exchange": 0, "status": 200, "headers": [], "body": {}}),
+            json!({"type": "footer", "outcome": "passed"}),
+        ],
+    );
+    let view = load(&target, now()).unwrap();
+    let cut = render(&view, &Options::default());
+    assert!(!cut.contains(&long), "{cut}");
+    assert!(
+        cut.contains(&format!("purpose: {}…", &long[..JSON_CHARS])),
+        "{cut}"
+    );
+    let full = Options {
+        full: true,
+        ..Options::default()
+    };
+    let whole = render(&view, &full);
+    assert!(whole.contains(&format!("purpose: {long}\n")), "{whole}");
+}
+
+#[test]
+fn errors_naming_take_content_are_escaped() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("tests/takes");
+    std::fs::create_dir_all(&takes).unwrap();
+    let bad = json!({"type": "footer", "outcome": "\u{1b}]0;X\u{7}\u{202e}"});
+    std::fs::write(
+        takes.join("x\u{1b}]0;FN\u{7}.take"),
+        format!("{HEADER}\n{bad}\n"),
+    )
+    .unwrap();
+    let head = json!({"type": "header", "format": 1, "test_id": "t",
+        "recorded_at": "2026-12-06T12:00:00.000Z", "retake_version": "0.1.0"});
+    std::fs::write(
+        takes.join("ok\u{1b}[2J.take"),
+        format!("{head}\n{{\"type\":\"footer\",\"outcome\":\"passed\"}}\n"),
+    )
+    .unwrap();
+    let out = retake(dir.path(), &[]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(retake::escape::text(&stderr), stderr, "{stderr:?}");
+    assert!(
+        stderr.contains("cannot read tests/takes/x\\x1b]0;FN\\x07.take: line 2:"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("unknown variant `\\x1b]0;X\\x07\\u{202e}`"),
+        "{stderr}"
+    );
+
+    let out = retake(dir.path(), &["t", "--exchange", "1"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("ok\\x1b[2J.take has no exchange 1"),
+        "{stderr:?}"
+    );
 }
 
 #[cfg(unix)]

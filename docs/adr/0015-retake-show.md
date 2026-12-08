@@ -44,10 +44,27 @@ viewer must not undo or weaken that.
    thinking, long text and JSON) are cut by the renderer, each with a note saying what
    was left out; `--full` cuts nothing.
 7. **Every string from the take is escaped before display.** C0 and C1 control characters
-   and DEL, except newline and tab, are shown escaped (e.g. `\x1b`), so a take cannot send
-   control sequences to the terminal. The only escape sequences written are the
-   renderer's own colours. `retake ls` escapes the cells of its table the same way,
-   newline and tab included, so a take cannot add a row either.
+   and DEL are shown escaped (e.g. `\x1b`), so a take cannot send control sequences to the
+   terminal; so are the invisible format characters that reorder or hide text
+   (bidirectional embeddings, overrides, isolates and marks such as U+202E and U+2066;
+   zero-width spaces and joiners; invisible operators; the byte order mark; the soft
+   hyphen; interlinear annotation; and tag characters), as `\u{202e}`. Joiners in emoji
+   and some scripts are shown escaped too: what is in the take is what is seen. Newline
+   and tab are kept only in text shown over several lines (messages, thinking, the system
+   prompt, documents); every other value (test ID, model, path, IDs, names, error kinds
+   and messages) is escaped on one line, so a take cannot forge a line of the view. The
+   only escape sequences written are the renderer's own colours. `retake ls` escapes the
+   cells of its table the same way, newline and tab included, so a take cannot add a row
+   either. The guarantee covers every human-readable output of every command, not only
+   `show` and `ls`: `check`'s findings, `reap`'s list of resources before its confirmation
+   prompt, `finalize`'s lines, staleness warnings, the matcher's mismatch, staleness and
+   guard messages (printed and returned to the client), and errors that quote a take. A
+   message that quotes a take escapes the quoted value on one line where the message is
+   built, so every consumer (terminal, `--json`, the plugin) gets it safe. `check`'s
+   findings and the error that ends a command (which may quote a take through a parse
+   error) are also escaped whole as they are printed, keeping only their own line breaks.
+   `--json` outputs keep the take's own values (paths, test IDs) as they are: JSON escapes
+   them.
 
 ## Alternatives considered
 

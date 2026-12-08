@@ -215,15 +215,16 @@ fn takes(dir: &Path, out: &mut Vec<PathBuf>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Summary lines naming each dependent, e.g. `  t.py::test_a (t.py/test_a.take)`.
+/// Summary lines naming each dependent, e.g. `  t.py::test_a (t.py/test_a.take)`, with the
+/// take's strings escaped (ADR 0015 item 7).
 pub fn describe(dependents: &[Dependent]) -> Vec<String> {
     dependents
         .iter()
         .map(|d| {
             format!(
                 "  {} ({})",
-                d.test_id,
-                d.take.to_string_lossy().replace('\\', "/")
+                crate::escape::line(&d.test_id),
+                crate::escape::line(&d.take.to_string_lossy().replace('\\', "/"))
             )
         })
         .collect()
@@ -396,6 +397,19 @@ mod tests {
         assert_eq!(
             describe(&found.dependents),
             ["  t.py::test_a (t.py/test_a.take)"]
+        );
+    }
+
+    #[test]
+    fn describe_escapes_test_ids_and_paths() {
+        let d = Dependent {
+            test_id: "t.py::test_\u{1b}]0;X\u{7}\n  forged".into(),
+            take: PathBuf::from("t.py/\u{202e}a.take"),
+            ids: BTreeSet::new(),
+        };
+        assert_eq!(
+            describe(&[d]),
+            ["  t.py::test_\\x1b]0;X\\x07\\x0a  forged (t.py/\\u{202e}a.take)"]
         );
     }
 }

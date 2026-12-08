@@ -26,6 +26,7 @@
 
 use super::pipeline::{self, Pipeline, RuleId};
 use super::{MatchStats, Matched, Matcher, MatcherReport, NoMatch, NoMatchKind, Role};
+use crate::escape;
 use crate::exchange::{Exchange, Headers, Request, Response, ResponseBody};
 use crate::redact::body::MediaRange;
 use crate::redact::policy::Policy;
@@ -309,7 +310,9 @@ impl ContentMatcher {
             let (r, s) = (get(recorded), get(sent));
             if r != s && self.stale.insert((name.to_string(), r.clone(), s.clone())) {
                 warnings.push(format!(
-                    "take is stale: recorded with {name} {r}, request sent {s}"
+                    "take is stale: recorded with {name} {}, request sent {}",
+                    escape::line(&r),
+                    escape::line(&s)
                 ));
             }
         }
@@ -428,9 +431,11 @@ impl Matcher for ContentMatcher {
             report.failed = !self.shared;
         }
         for (name, recorded, sent) in &self.stale {
-            report
-                .stale
-                .push(format!("{name}: recorded {recorded}, sent {sent}"));
+            report.stale.push(format!(
+                "{name}: recorded {}, sent {}",
+                escape::line(recorded),
+                escape::line(sent)
+            ));
         }
         report
     }
@@ -565,6 +570,7 @@ fn describe_mismatch(index: usize, shared: usize, recorded: &Prepared, sent: &Pr
     );
     let mut field = |name: &str, a: String, b: String| {
         if a != b {
+            let (a, b) = (escape::line(&a), escape::line(&b));
             let _ = write!(out, "\n  {name}: recorded {a}, request {b}");
         }
     };
@@ -642,9 +648,9 @@ fn diff_labelled(path: String, a: &Value, b: &Value, labels: (&str, &str), out: 
             let keys: BTreeSet<&String> = x.keys().chain(y.keys()).collect();
             for k in keys {
                 let p = if path.is_empty() {
-                    k.clone()
+                    escape::line(k)
                 } else {
-                    format!("{path}.{k}")
+                    format!("{path}.{}", escape::line(k))
                 };
                 match (x.get(k), y.get(k)) {
                     (Some(va), Some(vb)) => diff_labelled(p, va, vb, labels, out),
@@ -678,10 +684,10 @@ fn diff_labelled(path: String, a: &Value, b: &Value, labels: (&str, &str), out: 
 fn excerpt(v: &Value) -> String {
     let s = v.to_string();
     if s.chars().count() <= MAX_VALUE_CHARS {
-        return s;
+        return escape::line(&s);
     }
     let cut: String = s.chars().take(MAX_VALUE_CHARS).collect();
-    format!("{cut}…")
+    format!("{}…", escape::line(&cut))
 }
 
 #[cfg(test)]
@@ -863,6 +869,55 @@ mod tests {
             "{}",
             err.message
         );
+    }
+
+    #[test]
+    fn messages_escape_strings_from_the_take_and_the_request() {
+        let osc = "\u{1b}]0;X\u{7}\u{202e}";
+        let body = |key: &str, value: &str| {
+            serde_json::json!({"model": "m", key: value,
+                "messages": [{"role": "user", "content": "hi"}]})
+            .to_string()
+        };
+        let mut recorded = request(
+            &body(&format!("k{osc}\nforged"), &format!("v{osc}")),
+            &[("anthropic-version", &format!("2023{osc}"))],
+        );
+        recorded.path = format!("/v1/messages{osc}");
+        let mut m = new_matcher(take(None, vec![(recorded.clone(), "1")])).unwrap();
+        let sent = request(
+            &body("other", "w"),
+            &[("anthropic-version", &format!("2026{osc}\nforged"))],
+        );
+        let err = m.find(&sent).unwrap_err();
+        let message = err.message;
+        assert_eq!(crate::escape::text(&message), message, "{message:?}");
+        assert!(
+            message.contains("/v1/messages\\x1b]0;X\\x07\\u{202e}"),
+            "{message}"
+        );
+        assert!(
+            message.contains("body k\\x1b]0;X\\x07\\u{202e}\\x0aforged: only in recorded"),
+            "{message}"
+        );
+        assert!(
+            !message.lines().any(|l| l.starts_with("forged")),
+            "{message}"
+        );
+
+        let mut sent = recorded.clone();
+        sent.headers = vec![("anthropic-version".into(), format!("2026{osc}\nforged"))];
+        let matched = m.find(&sent).unwrap();
+        let warning = matched.warnings.join("\n");
+        assert!(
+            warning.contains(
+                "anthropic-version 2023\\x1b]0;X\\x07\\u{202e}, request sent \
+                 2026\\x1b]0;X\\x07\\u{202e}\\x0aforged"
+            ),
+            "{warning}"
+        );
+        let stale = m.finish().stale.join("\n");
+        assert_eq!(crate::escape::line(&stale), stale, "{stale:?}");
     }
 
     #[test]
@@ -1197,6 +1252,27 @@ mod rule_tests {
             )
             .is_ok()
         );
+        let poisoned = |n: &str| {
+            serde_json::json!({"messages": [{"role": "user", "content": "hi"}],
+                "k\u{1b}]0;X\u{7}\nforged": n})
+            .to_string()
+        };
+        let digits =
+            "[[match.rules]]\nname = 'digits'\nselect = 'all'\npattern = '[0-9]'\nreplace = 'N'\n";
+        let err = format!(
+            "{:#}",
+            matcher(
+                digits,
+                take(None, &[(&poisoned("7"), "a"), (&poisoned("8"), "b")])
+            )
+            .err()
+            .unwrap()
+        );
+        assert!(
+            err.contains(r#"body k\x1b]0;X\x07\x0aforged: #0 "7", #1 "8""#),
+            "{err}"
+        );
+        assert!(!err.lines().any(|l| l.starts_with("forged")), "{err}");
         // Identical recordings with different responses are allowed (ADR 0007 item 6).
         assert!(matcher("", take(None, &[(&system("x"), "a"), (&system("x"), "b")])).is_ok());
     }

@@ -13,6 +13,7 @@
 //! is still outstanding, plus `reaped` marks for resources deleted here that a committed
 //! take names, so they are not listed again until that take is re-recorded. `retake clean`, by contrast, only deletes local files.
 
+use crate::escape;
 use crate::resource::{self, Action, Endpoint, ResourceRecord};
 use std::collections::BTreeSet;
 use std::io::{BufRead, Write};
@@ -48,6 +49,7 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// The line listing it, with the take's strings escaped (ADR 0015 item 7).
     pub fn describe(&self) -> String {
         let r = &self.record;
         let mut place = Vec::new();
@@ -55,12 +57,17 @@ impl Entry {
             place.push(resource::RESOURCE_TAKE.to_owned());
         }
         if let Some(take) = &r.take {
-            place.push(format!("from {take}"));
+            place.push(format!("from {}", escape::line(take)));
         }
         if let Some(n) = r.exchange {
             place.push(format!("exchange {n}"));
         }
-        format!("{} {} ({})", r.kind, r.id, place.join(", "))
+        format!(
+            "{} {} ({})",
+            escape::line(&r.kind),
+            escape::line(&r.id),
+            place.join(", ")
+        )
     }
 }
 
@@ -254,7 +261,7 @@ pub async fn run(
 ) -> anyhow::Result<i32> {
     let plan = plan(dir)?;
     for w in &plan.warnings {
-        writeln!(out, "retake: warning: {w}")?;
+        writeln!(out, "retake: warning: {}", escape::text(w))?;
     }
     if plan.outstanding.is_empty() {
         writeln!(out, "retake: no outstanding resources in {}", dir.display())?;
@@ -304,9 +311,13 @@ pub async fn run(
     let (mut failed, mut pending) = (0, 0);
     for entry in &plan.outstanding {
         let r = &entry.record;
-        let what = format!("{} {}", r.kind, r.id);
+        let what = format!("{} {}", escape::line(&r.kind), escape::line(&r.id));
         let result = match resource::endpoint(&r.provider, &r.kind) {
-            None => Reaped::Failed(format!("Retake cannot delete {} {}", r.provider, r.kind)),
+            None => Reaped::Failed(format!(
+                "Retake cannot delete {} {}",
+                escape::line(&r.provider),
+                escape::line(&r.kind)
+            )),
             Some(_) if !safe_id(&r.id) => Reaped::Failed("not a valid ID".into()),
             Some(e) => client.reap(e, &r.id).await,
         };
