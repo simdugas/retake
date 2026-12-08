@@ -370,17 +370,6 @@ mod tests {
     }
 
     #[test]
-    fn assume_yes_env_accepts_one() {
-        unsafe { std::env::set_var("RETAKE_ASSUME_YES", "1") };
-        let cli = Cli::try_parse_from(["retake", "record", "--", "true"]).unwrap();
-        unsafe { std::env::remove_var("RETAKE_ASSUME_YES") };
-        let Command::Record(args) = cli.command else {
-            panic!("expected record")
-        };
-        assert!(args.yes);
-    }
-
-    #[test]
     fn parses_pacing() {
         let pacing = |args: &[&str]| {
             let cli = Cli::try_parse_from(

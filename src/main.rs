@@ -15,6 +15,5 @@ fn main() {
         }
     };
     let code = runtime.block_on(app::run(cli, Backends::production));
-    runtime.shutdown_background();
     std::process::exit(code);
 }
