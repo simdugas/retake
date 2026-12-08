@@ -23,6 +23,11 @@ cancellation. Replay must give the agent's streaming code real material to work 
 
    A streamed `response` record carries `"stream": true` and has no body.
 
+   An event may hold at most 16 MiB while it is parsed (its unfinished line and the
+   `data:` lines before it). A longer event cuts the stream off for the client and the
+   take, as `upstream_error` (item 5): the parser would otherwise hold it in memory
+   however long it grew.
+
 2. **Events are verbatim, except where redaction changed text across event boundaries.**
    When a secret spans events N and N+1, the whole placeholder goes into event N and the
    rest of the secret is trimmed from N+1 (see ADR 0005). In that case the split points

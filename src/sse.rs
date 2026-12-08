@@ -23,6 +23,22 @@ pub struct SseEvent {
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
+/// The most bytes an event may hold while it is being parsed: its unfinished line plus the
+/// `data:` lines before it (ADR 0004 item 1).
+pub const MAX_EVENT_BYTES: usize = 16 << 20;
+
+/// An event grew past the parser's limit before it ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EventTooLong {
+    pub limit: usize,
+}
+
+impl std::fmt::Display for EventTooLong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "an event is longer than {} bytes", self.limit)
+    }
+}
+
 /// An incremental SSE parser.
 ///
 /// Differences from the WHATWG rules, chosen to keep what SDK parsers see:
@@ -34,8 +50,9 @@ const BOM: &[u8] = b"\xEF\xBB\xBF";
 /// Comment lines (starting with `:`) are ignored, as are unknown fields. An event that
 /// is not terminated by a blank line when the stream ends is not dispatched, as in the
 /// WHATWG rules; [`SseParser::has_partial_event`] tells whether that happened.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct SseParser {
+    limit: usize,
     line: Vec<u8>,
     after_cr: bool,
     first_line_done: bool,
@@ -44,13 +61,35 @@ pub struct SseParser {
     data: Option<String>,
 }
 
+impl Default for SseParser {
+    fn default() -> SseParser {
+        SseParser::new()
+    }
+}
+
 impl SseParser {
+    /// A parser for events of at most [`MAX_EVENT_BYTES`].
     pub fn new() -> SseParser {
-        SseParser::default()
+        SseParser::with_limit(MAX_EVENT_BYTES)
+    }
+
+    /// A parser that fails once an unfinished event holds more than `limit` bytes.
+    pub fn with_limit(limit: usize) -> SseParser {
+        SseParser {
+            limit,
+            line: Vec::new(),
+            after_cr: false,
+            first_line_done: false,
+            event: None,
+            id: None,
+            data: None,
+        }
     }
 
     /// Feeds the next chunk of the stream, appending each event it completes to `out`.
-    pub fn feed(&mut self, chunk: &[u8], out: &mut Vec<SseEvent>) {
+    /// Fails, keeping the events completed before, once an event grows past the limit;
+    /// the parser is then unusable.
+    pub fn feed(&mut self, chunk: &[u8], out: &mut Vec<SseEvent>) -> Result<(), EventTooLong> {
         for &byte in chunk {
             let after_cr = std::mem::replace(&mut self.after_cr, false);
             match byte {
@@ -60,9 +99,16 @@ impl SseParser {
                     self.end_line(out);
                     self.after_cr = true;
                 }
-                _ => self.line.push(byte),
+                _ => {
+                    let held = self.line.len() + self.data.as_ref().map_or(0, String::len);
+                    if held >= self.limit {
+                        return Err(EventTooLong { limit: self.limit });
+                    }
+                    self.line.push(byte);
+                }
             }
         }
+        Ok(())
     }
 
     /// Whether bytes of an unfinished event are pending (the stream stopped mid-event).
@@ -158,7 +204,7 @@ mod tests {
         let mut parser = SseParser::new();
         let mut out = Vec::new();
         for chunk in chunks {
-            parser.feed(chunk, &mut out);
+            parser.feed(chunk, &mut out).unwrap();
         }
         out
     }
@@ -201,7 +247,7 @@ mod tests {
     fn parses_a_whole_stream() {
         let mut parser = SseParser::new();
         let mut out = Vec::new();
-        parser.feed(STREAM.as_bytes(), &mut out);
+        parser.feed(STREAM.as_bytes(), &mut out).unwrap();
         assert_eq!(out, expected());
         assert!(
             parser.has_partial_event(),
@@ -240,6 +286,19 @@ mod tests {
     fn crlf_split_across_chunks_is_one_line_ending() {
         let out = parse_chunks(&[b"data: a\r", b"\n\r", b"\ndata: b\r\n\r\n"]);
         assert_eq!(out, vec![ev(None, Some("a")), ev(None, Some("b"))]);
+    }
+
+    #[test]
+    fn events_past_the_limit_are_errors() {
+        let mut out = Vec::new();
+        let mut parser = SseParser::with_limit(10);
+        parser.feed(b"data: abcd\n\ndata: 1234", &mut out).unwrap();
+        assert_eq!(out, vec![ev(None, Some("abcd"))]);
+        assert_eq!(parser.feed(b"5", &mut out), Err(EventTooLong { limit: 10 }));
+
+        let mut parser = SseParser::with_limit(10);
+        parser.feed(b"data: 1234\ndata: ", &mut out).unwrap();
+        assert!(parser.feed(b"5", &mut out).is_err(), "data lines add up");
     }
 
     #[test]

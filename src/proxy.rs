@@ -355,6 +355,7 @@ async fn record(
     let started = Instant::now();
     let status = upstream_resp.status();
     let mut resp_headers = upstream_resp.headers().clone();
+    join_content_encoding(&mut resp_headers);
     if is_event_stream(&resp_headers) {
         return relay_stream(ctx, request, upstream_resp, started, breaker).await;
     }
@@ -428,6 +429,7 @@ async fn relay_stream(
 ) -> axum::response::Response {
     let status = upstream.status();
     let mut resp_headers = upstream.headers().clone();
+    join_content_encoding(&mut resp_headers);
     let what = format!("{} {}", request.method, request.path);
     let state = Arc::clone(&ctx.state);
     // ADR 0009 item 10: a compressed stream is decoded before SSE parsing, and the
@@ -489,8 +491,10 @@ impl Relay {
                         return Some(Err(self.fail(format!("cannot decode it: {e}")).await));
                     }
                 };
-                if let Some(r) = &mut self.recorder {
-                    r.chunk(&chunk).await;
+                if let Some(r) = &mut self.recorder
+                    && let Err(e) = r.chunk(&chunk).await
+                {
+                    return Some(Err(self.fail(format!("cannot parse it: {e}")).await));
                 }
                 Some(Ok(chunk))
             }
@@ -503,8 +507,8 @@ impl Relay {
                     }
                 };
                 if let Some(r) = &mut self.recorder {
-                    if !rest.is_empty() {
-                        r.chunk(&rest).await;
+                    if let Err(e) = r.chunk(&rest).await {
+                        return Some(Err(self.fail(format!("cannot parse it: {e}")).await));
                     }
                     r.end(StreamOutcome::Complete).await;
                 }
@@ -529,20 +533,37 @@ impl Relay {
     }
 }
 
+/// ADR 0009 item 10: several `content-encoding` lines are one list of layered encodings,
+/// so they become one comma-separated line, which the decoder refuses and the take writer
+/// reads as compressed (ADR 0005 item 9).
+fn join_content_encoding(headers: &mut axum::http::HeaderMap) {
+    let mut values = headers.get_all(CONTENT_ENCODING).iter();
+    let Some(first) = values.next() else {
+        return;
+    };
+    let mut joined = first.as_bytes().to_vec();
+    let mut several = false;
+    for value in values {
+        several = true;
+        joined.extend_from_slice(b", ");
+        joined.extend_from_slice(value.as_bytes());
+    }
+    if several && let Ok(value) = HeaderValue::from_bytes(&joined) {
+        headers.insert(CONTENT_ENCODING, value);
+    }
+}
+
 fn decodable(headers: &axum::http::HeaderMap) -> Option<decompress::Encoding> {
-    let value = headers.get(CONTENT_ENCODING).and_then(|v| v.to_str().ok());
-    decompress::Encoding::parse(value).ok().flatten()
+    let value = headers.get(CONTENT_ENCODING)?.to_str().ok()?;
+    decompress::Encoding::parse(Some(value)).ok().flatten()
 }
 
 fn unrecordable_reason(headers: &axum::http::HeaderMap) -> Option<&'static str> {
-    let encoding = headers
-        .get(axum::http::header::CONTENT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("identity");
-    if !encoding.eq_ignore_ascii_case("identity") {
-        return Some("compressed response body");
-    }
-    None
+    let compressed = headers.get_all(CONTENT_ENCODING).iter().any(|v| {
+        v.to_str()
+            .map_or(true, |e| !e.trim().eq_ignore_ascii_case("identity"))
+    });
+    compressed.then_some("compressed response body")
 }
 
 async fn append(ctx: &RecordContext, exchange: Exchange) {
@@ -933,6 +954,36 @@ mod tests {
         assert_eq!(decodable(&h), None);
         h.insert("content-encoding", HeaderValue::from_static("br"));
         assert_eq!(decodable(&h), Some(decompress::Encoding::Brotli));
+    }
+
+    #[test]
+    fn several_encoding_lines_are_one_layered_list() {
+        for (lines, joined) in [
+            (&["gzip", "gzip"][..], "gzip, gzip"),
+            (&["identity", "gzip"], "identity, gzip"),
+            (&["br"], "br"),
+        ] {
+            let mut h = axum::http::HeaderMap::new();
+            for line in lines {
+                h.append(CONTENT_ENCODING, HeaderValue::from_static(line));
+            }
+            join_content_encoding(&mut h);
+            assert_eq!(h.get_all(CONTENT_ENCODING).iter().count(), 1, "{lines:?}");
+            assert_eq!(h[CONTENT_ENCODING], joined);
+            if lines.len() > 1 {
+                assert_eq!(decodable(&h), None, "{lines:?}");
+                assert!(unrecordable_reason(&h).is_some(), "{lines:?}");
+            }
+        }
+        let mut h = axum::http::HeaderMap::new();
+        h.insert(
+            CONTENT_ENCODING,
+            HeaderValue::from_bytes(b"gz\xffip").unwrap(),
+        );
+        assert!(
+            unrecordable_reason(&h).is_some(),
+            "an unreadable value is not identity"
+        );
     }
 
     #[test]

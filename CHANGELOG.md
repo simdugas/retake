@@ -53,6 +53,19 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
 
 ### Fixed
 
+- A response compressed despite `accept-encoding: identity` could decode without limit:
+  a few hundred kilobytes of gzip became hundreds of megabytes in memory while
+  recording. A body now decodes to at most 64 MiB: past that, a body that is not streamed
+  is withheld from the take and passed to the client as sent, and a stream is cut off as
+  an upstream error. A streamed event longer than 16 MiB cuts its stream off the same
+  way, where it used to be held in memory however long it grew.
+- A response with several `content-encoding` header lines (such as `gzip` twice, or
+  `identity` then `gzip`) was read by its first line only: one layer was decoded and the
+  header dropped, so a body still compressed could be stored as a blob with
+  `--allow-unscanned`, and a compressed stream could be recorded as plain text or
+  passed to the client without its `content-encoding`. The lines are now read together,
+  as layered encodings, which Retake does not decode: the body is withheld, the stream
+  is not recorded, and the client gets either as sent.
 - A `retake.toml` redact pattern that matches an empty string only in context, such as
   `regex = '\b'` or `'^'`, was accepted, and the proxy then hung on the first request
   that contained a word. Such a pattern is now refused when the file loads, like one

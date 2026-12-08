@@ -347,3 +347,11 @@ Planning only: nothing is published until the owner says so.
 | # | Topic | Decision | Status |
 |---|-------|----------|--------|
 | KE1 | Telling `retake check` which errors were kept on purpose | The footer's optional `kept_errors` lists the exchanges whose account or transient errors `expect_errors` or `--allow-errors` kept; `check` skips them in `error_event` and `error_body`. Additive, so the format stays 1 (ADR 0011 #1). Exchanges, not the test's `expect_errors`, so `--allow-errors` and expected errors read the same way and a take records what happened, not the options. Takes without the field keep warning | Accepted → ADR 0001 #4, 0003 #4 |
+
+## Proxy limits (2026-12-08)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| PL1 | Decoded size of a compressed response | At most 64 MiB per body; past that, decoding fails as for a corrupt body: a whole body is withheld and passed on as sent, a stream is cut off as `upstream_error` | Accepted → ADR 0009 #10 |
+| PL2 | Size of one streamed event | At most 16 MiB held while parsing; a longer event cuts the stream off as `upstream_error` for the client and the take | Accepted → ADR 0004 #1, #5 |
+| PL3 | Several `content-encoding` lines | Read together as one list of layered encodings, which are not decoded: the body is withheld, the stream is not recorded | Accepted → ADR 0009 #10, 0005 #9 |

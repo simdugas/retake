@@ -233,7 +233,9 @@ fn recorded_pieces(lines: &[Value], field: &str) -> Vec<String> {
 fn client_text(path: &Path, field: &str) -> String {
     let mut parser = SseParser::new();
     let mut events = Vec::new();
-    parser.feed(&std::fs::read(path).unwrap(), &mut events);
+    parser
+        .feed(&std::fs::read(path).unwrap(), &mut events)
+        .unwrap();
     events
         .into_iter()
         .filter_map(|SseEvent { data, .. }| data)
