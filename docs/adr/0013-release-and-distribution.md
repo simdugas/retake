@@ -41,7 +41,8 @@ going public) until the owner explicitly says so.**
    versions. The bundled-binary wheel carries the same number.
 4. **Minimum supported Rust version (MSRV)** is declared in `Cargo.toml` (`rust-version`)
    and **CI tests both the MSRV and the latest stable Rust**. Raising the MSRV is a
-   minor-release change before 1.0.
+   minor-release change before 1.0. On pull requests, macOS runs on stable only; `main`
+   and the nightly run test both on both platforms (ADR 0016 item 2).
 
 ### Documentation and schemas
 
@@ -57,7 +58,9 @@ going public) until the owner explicitly says so.**
    - builds the bundled-binary wheel and `pytest-retake`;
    - publishes to crates.io and PyPI with **trusted publishing** (GitHub's OIDC identity;
      no API tokens stored anywhere);
-   - takes release notes from `CHANGELOG.md` (Keep a Changelog format).
+   - takes release notes from `CHANGELOG.md` (Keep a Changelog format), whose
+     `[Unreleased]` section is assembled from `changelog.d/` fragments before the tag
+     (ADR 0016 item 5).
 
    The owner pushes the tag; nothing in CI publishes without one.
 
@@ -65,9 +68,9 @@ going public) until the owner explicitly says so.**
 
 7. **Checklist before the repository is made public and 0.1.0 is released:**
    - scan the **whole git history** for secrets, not only the current files (CI runs
-     gitleaks over the whole history on every push and pull request; its allow-list
-     names the fake test secrets by their whole value, and CI checks that a generated
-     private key is still reported);
+     gitleaks over the whole history on every pull request and push to `main`; its
+     allow-list names the fake test secrets by their whole value, and CI checks that a
+     generated private key is still reported);
    - add `SECURITY.md` (private vulnerability reporting) and `CONTRIBUTING.md`;
    - declare the MSRV and test it in CI alongside latest stable (item 4);
    - confirm CI passes on GitHub;

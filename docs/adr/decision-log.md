@@ -2,6 +2,12 @@
 
 Tentative answers from design sessions. Promoted to ADRs once settled.
 
+This file holds the rounds recorded before ADR 0016. Later rounds are files of their own in
+[`decisions/`](decisions/), named `YYYY-MM-DD-<slug>.md`, so the directory lists them in
+order and no pull request edits this file
+([ADR 0016](0016-merging-pull-requests.md) item 6). A cited row, such as "decision log N1",
+is in this file or there.
+
 ## Cassette format — Round 1 (2026-11-30)
 
 | # | Topic | Decision | Status |

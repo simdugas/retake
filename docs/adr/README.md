@@ -22,5 +22,7 @@ Status values: Proposed → Accepted → (Superseded by NNNN | Deprecated).
 | [0013](0013-release-and-distribution.md) | Release and distribution | Accepted |
 | [0014](0014-drift-detection.md) | Drift detection | Accepted |
 | [0015](0015-retake-show.md) | `retake show` | Accepted |
+| [0016](0016-merging-pull-requests.md) | Merging pull requests | Accepted |
 
-Working notes and open questions: [decision-log.md](decision-log.md).
+Working notes and open questions: [decision-log.md](decision-log.md), and since ADR 0016, one
+file per round in [`decisions/`](decisions/).
