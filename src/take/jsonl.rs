@@ -1012,7 +1012,7 @@ fn header_record(header: &TakeHeader, allow_unscanned: Vec<String>) -> anyhow::R
             .clone()
             .unwrap_or_else(|| MAIN_TEST_ID.to_owned()),
         recorded_at: format_time(header.recorded_at)?,
-        retake_version: Some(super::format::RETAKE_VERSION.to_owned()),
+        retake_version: header.retake_version.clone(),
         allow_unscanned,
         refused: None,
     })
@@ -1624,6 +1624,22 @@ mod tests {
     }
 
     #[test]
+    fn the_header_round_trips_its_retake_version() {
+        let dir = tempfile::tempdir().unwrap();
+        for version in [Some("0.0.1".to_owned()), None] {
+            let path = dir.path().join("t.take");
+            let header = TakeHeader {
+                retake_version: version.clone(),
+                ..header(UNIX_EPOCH)
+            };
+            let w = JsonlTakeStore::default().create(&path, &header).unwrap();
+            w.finish(&TakeFooter::default()).unwrap();
+            let take = JsonlTakeStore::default().load(&path).unwrap();
+            assert_eq!(take.header.retake_version, version);
+        }
+    }
+
+    #[test]
     fn per_test_takes_carry_their_outcome_and_test_id() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.take");
@@ -2091,7 +2107,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("_main.take");
         let w = JsonlTakeStore::default()
-            .create(&path, &header(UNIX_EPOCH))
+            .create(&path, &TakeHeader::new(UNIX_EPOCH, None))
             .unwrap();
         w.finish(&TakeFooter::run_exit(0)).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
