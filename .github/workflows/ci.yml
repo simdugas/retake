@@ -189,6 +189,9 @@ jobs:
       - name: gitleaks (all history)
         run: gitleaks git --config .gitleaks.toml --redact --no-banner .
 
+      - name: gitleaks still reports a generated key
+        run: .github/scripts/gitleaks-canary.sh
+
   # Fails on TODO/FIXME/HACK/XXX/"workaround"/"for now" in Rust and Python comments (not
   # doc comments or docstrings) and on #[ignore] tests (AGENTS.md). Clippy denies todo!,
   # unimplemented!, dbg! and #[allow].

@@ -16,7 +16,7 @@ regexes = [
 
 [[allowlists]]
 description = "Truncated fake PEM key in the stream window tests"
-regexes = ['''-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC''']
+regexes = ['''-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\\nBKcwggSjAgEAAoIBAQC7\\n-----END PRIVATE KEY-----''']
 
 [[allowlists]]
 description = "Fake bearer token in the CLI header tests"

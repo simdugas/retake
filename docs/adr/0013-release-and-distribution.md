@@ -65,7 +65,9 @@ going public) until the owner explicitly says so.**
 
 7. **Checklist before the repository is made public and 0.1.0 is released:**
    - scan the **whole git history** for secrets, not only the current files (CI runs
-     gitleaks over the whole history on every push and pull request);
+     gitleaks over the whole history on every push and pull request; its allow-list
+     names the fake test secrets by their whole value, and CI checks that a generated
+     private key is still reported);
    - add `SECURITY.md` (private vulnerability reporting) and `CONTRIBUTING.md`;
    - declare the MSRV and test it in CI alongside latest stable (item 4);
    - confirm CI passes on GitHub;
