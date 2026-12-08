@@ -13,15 +13,72 @@ pub mod rules;
 pub mod select;
 
 use crate::exchange::{Request, Response};
-use crate::take::Take;
+use crate::take::{SESSION_TEST_ID, Take, TakeHeader};
 
-/// Builds a matcher from a loaded take.
+/// Builds a matcher from a loaded take, opened as `Role`.
 ///
 /// This is where load-time checks belong, e.g. ADR 0008 item 16 (a rule that makes two
 /// different recordings indistinguishable is an error): return `Err` and replay exits
 /// before running the command.
 pub type MatcherCtor =
-    std::sync::Arc<dyn Fn(Take) -> anyhow::Result<Box<dyn Matcher>> + Send + Sync>;
+    std::sync::Arc<dyn Fn(Take, &Role) -> anyhow::Result<Box<dyn Matcher>> + Send + Sync>;
+
+/// What a take is replayed as, known from where the run opened it, never from the take's
+/// own header (ADR 0007 item 9, ADR 0008 item 8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Role {
+    /// `_main.take`, without a test-runner plugin.
+    Main,
+    /// `_session.take`.
+    Session,
+    /// The take of the test with this ID, as `test/begin` named it.
+    Test(String),
+}
+
+impl Role {
+    /// `_main.take` and `_session.take`: unused exchanges warn instead of failing (ADR
+    /// 0007 item 9), and rules limited by `tests` do not apply (ADR 0008).
+    pub fn is_shared(&self) -> bool {
+        !matches!(self, Role::Test(_))
+    }
+
+    /// The test ID that selects rules limited by `tests` (ADR 0008 item 8).
+    pub fn test_id(&self) -> Option<&str> {
+        match self {
+            Role::Test(id) => Some(id),
+            Role::Main | Role::Session => None,
+        }
+    }
+
+    /// Refuses a take whose header says it was recorded as a shared take when it is
+    /// opened as a test's, or the other way round. A test take recorded for another test
+    /// ID is accepted (an explicit take name can carry a take across a rename); it is
+    /// matched as this role.
+    pub fn check(&self, header: &TakeHeader) -> anyhow::Result<()> {
+        let recorded = match header.test_id.as_deref() {
+            None => "_main.take",
+            Some(SESSION_TEST_ID) => "_session.take",
+            Some(_) => "a test's take",
+        };
+        let fits = match self {
+            Role::Main => header.test_id.is_none(),
+            Role::Session => header.test_id.as_deref() == Some(SESSION_TEST_ID),
+            Role::Test(_) => !header.is_shared(),
+        };
+        if fits {
+            return Ok(());
+        }
+        let opened = match self {
+            Role::Main => "_main.take".to_owned(),
+            Role::Session => "_session.take".to_owned(),
+            Role::Test(id) => format!("the take of test {id:?}"),
+        };
+        anyhow::bail!(
+            "its header says it was recorded as {recorded}, but it is used as {opened}; \
+             re-record it"
+        )
+    }
+}
 
 /// Chooses which recorded exchange answers a request.
 pub trait Matcher: Send {

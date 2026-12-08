@@ -82,12 +82,15 @@ authenticated.
 ### End-of-test behaviour
 
 11. On `end`, the proxy **waits until the test has no requests in flight**, up to the
-    **in-flight timeout** (default **120 s**, configurable globally, not per test).
+    **in-flight timeout** (default **120 s**, at most a day, configurable globally, not
+    per test).
     After the wrapped command exits, the proxy stops: it waits for requests still in
     flight and for stream recorders still writing (a stream's end is written when its
     response body is dropped, which can happen after the connection closed) within a fixed
     **shutdown grace of 10 s**, not the in-flight timeout, since the command that would
-    finish them is gone. Whatever is still running then is dropped as in item 12.
+    finish them is gone. Whatever is still running then is dropped as in item 12. A test
+    whose `end` was still waiting when the proxy stopped has no result: the run summary
+    lists it as unfinished and the run fails, as for a test that never ended.
 12. **If the timeout expires,** completed exchanges are finalized and the unfinished
     exchange is **dropped**: it is not replayed, though lines already appended to the take
     stay in the file and readers ignore them (no rewrite at finalization). Such an

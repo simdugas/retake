@@ -82,7 +82,11 @@ tolerance = 1e-9                                  # numeric tolerance, see item 
     `tool_results` that parses as a JSON object or array is parsed into the request tree
     and compared in canonical form, so rules and numeric tolerance (item 13) see its
     individual strings and numbers rather than one serialized string. Other strings are
-    not parsed.
+    not parsed. JSON is parsed inside at most **4 strings deep** (a string in embedded JSON
+    in embedded JSON, and so on), and only while the whole body stays within **128 nested
+    arrays and objects**, the limit `serde_json` sets for a body itself; a string past
+    either limit is compared as text. Without them a take could nest JSON in strings until
+    normalizing it overflows the stack and aborts replay or `retake check`.
 12. **`tool_definitions` is compared as an unordered collection, on by default.** Users can
     declare other arrays unordered (`unordered = ["…"]`).
 13. **Numeric tolerance is opt-in per rule** (`tolerance = …`), applies to JSON numbers
@@ -110,6 +114,12 @@ tolerance = 1e-9                                  # numeric tolerance, see item 
 
     Numbering only has to be identical on both sides; canonical order achieves that
     independently of serializer key order and provider.
+
+    Text in a request never stands for a token, marker or placeholder: step 2 escapes the
+    private-use characters the pipeline uses to delimit tokens and tolerance markers where
+    the request itself holds them, and step 4 marks every placeholder it writes, so a
+    literal `<UUID_1>` in one request does not equal a UUID replaced in another. Diffs and
+    `--verbose` output show placeholders and escaped characters plainly.
 
 ### Guards and visibility
 
@@ -183,6 +193,8 @@ tolerance = 1e-9                                  # numeric tolerance, see item 
     `unordered-tool-definitions` can be switched off there. Rules may also take `except`.
   - Numeric tolerance is absolute.
   - Rules apply to body values only; keys, path, query and headers get redaction only.
-  - Rules limited by `tests` never apply to `_main.take` or `_session.take`.
+  - Rules limited by `tests` never apply to `_main.take` or `_session.take`. Which take is
+    which, and the test ID the globs see, come from how the run opened the take (ADR 0007
+    item 9), never from the take's header.
   - The guard (item 16) compares responses by status and body (`request-id` always differs).
 - Follow-ups: selector mappings for providers other than Anthropic.

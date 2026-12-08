@@ -306,6 +306,33 @@ fn check_applies_the_guard_of_the_current_retake_toml() {
 }
 
 #[test]
+fn check_refuses_shared_takes_recorded_as_something_else() {
+    // ADR 0007 item 9: replay matches these files as shared takes, whatever the header.
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    let take = |test_id: &str| {
+        format!(
+            "{}\n{}{{\"type\":\"footer\",\"run_exit\":0}}\n",
+            header(test_id, current()),
+            exchange(0, "hi", "one"),
+        )
+    };
+    write(&takes, "_main.take", &take("t.py::test_a"));
+    write(&takes, "_session.take", &take("_main"));
+    write(&takes, "t.py/test_b.take", &take("_session"));
+    let out = run(retake(dir.path()).args(["check", "--takes-dir", "takes"]));
+    assert_eq!(out.status.code(), Some(1));
+    let text = stdout(&out);
+    for line in [
+        "takes/_main.take: error: structure: its header says it was recorded as a test's take",
+        "takes/_session.take: error: structure: its header says it was recorded as _main.take",
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+    assert!(!text.contains("test_b.take"), "{text}");
+}
+
+#[test]
 fn check_needs_a_takes_directory() {
     let dir = tempfile::tempdir().unwrap();
     let out = run(retake(dir.path()).args(["check", "--takes-dir", "missing"]));

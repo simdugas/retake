@@ -48,7 +48,8 @@ Structural normalization, also on by default:
 - `crlf`: CRLF becomes LF in every string. Other whitespace is compared exactly.
 - `embedded-json`: a string in `tool_results` that parses as a JSON object or array is
   compared as parsed JSON (key order and whitespace ignored). Rules then apply to the
-  strings and numbers inside it.
+  strings and numbers inside it. JSON inside such JSON is parsed too, up to 4 strings
+  deep and 128 nested arrays and objects in all; deeper strings are compared as text.
 - `unordered-tool-definitions`: the `tools` array is compared in any order.
 
 Redaction (see [Placeholders](redaction.md#placeholders)) runs as one more built-in rule. It is
@@ -104,9 +105,9 @@ tests  = ["tests/test_screenshot_*"] # optional, as for any rule
   rule.
 - A rule has exactly one of: `pattern` and `replace`, `tolerance`, or `media` and
   `match`.
-- `tests` limits a rule to takes whose test ID matches one of the globs (`*` matches any
-  characters, `?` one). Without it, a rule applies to every take; with it, it never
-  applies to `_main.take` or `_session.take`.
+- `tests` limits a rule to the takes of tests whose ID matches one of the globs (`*`
+  matches any characters, `?` one). Without it, a rule applies to every take; with it,
+  it never applies to `_main.take` or `_session.take`.
 - Unknown keys are an error.
 
 ## How rules combine

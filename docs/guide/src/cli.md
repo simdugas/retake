@@ -39,7 +39,7 @@ Arguments:
 Options:
       --takes-dir <DIR>                Directory holding take files [env: RETAKE_TAKES_DIR=] [default: tests/takes]
       --config <FILE>                  Configuration file. Default: `retake.toml` in the current directory, if there is one [env: RETAKE_CONFIG=]
-      --inflight-timeout <SECONDS>     How long the end of a test waits for that test's requests still in flight before dropping them (test-runner plugins only) [env: RETAKE_INFLIGHT_TIMEOUT=] [default: 120]
+      --inflight-timeout <SECONDS>     How long the end of a test waits for that test's requests still in flight before dropping them (test-runner plugins only), at most a day [env: RETAKE_INFLIGHT_TIMEOUT=] [default: 120]
       --fail-on-late-requests          Fail the run when a request arrives for a test that has already ended (late requests are always rejected and listed) [env: RETAKE_FAIL_ON_LATE_REQUESTS=]
   -y, --yes                            Replace an existing `_main.take` without asking (required when not on a TTY). `RETAKE_ASSUME_YES` accepts `1`/`true`/`yes`/`on`; `0`/`false`/`no`/`off` or empty mean no [env: RETAKE_ASSUME_YES=]
       --record-anthropic-url <URL>     Where `retake record` sends Anthropic requests. Defaults to your ANTHROPIC_BASE_URL, else https://api.anthropic.com. Not used by `retake replay`. [env: RETAKE_RECORD_ANTHROPIC_URL=]
@@ -62,7 +62,7 @@ Arguments:
 Options:
       --takes-dir <DIR>             Directory holding take files [env: RETAKE_TAKES_DIR=] [default: tests/takes]
       --config <FILE>               Configuration file. Default: `retake.toml` in the current directory, if there is one [env: RETAKE_CONFIG=]
-      --inflight-timeout <SECONDS>  How long the end of a test waits for that test's requests still in flight before dropping them (test-runner plugins only) [env: RETAKE_INFLIGHT_TIMEOUT=] [default: 120]
+      --inflight-timeout <SECONDS>  How long the end of a test waits for that test's requests still in flight before dropping them (test-runner plugins only), at most a day [env: RETAKE_INFLIGHT_TIMEOUT=] [default: 120]
       --fail-on-late-requests       Fail the run when a request arrives for a test that has already ended (late requests are always rejected and listed) [env: RETAKE_FAIL_ON_LATE_REQUESTS=]
       --pacing <PACING>             How fast recorded streams are served: `instant` (every event at once), `realtime` (at the recorded offsets), or a speed-up factor such as `4` (four times faster than recorded) or `0.5` (half as fast), at least `0.001` [env: RETAKE_PACING=] [default: instant]
       --allow-failed                Replay takes recorded from failed tests (kept with `--keep-failed`) instead of refusing them [env: RETAKE_ALLOW_FAILED=]

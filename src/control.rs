@@ -15,7 +15,7 @@
 use crate::dependents::Dependent;
 use crate::errors::{ErrorTracker, ExpectedError, SharedErrors, Verdict};
 use crate::finalize::{Pending, Step};
-use crate::matcher::{MatchStats, MatcherCtor, MatcherReport};
+use crate::matcher::{MatchStats, MatcherCtor, MatcherReport, Role};
 use crate::naming;
 use crate::proxy::{SharedMatcher, SharedWriter};
 use crate::staleness::StaleTake;
@@ -37,6 +37,9 @@ pub const PROTOCOL_VERSIONS: (u32, u32) = (1, 1);
 /// Default for how long `test/end` waits for the test's requests in flight (ADR 0006
 /// item 11).
 pub const DEFAULT_INFLIGHT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Upper bound of `--inflight-timeout`, in seconds: a day.
+pub const MAX_INFLIGHT_TIMEOUT_SECS: u64 = 24 * 60 * 60;
 
 /// File name of the take for requests outside any test while a plugin is active.
 pub const SESSION_TAKE: &str = "_session.take";
@@ -80,10 +83,21 @@ pub struct Test {
     pub name: PathBuf,
     sink: Sink,
     keep_failed: bool,
-    ended: Mutex<bool>,
+    stage: Mutex<Stage>,
     inflight: watch::Sender<usize>,
     no_match: AtomicUsize,
     requests: AtomicUsize,
+}
+
+/// Where a test is between `test/begin` and its result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Running,
+    /// `test/end` was called and is waiting for requests in flight or closing the take.
+    /// A test left here (the run stopped first) has no result and is reported unfinished.
+    Ending,
+    /// Its result is in the registry.
+    Ended,
 }
 
 /// Keeps a request counted as in flight for its test until dropped (after the response
@@ -240,6 +254,23 @@ pub fn decode_test_header(value: &[u8]) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// Why `test` has no result, or `None` when it has one.
+fn without_result(test: &Test) -> Option<&'static str> {
+    match *lock_ignoring_poison(&test.stage) {
+        Stage::Running => Some("began but never ended"),
+        Stage::Ending => Some(
+            "ended, but its take was never finished: the run stopped while the end of the \
+             test was still waiting for its requests in flight",
+        ),
+        Stage::Ended => None,
+    }
+}
+
+/// `duration` in whole milliseconds, saturating at `u64::MAX`.
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
 fn lock_ignoring_poison<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -323,8 +354,8 @@ impl Takes {
                 format!("Retake has no test {id:?}: the plugin did not begin it"),
             );
         };
-        let ended = lock_ignoring_poison(&test.ended);
-        if *ended {
+        let stage = lock_ignoring_poison(&test.stage);
+        if *stage != Stage::Running {
             registry.late.push(LateRequest {
                 test: id.to_owned(),
                 what: what.to_owned(),
@@ -449,7 +480,22 @@ impl Takes {
                 let recorded_at = take.header.recorded_at;
                 let by_version =
                     crate::staleness::by_version(take.header.retake_version.as_deref());
-                let matcher = matcher(take).map_err(unusable)?;
+                let role = if name == Path::new(SESSION_TAKE) {
+                    Role::Session
+                } else {
+                    Role::Test(test_id.to_owned())
+                };
+                if let Role::Test(id) = &role
+                    && let Some(recorded) = take.header.test_id.as_deref()
+                    && recorded != id
+                {
+                    eprintln!(
+                        "retake: warning: {} was recorded for test {recorded:?}; replaying it \
+                         as {id:?}",
+                        path.display()
+                    );
+                }
+                let matcher = matcher(take, &role).map_err(unusable)?;
                 if let Some(reason) = by_version {
                     lock_ignoring_poison(&self.stale).push(StaleTake {
                         path: path.clone(),
@@ -606,7 +652,7 @@ impl Takes {
             name: name.clone(),
             sink,
             keep_failed,
-            ended: Mutex::new(false),
+            stage: Mutex::new(Stage::Running),
             inflight: watch::Sender::new(0),
             no_match: AtomicUsize::new(0),
             requests: AtomicUsize::new(0),
@@ -647,15 +693,15 @@ impl Takes {
             ));
         };
         {
-            let mut ended = lock_ignoring_poison(&test.ended);
-            if *ended {
+            let mut stage = lock_ignoring_poison(&test.stage);
+            if *stage != Stage::Running {
                 return Err(Refusal(
                     409,
                     "retake_test_ended",
                     format!("test {:?} has already ended", end.id),
                 ));
             }
-            *ended = true;
+            *stage = Stage::Ending;
         }
         let mut rx = test.inflight.subscribe();
         let idle = tokio::time::timeout(self.inflight_timeout, rx.wait_for(|n| *n == 0))
@@ -679,6 +725,7 @@ impl Takes {
             summary,
             failed: !reply.failures.is_empty(),
         });
+        *lock_ignoring_poison(&test.stage) = Stage::Ended;
         Ok(reply)
     }
 
@@ -881,21 +928,19 @@ impl Takes {
                 .push(format!("  {mark}{}: {}", slash_path(&r.name), r.summary));
             report.failed |= r.failed;
         }
-        let mut unended: Vec<&Arc<Test>> = registry
+        let mut unfinished: Vec<(&Arc<Test>, &str)> = registry
             .tests
             .values()
-            .filter(|t| !*lock_ignoring_poison(&t.ended))
+            .filter_map(|t| without_result(t).map(|why| (t, why)))
             .collect();
-        unended.sort_by(|a, b| a.name.cmp(&b.name));
-        for test in unended {
+        unfinished.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+        for (test, why) in unfinished {
             let left = if self.is_record() {
                 format!("; {}.partial left in place", slash_path(&test.name))
             } else {
                 String::new()
             };
-            report
-                .lines
-                .push(format!("test {:?} began but never ended{left}", test.id));
+            report.lines.push(format!("test {:?} {why}{left}", test.id));
             report.failed = true;
         }
         if !registry.late.is_empty() {
@@ -916,17 +961,16 @@ impl Takes {
                 .iter()
                 .map(|r| (r.name.as_path(), r.summary.as_str()))
                 .collect();
-            let unended: Vec<&Path> = registry
+            let unfinished: HashMap<&Path, &str> = registry
                 .tests
                 .values()
-                .filter(|t| !*lock_ignoring_poison(&t.ended))
-                .map(|t| t.name.as_path())
+                .filter_map(|t| without_result(t).map(|why| (t.name.as_path(), why)))
                 .collect();
             let why = |name: &Path| {
                 if name == Path::new(SESSION_TAKE) {
                     session_note.clone()
-                } else if unended.contains(&name) {
-                    "began but never ended".to_owned()
+                } else if let Some(why) = unfinished.get(name) {
+                    (*why).to_owned()
                 } else {
                     ran.get(name)
                         .map_or("not run".to_owned(), |s| (*s).to_owned())
@@ -1141,7 +1185,7 @@ pub async fn handle(
                         } else {
                             "replay"
                         },
-                        inflight_timeout_ms: takes.inflight_timeout.as_millis() as u64,
+                        inflight_timeout_ms: millis(takes.inflight_timeout),
                     },
                 )),
                 Ok(Err(r)) => Err(r),
@@ -1280,6 +1324,131 @@ mod tests {
             begin(&takes, "t.py::test_Z").is_err(),
             "the path is in use now"
         );
+    }
+
+    fn write_take(path: &Path, test_id: Option<&str>) {
+        use crate::exchange::{Exchange, Provider, Request, Response, ResponseBody};
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let header = TakeHeader {
+            recorded_at: SystemTime::now(),
+            test_id: test_id.map(str::to_owned),
+            retake_version: None,
+        };
+        let store = crate::take::jsonl::JsonlTakeStore::default();
+        let mut w = store.create(path, &header).unwrap();
+        w.append(&Exchange {
+            request: Request {
+                provider: Provider::Anthropic,
+                method: "POST".into(),
+                path: "/v1/messages".into(),
+                query: None,
+                headers: Vec::new(),
+                body: bytes::Bytes::from_static(br#"{"messages":[]}"#),
+            },
+            response: Response {
+                status: 200,
+                headers: Vec::new(),
+                body: ResponseBody::Full(bytes::Bytes::from_static(br#"{"id":"1"}"#)),
+            },
+        })
+        .unwrap();
+        w.finish(&TakeFooter::outcome(TestOutcome::Passed)).unwrap();
+    }
+
+    fn replay_takes(dir: &Path) -> Arc<Takes> {
+        let store: Arc<dyn TakeStore> = Arc::new(crate::take::jsonl::JsonlTakeStore::default());
+        let takes = Takes::new(
+            Kind::Replay {
+                store,
+                matcher: crate::matcher::content::ContentMatcher::ctor(Arc::new(
+                    crate::redact::policy::Policy::builtin(),
+                )),
+                allow_failed: false,
+            },
+            dir.to_owned(),
+            Sink::Replay {
+                matcher: None,
+                missing: String::new(),
+            },
+            Duration::from_secs(1),
+            "token".into(),
+        );
+        takes.hello().unwrap();
+        Arc::new(takes)
+    }
+
+    #[tokio::test]
+    async fn a_test_take_is_matched_as_the_test_that_opens_it() {
+        for header in [None, Some(SESSION_TEST_ID), Some("t.py::test_other")] {
+            let dir = tempfile::tempdir().unwrap();
+            write_take(&dir.path().join("t.py/test_me.take"), header);
+            let takes = replay_takes(dir.path());
+            let opened = begin(&takes, "t.py::test_me");
+            if header == Some("t.py::test_other") {
+                opened.unwrap();
+                let reply = takes
+                    .end(End {
+                        id: "t.py::test_me".into(),
+                        outcome: Outcome::Passed,
+                    })
+                    .await
+                    .unwrap();
+                assert!(!reply.failures.is_empty(), "unused exchange: {reply:?}");
+            } else {
+                let Err(Refusal(409, kind, message)) = opened else {
+                    panic!("{header:?}: a shared take opened as a test take: {opened:?}")
+                };
+                assert_eq!(kind, "retake_take_unusable", "{header:?}");
+                assert!(message.contains("t.py::test_me"), "{message}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_end_cut_off_while_waiting_is_reported_as_unfinished() {
+        let dir = tempfile::tempdir().unwrap();
+        let takes = record_takes(dir.path());
+        begin(&takes, "t.py::test_cut").unwrap();
+        let Route::Take {
+            inflight: Some(_inflight),
+            ..
+        } = takes.route(Some("t.py::test_cut"), "POST /v1/messages")
+        else {
+            panic!("routed to the test's take")
+        };
+        let end = takes.end(End {
+            id: "t.py::test_cut".into(),
+            outcome: Outcome::Passed,
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), end)
+                .await
+                .is_err(),
+            "end waits for the request in flight"
+        );
+        let t = Arc::clone(&takes);
+        let report = tokio::task::spawn_blocking(move || t.finish_run(0, false))
+            .await
+            .unwrap();
+        assert!(report.failed, "{:?}", report.lines);
+        assert!(
+            report
+                .lines
+                .iter()
+                .any(|l| l.contains("t.py::test_cut") && l.contains("never finished")),
+            "{:?}",
+            report.lines
+        );
+    }
+
+    #[test]
+    fn inflight_timeout_millis_saturate() {
+        assert_eq!(millis(Duration::from_millis(120_000)), 120_000);
+        assert_eq!(
+            millis(Duration::from_secs(18_446_744_073_709_552)),
+            u64::MAX
+        );
+        assert_eq!(millis(Duration::MAX), u64::MAX);
     }
 
     #[test]

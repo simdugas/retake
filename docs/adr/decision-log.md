@@ -365,3 +365,14 @@ Planning only: nothing is published until the owner says so.
 | UT3 | A failure while sealing | Footer write, flush, sync or final-scan reread failing refuses the recording like any failed write; the kept `.partial` has no footer | Accepted → ADR 0003 item 4 |
 | UT4 | Blob reads on load | Read at most size + 1; each distinct blob verified once and shared; references may stand for at most 1 GiB per take | Accepted → ADR 0009 item 5 |
 | UT5 | Schema checks in release builds | Full record validation stays debug-only (cost); safety constraints (non-empty resource `provider`, `kind`, `id`) are checked in every build, on write and read | Accepted → ADR 0012 item 4 |
+
+## Matcher and control hardening (2026-12-08)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| MC1 | Depth of embedded JSON | Parsed at most 4 strings deep, and only while the body stays within 128 nested arrays and objects (`serde_json`'s limit for a body); deeper strings compare as text. Unbounded, nesting JSON in strings overflowed the stack and aborted replay | Accepted → ADR 0008 #11 |
+| MC2 | Shared or per-test take | Decided by how the run opened the take, not its header; the running test ID selects `tests`-scoped rules. A header of the other kind is refused (replay) or reported (`retake check`, for `_main.take` and `_session.take`); a test take recorded under another test ID is replayed with a warning, since an explicit take name can carry a take across a rename | Accepted → ADR 0007 #9, 0008 |
+| MC3 | Literal placeholder and delimiter text | Escaped: step 2 escapes the pipeline's private-use delimiters found in a request, step 4 marks the placeholders it writes; diffs show them plainly | Accepted → ADR 0008 #15 |
+| MC4 | Short `resource` IDs | IDs under 8 characters do not make dependents; an empty ID matched every request | Accepted → ADR 0007 #12 |
+| MC5 | `--inflight-timeout` bound | At most a day (86400 s); `hello`'s `inflight_timeout_ms` saturates instead of wrapping | Accepted → ADR 0006 #11 |
+| MC6 | An `end` cut off by the proxy stopping | Reported as unfinished and fails the run, like a test that never ended | Accepted → ADR 0006 #11 |

@@ -12,7 +12,9 @@
 //! 5. Compare: [`equal`], canonical equality plus numeric tolerance.
 //!
 //! Tokens and markers are kept inside JSON strings, delimited by private-use characters
-//! that never appear in step 4's output.
+//! that never appear in step 4's output. Step 2 escapes those characters where the
+//! request itself holds them, and step 4 marks every placeholder it writes, so text in a
+//! request never reads as a token, marker or placeholder (ADR 0008 item 15).
 
 use super::rules::{
     Action, CRLF, EMBEDDED_JSON, MatchRules, REDACTION, Rule, Structural, UNORDERED_TOOLS,
@@ -27,11 +29,23 @@ use std::collections::{BTreeSet, HashMap};
 /// segment to paths.
 pub const EMBEDDED: &str = "⟨json⟩";
 
+/// How many strings deep JSON is parsed inside tool results (ADR 0008 item 11); a string
+/// deeper than that is compared as text.
+pub const MAX_EMBEDDED_JSON_DEPTH: usize = 4;
+
+/// Deepest nesting of arrays and objects a body may reach with its embedded JSON parsed
+/// (ADR 0008 item 11): `serde_json`'s limit for the body itself.
+pub const MAX_NESTING: usize = 128;
+
+/// Starts every placeholder step 4 writes, so a literal `<UUID_1>` in a request differs.
+const PLACEHOLDER: char = '\u{E000}';
 const TOKEN_OPEN: char = '\u{E001}';
 const TOKEN_SEP: char = '\u{E002}';
 const TOKEN_CLOSE: char = '\u{E003}';
 const TOL_OPEN: char = '\u{E004}';
 const TOL_SEP: char = '\u{E005}';
+/// Followed by a digit `d`: the request's own `U+E000 + d` ([`escape`]).
+const ESCAPE: char = '\u{E006}';
 const REDACTED_KIND: &str = "redacted:";
 
 /// A rule as the pipeline knows it, for reporting which rules a result depends on.
@@ -108,6 +122,7 @@ impl Pipeline {
             regions,
             without,
             fired: BTreeSet::new(),
+            embedded_depth: 0,
         };
         let mut path = Vec::new();
         let body = run.structural(body, &mut path);
@@ -126,6 +141,7 @@ struct Run<'a> {
     regions: Regions,
     without: Option<RuleId>,
     fired: BTreeSet<RuleId>,
+    embedded_depth: usize,
 }
 
 fn descend<T>(path: &mut Vec<String>, key: &str, f: impl FnOnce(&mut Vec<String>) -> T) -> T {
@@ -184,14 +200,18 @@ impl Run<'_> {
                     text
                 };
                 if s.embedded_json
+                    && self.embedded_depth < MAX_EMBEDDED_JSON_DEPTH
                     && self.on(RuleId::EmbeddedJson)
                     && self.regions.contains(Region::ToolResults, path)
                     && text.trim_start().starts_with(['{', '['])
                     && let Ok(parsed @ (Value::Object(_) | Value::Array(_))) =
                         serde_json::from_str::<Value>(&text)
+                    && path.len() + self.embedded_depth + 1 + nesting(&parsed) <= MAX_NESTING
                 {
                     self.fired.insert(RuleId::EmbeddedJson);
+                    self.embedded_depth += 1;
                     let parsed = self.structural(parsed, path);
+                    self.embedded_depth -= 1;
                     let mut wrapper = Map::new();
                     wrapper.insert(EMBEDDED.to_owned(), parsed);
                     return Value::Object(wrapper);
@@ -306,7 +326,7 @@ impl Run<'_> {
             Position::Key => Vec::new(),
         };
         if found.is_empty() && active.is_empty() {
-            return text.to_owned();
+            return escape(text);
         }
         let mut next: Vec<Option<(usize, usize)>> = vec![None; active.len()];
         let mut stale = vec![true; active.len()];
@@ -351,15 +371,15 @@ impl Run<'_> {
                 break;
             };
             self.fired.insert(best.rule);
-            out.push_str(&text[at..best.start]);
+            out.push_str(&escape(&text[at..best.start]));
             out.push(TOKEN_OPEN);
-            out.push_str(&best.kind);
+            out.push_str(&escape(&best.kind));
             out.push(TOKEN_SEP);
-            out.push_str(&best.identity);
+            out.push_str(&escape(&best.identity));
             out.push(TOKEN_CLOSE);
             at = best.end;
         }
-        out.push_str(&text[at..]);
+        out.push_str(&escape(&text[at..]));
         out
     }
 
@@ -396,6 +416,15 @@ impl Run<'_> {
     }
 }
 
+/// How deeply `value`'s arrays and objects nest: 0 for a scalar.
+fn nesting(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => 1 + items.iter().map(nesting).max().unwrap_or(0),
+        Value::Object(map) => 1 + map.values().map(nesting).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
 /// The media type of a binary part: an object with `media_type`, `bytes` and a
 /// `withheld` or `blob` hash (ADR 0005 item 9, ADR 0009 items 1 and 3).
 pub fn binary_part_media(map: &Map<String, Value>) -> Option<&str> {
@@ -405,15 +434,72 @@ pub fn binary_part_media(map: &Map<String, Value>) -> Option<&str> {
         .flatten()
 }
 
-fn relax(mut map: Map<String, Value>, range: &crate::redact::body::MediaRange) -> Value {
-    for key in ["withheld", "blob", "bytes"] {
-        map.remove(key);
-    }
+fn relax(map: Map<String, Value>, range: &crate::redact::body::MediaRange) -> Value {
+    let mut map: Map<String, Value> = map
+        .into_iter()
+        .filter(|(k, _)| !["withheld", "blob", "bytes"].contains(&k.as_str()))
+        .map(|(k, v)| (escape(&k), escape_all(v)))
+        .collect();
     map.insert(
         "media_type".into(),
-        Value::String(format!("<any {}>", range.as_str())),
+        Value::String(format!("{PLACEHOLDER}<any {}>", range.as_str())),
     );
     Value::Object(map)
+}
+
+/// `text` with the private-use characters the pipeline uses written as [`ESCAPE`] and a
+/// digit, so they cannot be read as delimiters.
+fn escape(text: &str) -> String {
+    if !text.chars().any(is_reserved) {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len() + 4);
+    for c in text.chars() {
+        if is_reserved(c) {
+            out.push(ESCAPE);
+            out.push(char::from(
+                b'0' + (u32::from(c) - u32::from(PLACEHOLDER)) as u8,
+            ));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn is_reserved(c: char) -> bool {
+    (PLACEHOLDER..=ESCAPE).contains(&c)
+}
+
+/// [`escape`] on every string and key of `value`.
+fn escape_all(value: Value) -> Value {
+    match value {
+        Value::String(s) => Value::String(escape(&s)),
+        Value::Array(items) => Value::Array(items.into_iter().map(escape_all).collect()),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, v)| (escape(&k), escape_all(v)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// `text` as the request had it, with placeholders unmarked: for display only.
+fn unescape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            PLACEHOLDER => {}
+            ESCAPE => match chars.next().and_then(|d| d.to_digit(10)) {
+                Some(d) => out.extend(char::from_u32(u32::from(PLACEHOLDER) + d)),
+                None => out.push(c),
+            },
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -525,6 +611,7 @@ fn number_text(text: &str, seen: &mut Numbering) -> String {
         let kind = &after[..sep];
         let identity = &after[sep + TOKEN_SEP.len_utf8()..close];
         let n = seen.number(kind, identity);
+        out.push(PLACEHOLDER);
         match kind.strip_prefix(REDACTED_KIND) {
             Some(name) => out.push_str(&redact::placeholder(name, n)),
             None => out.push_str(&format!("<{kind}_{n}>")),
@@ -561,16 +648,18 @@ pub fn equal(a: &Value, b: &Value) -> bool {
     }
 }
 
-/// `value` for display: tolerance markers back to plain numbers.
+/// `value` for display: tolerance markers back to plain numbers, placeholders unmarked
+/// and escaped characters as the request had them.
 pub fn display(value: &Value) -> Value {
     match value {
         Value::String(s) if s.starts_with(TOL_OPEN) => s
             .split_once(TOL_SEP)
             .and_then(|(_, n)| serde_json::from_str(n).ok())
             .unwrap_or_else(|| value.clone()),
+        Value::String(s) => Value::String(unescape(s)),
         Value::Array(items) => Value::Array(items.iter().map(display).collect()),
         Value::Object(map) => {
-            Value::Object(map.iter().map(|(k, v)| (k.clone(), display(v))).collect())
+            Value::Object(map.iter().map(|(k, v)| (unescape(k), display(v))).collect())
         }
         other => other.clone(),
     }
@@ -595,6 +684,10 @@ mod tests {
         p.run(v, None).body
     }
 
+    fn shown(p: &Pipeline, v: Value) -> Value {
+        display(&norm(p, v))
+    }
+
     const U1: &str = "123e4567-e89b-12d3-a456-426614174000";
     const U2: &str = "00000000-1111-2222-3333-444444444444";
 
@@ -604,7 +697,7 @@ mod tests {
         let a = json!({"system": format!("run {U1}"), "z": [U2, U1]});
         let b = json!({"system": format!("run {U2}"), "z": [U1, U2]});
         assert_eq!(
-            norm(&p, a.clone()),
+            shown(&p, a.clone()),
             json!({"system": "run <UUID_1>", "z": ["<UUID_2>", "<UUID_1>"]})
         );
         assert_eq!(norm(&p, a), norm(&p, b));
@@ -622,7 +715,7 @@ mod tests {
             json!({"system": format!("now {t}"),
             "messages": [{"role": "user", "content": format!("at {t}")}]})
         };
-        let n = norm(&p, body("2026-12-05T10:00:00Z"));
+        let n = shown(&p, body("2026-12-05T10:00:00Z"));
         assert_eq!(n["system"], "now <TIMESTAMP_1>");
         assert_eq!(n["messages"][0]["content"], "at 2026-12-05T10:00:00Z");
     }
@@ -631,7 +724,7 @@ mod tests {
     fn overlapping_rules_leftmost_longest_then_user_first() {
         let p = pipeline("[match.builtins]\niso-date = true");
         assert_eq!(
-            norm(&p, json!({"system": "2026-12-05T10:00:00Z and 2026-12-06"})),
+            shown(&p, json!({"system": "2026-12-05T10:00:00Z and 2026-12-06"})),
             json!({"system": "<TIMESTAMP_1> and <DATE_1>"})
         );
         let p = pipeline(
@@ -639,7 +732,7 @@ mod tests {
              [[match.rules]]\nname = 'word'\nselect = 'all'\npattern = 'run [0-9a-f]{4}'\nreplace = 'W'",
         );
         assert_eq!(
-            norm(&p, json!({"system": format!("{U1} run {U2}")})),
+            shown(&p, json!({"system": format!("{U1} run {U2}")})),
             json!({"system": "<ID_1> <W_1>0000-1111-2222-3333-444444444444"})
         );
     }
@@ -672,6 +765,82 @@ mod tests {
     }
 
     #[test]
+    fn embedded_json_is_parsed_up_to_the_depth_cap() {
+        let p = pipeline("");
+        let nested = |levels: usize| {
+            let mut inner = json!({"b": 1, "a": 2}).to_string();
+            for _ in 1..levels {
+                inner = json!([inner]).to_string();
+            }
+            json!({"messages": [{"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t", "content": inner}
+            ]}]})
+        };
+        let innermost = |v: &Value, levels: usize| {
+            let mut at = &v["messages"][0]["content"][0]["content"];
+            for _ in 1..levels {
+                at = &at[EMBEDDED][0];
+            }
+            at.clone()
+        };
+        let at_cap = norm(&p, nested(MAX_EMBEDDED_JSON_DEPTH));
+        assert_eq!(
+            innermost(&at_cap, MAX_EMBEDDED_JSON_DEPTH),
+            json!({EMBEDDED: {"a": 2, "b": 1}})
+        );
+        let past = MAX_EMBEDDED_JSON_DEPTH + 1;
+        let past_cap = norm(&p, nested(past));
+        assert_eq!(
+            innermost(&past_cap, past),
+            json!(json!({"b": 1, "a": 2}).to_string())
+        );
+
+        let arrays = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+        let tool_result = |content: String| {
+            json!({"messages": [{"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t", "content": content}
+            ]}]})
+        };
+        let at = |v: &Value| v["messages"][0]["content"][0]["content"].clone();
+        let fits = MAX_NESTING - 6;
+        assert!(at(&norm(&p, tool_result(arrays(fits))))[EMBEDDED].is_array());
+        assert_eq!(
+            at(&norm(&p, tool_result(arrays(fits + 1)))),
+            json!(arrays(fits + 1))
+        );
+    }
+
+    #[test]
+    fn literal_placeholders_and_delimiters_are_only_text() {
+        let p = pipeline("");
+        let body =
+            |text: &str| json!({"system": text, "messages": [{"role": "user", "content": text}]});
+        assert_ne!(
+            norm(&p, body("delete <UUID_1>")),
+            norm(&p, body(&format!("delete {U1}")))
+        );
+        assert_ne!(
+            norm(&p, body("key <redacted:github-token:1>")),
+            norm(&p, body("key <redacted:github-token:1"))
+        );
+        let marked = |n: &str| norm(&p, body(&format!("\u{E004}1000\u{E005}{n}")));
+        assert!(!equal(&marked("1"), &marked("5")));
+        let token = |id: &str| norm(&p, body(&format!("\u{E001}UUID\u{E002}{id}\u{E003}")));
+        assert_ne!(token("a"), token("b"));
+        assert_ne!(
+            norm(&p, json!({"\u{E001}K\u{E002}a\u{E003}": 1})),
+            norm(&p, json!({"\u{E001}K\u{E002}b\u{E003}": 1}))
+        );
+        for text in ["delete <UUID_1>", "\u{E000}\u{E004}1\u{E005}2 \u{E006}<x>"] {
+            assert_eq!(display(&norm(&p, body(text))), body(text), "{text:?}");
+        }
+        assert_eq!(
+            display(&norm(&p, body(&format!("delete {U1}")))),
+            body("delete <UUID_1>")
+        );
+    }
+
+    #[test]
     fn unordered_sorts_by_kind_only() {
         let p = pipeline("[match]\nunordered = ['/ids']");
         let a = norm(
@@ -683,7 +852,10 @@ mod tests {
             json!({"ids": [format!("x {U2}"), "a", format!("x {U1}")]}),
         );
         assert_eq!(a, b);
-        assert_eq!(a, json!({"ids": ["a", "x <UUID_1>", "x <UUID_2>"]}));
+        assert_eq!(
+            display(&a),
+            json!({"ids": ["a", "x <UUID_1>", "x <UUID_2>"]})
+        );
     }
 
     #[test]
@@ -725,7 +897,7 @@ mod tests {
         assert_eq!(a.body, b.body);
         assert_eq!(a.fired, [RuleId::Rule(0)].into());
         assert_eq!(
-            a.body["messages"][0]["content"][0]["source"],
+            display(&a.body)["messages"][0]["content"][0]["source"],
             json!({"type": "base64", "media_type": "<any image/*>"})
         );
         let mut blob = part(&h2, "image/png");
@@ -754,7 +926,7 @@ mod tests {
         let a = json!({"k": "<redacted:github-token:3>"});
         let b = json!({"k": "<redacted:github-token:1>"});
         let na = p.run(a.clone(), None);
-        assert_eq!(na.body, json!({"k": "<redacted:github-token:1>"}));
+        assert_eq!(display(&na.body), json!({"k": "<redacted:github-token:1>"}));
         assert_eq!(na.fired, [RuleId::Redaction].into());
         assert_ne!(
             p.run(a, Some(RuleId::Redaction)).body,
