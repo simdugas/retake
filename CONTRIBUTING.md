@@ -6,8 +6,10 @@ test it, and what a change needs before it can be merged.
 ## How decisions are made
 
 Design decisions are recorded as Architecture Decision Records in
-[`docs/adr/`](docs/adr/README.md), with the reasoning behind each answer in
-[`docs/adr/decision-log.md`](docs/adr/decision-log.md). Read the ADRs that touch your change
+[`docs/adr/`](docs/adr/README.md), with the reasoning behind each answer in the decision
+log: [`docs/adr/decision-log.md`](docs/adr/decision-log.md) for the earlier rounds, and
+one file per round since ADR 0016 in
+[`docs/adr/decisions/`](docs/adr/decisions/README.md). Read the ADRs that touch your change
 first. If a change contradicts an ADR, or the ADRs do not cover it, open an issue to discuss
 it before writing code; accepted changes update the ADR in the same pull request.
 
@@ -98,6 +100,9 @@ the code.
 - Describe what changed and why, and link the ADR or issue it relates to.
 - Add an entry under `Unreleased` in [`CHANGELOG.md`](CHANGELOG.md) for user-visible
   changes.
+- A new round of design decisions goes in a new file in
+  [`docs/adr/decisions/`](docs/adr/decisions/README.md), not at the end of
+  `decision-log.md`.
 - Security problems: see [`SECURITY.md`](SECURITY.md) instead of opening a pull request or
   issue.
 
