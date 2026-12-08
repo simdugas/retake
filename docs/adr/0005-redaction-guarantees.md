@@ -40,6 +40,9 @@ events, and inside tool-call deltas it appears as fragments of escaped JSON.
    - For user regexes, Retake computes the maximum match length. A regex without an upper
      bound (`.*`, `\w+`) is **rejected when the config loads**, unless it declares
      `max_len`.
+   - A regex that can match an empty string anywhere in a text (`x*`, `\b`, `^`) is
+     rejected when the config loads too: an empty match redacts nothing, and the scan
+     would find it again at the same place.
 7. **Placeholders are consistent and JSON-safe.** The same value always gets the same
    placeholder within a cassette, so matching still works on replay. Placeholders contain
    no quotes or backslashes.
