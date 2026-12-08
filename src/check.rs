@@ -176,7 +176,7 @@ fn check_take(path: &Path, policy: &Arc<Policy>, blobs: &BlobDir, findings: &mut
             message,
         })
     };
-    let bytes = match std::fs::read(path) {
+    let bytes = match crate::take::files::read(path) {
         Ok(b) => b,
         Err(e) => return add(None, Severity::Error, "unreadable", e.to_string()),
     };

@@ -66,7 +66,7 @@ pub fn list(dir: &Path, now: SystemTime) -> anyhow::Result<Listing> {
         .iter()
         .map(|path| {
             let rel = path.strip_prefix(dir).unwrap_or(path);
-            let loaded = std::fs::read(path)
+            let loaded = crate::take::files::read(path)
                 .map_err(anyhow::Error::from)
                 .and_then(|b| jsonl::parse_bytes(&b, None));
             match loaded {

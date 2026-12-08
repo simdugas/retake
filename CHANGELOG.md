@@ -66,6 +66,28 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
   passed to the client without its `content-encoding`. The lines are now read together,
   as layered encodings, which Retake does not decode: the body is withheld, the stream
   is not recorded, and the client gets either as sent.
+- Retake no longer follows symbolic links in a takes directory. A take, `.partial`
+  file, blob or `_resource.take` that is a link is refused, and temporary copies
+  (`.completing`, `.refusing`, `.rewriting`, blob temporaries) are created only where
+  nothing exists, so a link committed to a repository can no longer make `retake
+  finalize`, `retake clean`, `retake reap` or a recording overwrite a file elsewhere,
+  or make `retake check` read `/dev/zero` until memory runs out. Blobs are read no
+  further than their recorded size.
+- Recordings writing the same blob from several threads no longer fail with "No such
+  file or directory".
+- A recording whose footer cannot be written (or whose `.partial` cannot be reread for
+  the final scan) is now refused and its `.partial` marked as such, instead of being
+  left looking like a crash's leftover that `retake finalize` would complete.
+- When the resources of a discarded recording, or of a take being replaced, cannot be
+  saved to `_resource.take`, the `.partial` (marked refused) or the old take is now
+  kept, so `retake reap` can still find them. Records appended to `_resource.take`
+  after an interrupted write no longer join the torn line and get lost.
+- Loading a take reads and verifies each blob once and shares its content between the
+  responses that use it; a take whose blob references would stand for more than 1 GiB
+  in total is refused.
+- Resource records with an empty `provider`, `kind` or `id` are refused when a take is
+  read or written in release builds too, as the take schema requires; `retake reap`
+  skips them.
 - A `retake.toml` redact pattern that matches an empty string only in context, such as
   `regex = '\b'` or `'^'`, was accepted, and the proxy then hung on the first request
   that contained a word. Such a pattern is now refused when the file loads, like one

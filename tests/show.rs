@@ -478,3 +478,18 @@ fn no_string_from_a_take_reaches_the_terminal_unescaped() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_linked_take_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = write_take(dir.path(), "real.take", &[]);
+    let path = dir.path().join("linked.take");
+    std::os::unix::fs::symlink(&real.path, &path).unwrap();
+    let linked = Target {
+        path,
+        label: "linked.take".to_owned(),
+    };
+    let err = format!("{:#}", load(&linked, now()).unwrap_err());
+    assert!(err.contains("symbolic link"), "{err}");
+}

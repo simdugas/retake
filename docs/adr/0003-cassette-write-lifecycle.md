@@ -69,7 +69,10 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
    bodies, and `stream_end` keeps its meaning (ADR 0004).
 
    A failed write to the take (a full disk, a `_blobs/` directory that cannot be written)
-   also refuses the recording: no later write is attempted and the test fails.
+   also refuses the recording: no later write is attempted and the test fails. This
+   includes the end of the recording: a footer that cannot be written, flushed or synced,
+   or a `.partial` that cannot be reread for the final scan, refuses it like any other
+   write, and a footer already written is dropped from the kept `.partial`.
 
    A refused recording is treated like a failed test (previous cassette kept), except that
    its `.partial` is kept for debugging like any leftover (item 5), unless the final
@@ -105,7 +108,9 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
    (`.take.partial.refusing`, `.take.partial.completing`), which is removed if the rewrite
    fails. `.gitignore` does not cover such a copy and the final scan never read it, so one
    left by a run that stopped mid-rewrite is a leftover too: `retake check` warns about it
-   and `retake clean` removes it.
+   and `retake clean` removes it. A temporary copy is always created under a name
+   nothing holds: whatever a stopped run (or a commit) left at that name is removed
+   first, never written through.
 
 6. **The plugin tells the proxy when a test ends, and its outcome, through an HTTP control
    endpoint on the proxy** (ADR 0006). If that signal never arrives (the plugin crashed, the
@@ -142,7 +147,22 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
    - **When a recording is discarded or refused, or a take or `.partial` holding
      `resource` records is replaced or removed, those records are first appended to
      `_resource.take`** (ADR 0002), so `retake reap` can still find every resource a run
-     created.
+     created. When they cannot be saved, nothing that names them is removed: a discarded
+     recording keeps its `.partial`, marked refused (item 4) for that reason, a take is
+     not replaced and the new recording stays a `.partial`, and `retake clean` keeps
+     a leftover. The command reports it and fails.
+   - A record is appended to `_resource.take` on a line of its own: if the file does not
+     end with a newline (a write was interrupted), one is written first, so the torn line
+     never swallows the new record.
+
+10. **Files in a takes directory are never followed through symbolic links.** A takes
+    directory is committed, so a pull or a checkout can put a symbolic link at any name
+    Retake reads or writes there: a take, a `.partial`, a blob, `_resource.take`, or a
+    temporary copy (item 5). Retake refuses to read or write a take, `.partial`, blob or
+    `_resource.take` that is a symbolic link (or is not a regular file), naming it, and
+    creates temporary files only where nothing exists (item 5), so a link can neither
+    redirect a write to a file elsewhere nor make a read never end (a link to
+    `/dev/zero`). Links in the directories above these files are followed as usual.
 
 ## Alternatives considered
 

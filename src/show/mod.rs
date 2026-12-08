@@ -87,7 +87,7 @@ fn test_ids(dir: &Path) -> anyhow::Result<Vec<(PathBuf, String)>> {
     Ok(crate::ls::paths(dir)?
         .into_iter()
         .filter_map(|path| {
-            let text = std::fs::read(&path).ok()?;
+            let text = crate::take::files::read(&path).ok()?;
             let first = text.split(|&b| b == b'\n').next()?;
             let header: Value = serde_json::from_slice(first).ok()?;
             let id = header.get("test_id")?.as_str()?.to_owned();
@@ -99,7 +99,7 @@ fn test_ids(dir: &Path) -> anyhow::Result<Vec<(PathBuf, String)>> {
 /// Reads the take at `target` and builds its view, aged against `now`. Fails, with the
 /// reason, when the take cannot be read or does not parse.
 pub fn load(target: &Target, now: SystemTime) -> anyhow::Result<TakeView> {
-    let bytes = std::fs::read(&target.path)?;
+    let bytes = crate::take::files::read(&target.path)?;
     let take = jsonl::parse_bytes(&bytes, None)?;
     let records: Vec<Value> = bytes
         .split(|&b| b == b'\n')
@@ -121,7 +121,7 @@ pub fn load(target: &Target, now: SystemTime) -> anyhow::Result<TakeView> {
 fn session(path: &Path, take: &Take) -> Option<Session> {
     let parent = path.parent()?;
     let read = |p: &Path| {
-        let bytes = std::fs::read(p).ok()?;
+        let bytes = crate::take::files::read(p).ok()?;
         jsonl::parse_bytes(&bytes, None).ok()
     };
     if take.header.test_id.as_deref() == Some(SESSION_TEST_ID) {

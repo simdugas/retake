@@ -15,6 +15,7 @@
 //! - replay: [`TakeStore::load`] once at run start; the result goes to the matcher.
 
 pub mod blobs;
+pub mod files;
 pub mod format;
 pub mod jsonl;
 
@@ -334,7 +335,9 @@ pub trait TakeWriter: Send {
     fn drop_exchange(&mut self, dropped: ExchangeId, retry: ExchangeId) -> anyhow::Result<()>;
 
     /// Abandons the recording: removes `<path>.partial` and leaves the take at `<path>`
-    /// untouched (a failed or skipped test, ADR 0003 item 3).
+    /// untouched (a failed or skipped test, ADR 0003 item 3). When the resources it
+    /// created cannot be saved to `_resource.take`, the `.partial` is kept instead, as
+    /// [`TakeWriter::keep`] does, and an error returned (ADR 0003 item 9).
     fn discard(self: Box<Self>) -> anyhow::Result<()>;
 
     /// Abandons a refused recording but keeps `<path>.partial` for debugging, without a
@@ -360,8 +363,8 @@ pub trait TakeWriter: Send {
     /// Ends the recording without replacing the take yet: appends the footer and runs
     /// the final secret scan (ADR 0005 item 8). The returned [`Sealed`] renames it.
     /// A secret found by the scan deletes the `.partial` and returns an error; after a
-    /// failed write ([`TakeWriter::write_error`]) it returns an error and keeps the
-    /// `.partial` as [`TakeWriter::keep`] does.
+    /// failed write ([`TakeWriter::write_error`]), the footer's included, it returns an
+    /// error and keeps the `.partial` as [`TakeWriter::keep`] does.
     ///
     /// Must honour ADR 0001 item 4, ADR 0002 item 6: append the footer record;
     /// `_main.take` is always kept, even when `run_exit != 0`.
@@ -408,22 +411,28 @@ pub struct Sealed {
 impl Sealed {
     /// Renames the `.partial` over the take. Resources the replaced take created and
     /// did not delete, and that the new one does not name, go to `_resource.take` first,
-    /// so `retake reap` still finds them.
-    /// A failure to save them is reported after the rename, which still happens.
+    /// so `retake reap` still finds them. When they cannot be saved, the take is not
+    /// replaced (it still names them) and the `.partial` stays (ADR 0003 item 9).
     pub fn commit(&self) -> anyhow::Result<()> {
-        let stashed = match &self.resource_take {
-            Some(file) => crate::resource::stash_superseded(&self.path, Some(&self.partial), file)
-                .map_err(|e| e.context("cannot save the replaced take's resources")),
-            None => Ok(0),
-        };
+        if let Some(file) = &self.resource_take {
+            crate::resource::stash_superseded(&self.path, Some(&self.partial), file).map_err(
+                |e| {
+                    e.context(format!(
+                        "cannot save the replaced take's resources, so {} was not replaced \
+                         and {} is left in place",
+                        self.path.display(),
+                        self.partial.display()
+                    ))
+                },
+            )?;
+        }
         std::fs::rename(&self.partial, &self.path).map_err(|e| {
             anyhow::anyhow!(
                 "cannot rename {} to {}: {e}",
                 self.partial.display(),
                 self.path.display()
             )
-        })?;
-        stashed.map(|_| ())
+        })
     }
 }
 

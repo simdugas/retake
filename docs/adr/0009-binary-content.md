@@ -67,7 +67,13 @@ re-encoded uploads, PDFs with a creation date) could never match.
    documented.
 5. **Blobs are verified when a take is loaded.** Every blob a take refers to must exist and
    match its hash, or the take is refused (exit 2) naming the missing or changed blob, as
-   for a take without a footer (ADR 0001).
+   for a take without a footer (ADR 0001). A blob is read no further than its recorded
+   size and one byte, and one that is a symbolic link is refused (ADR 0003 item 10).
+   Each distinct blob is read and verified once per load, and its content is shared by
+   every reference to it. The content all of a take's references stand for, counted
+   once per reference, may not exceed 1 GiB: a take whose references would expand to
+   more is refused, so a few hundred kilobytes of take naming one large blob many
+   times cannot make a load allocate gigabytes.
 6. **Content not opted in stays hash-only**: nothing but the hash, size and media type
    reaches disk (ADR 0005 #9 unchanged).
 

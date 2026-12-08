@@ -71,7 +71,7 @@
 //! `retake_version` (ADR 0010 item 1) is optional on read: takes recorded before it
 //! existed lack it. The schema of every record is `schema/take-v1.schema.json`.
 
-use super::blobs::{BlobDir, BlobRef};
+use super::blobs::{BlobDir, BlobRef, BlobSource, TakeBlobs};
 use super::{
     ExchangeId, Leftover, RunExit, Sealed, StreamId, Take, TakeFooter, TakeHeader, TakeStore,
     TakeWriter, TestOutcome,
@@ -275,7 +275,7 @@ impl StoredBody {
         }
     }
 
-    fn decode(self, blobs: Option<&BlobDir>) -> anyhow::Result<Decoded> {
+    fn decode(self, blobs: Option<&TakeBlobs>) -> anyhow::Result<Decoded> {
         let keys = [
             self.body.is_some(),
             self.body_text.is_some(),
@@ -306,7 +306,7 @@ impl StoredBody {
         } else if let Some(b) = self.body_blob {
             let blob = BlobRef::from_json(&b).context("body_blob is not a blob reference")?;
             Decoded::Bytes(match blobs {
-                Some(blobs) => Bytes::from(blobs.read(&blob)?),
+                Some(blobs) => blobs.content(&blob)?,
                 None => Bytes::from(serde_json::to_vec(&b)?),
             })
         } else if let Some(b64) = self.body_base64 {
@@ -372,7 +372,7 @@ impl StoredData {
 
     fn decode_event(
         mut self,
-        blobs: Option<&BlobDir>,
+        blobs: Option<&TakeBlobs>,
         withheld: &mut Option<Withheld>,
     ) -> anyhow::Result<Option<String>> {
         if let Some(v) = &mut self.data {
@@ -382,7 +382,7 @@ impl StoredData {
             if let Some(blobs) = blobs {
                 let mut refs = BTreeSet::new();
                 super::blobs::references(v, &mut refs);
-                refs.iter().try_for_each(|r| blobs.read(r).map(drop))?;
+                refs.iter().try_for_each(|r| blobs.verify(r).map(drop))?;
                 crate::redact::body::to_wire(v, blobs)?;
             }
         }
@@ -475,17 +475,18 @@ impl TakeStore for JsonlTakeStore {
     }
 
     fn load(&self, path: &Path) -> anyhow::Result<Take> {
-        let file = File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+        let file =
+            super::files::open(path).with_context(|| format!("cannot open {}", path.display()))?;
         let mut reader = BufReader::new(file);
         if reader.fill_buf()?.starts_with(&ZSTD_MAGIC) {
             bail!("compressed takes (ADR 0001 item 6) are not supported yet");
         }
-        parse(reader, Some(&self.blob_dir(path)))
+        parse(reader, Some(&TakeBlobs::new(&self.blob_dir(path))))
     }
 
     fn complete(&self, partial: &Path, footer: &TakeFooter) -> anyhow::Result<()> {
-        let bytes =
-            std::fs::read(partial).with_context(|| format!("cannot read {}", partial.display()))?;
+        let bytes = super::files::read(partial)
+            .with_context(|| format!("cannot read {}", partial.display()))?;
         if bytes.starts_with(&ZSTD_MAGIC) {
             bail!("compressed takes (ADR 0001 item 6) are not supported yet");
         }
@@ -541,8 +542,11 @@ impl TakeStore for JsonlTakeStore {
         check_schema(&record)?;
         out.extend_from_slice(&serde_json::to_vec(&record)?);
         out.push(b'\n');
-        parse(out.as_slice(), Some(&self.blob_dir(partial)))
-            .with_context(|| format!("cannot complete {}", partial.display()))?;
+        parse(
+            out.as_slice(),
+            Some(&TakeBlobs::new(&self.blob_dir(partial))),
+        )
+        .with_context(|| format!("cannot complete {}", partial.display()))?;
         let findings = crate::redact::scan::scan(&self.policy.patterns, out.as_slice())?;
         if !findings.is_empty() {
             std::fs::remove_file(partial)
@@ -562,7 +566,7 @@ impl TakeStore for JsonlTakeStore {
 impl JsonlTakeStore {
     fn open(&self, path: &Path, header: &TakeHeader) -> anyhow::Result<JsonlTakeWriter> {
         let partial = with_suffix(path, ".partial");
-        let file = File::create(&partial)
+        let file = super::files::create(&partial)
             .with_context(|| format!("cannot create {}", partial.display()))?;
         let mut writer = JsonlTakeWriter {
             path: path.to_owned(),
@@ -913,12 +917,17 @@ impl TakeWriter for JsonlTakeWriter {
     }
 
     fn discard(self: Box<Self>) -> anyhow::Result<()> {
-        let stashed = self.stash_resources();
+        if let Err(e) = self.stash_resources() {
+            let left = match self.keep_marked(&format!("{e:#}")) {
+                Ok(l) => l.describe(),
+                Err(k) => format!("{k:#}"),
+            };
+            return Err(e.context(left));
+        }
         let JsonlTakeWriter { partial, out, .. } = *self;
         drop(out);
         std::fs::remove_file(&partial)
-            .with_context(|| format!("cannot remove {}", partial.display()))?;
-        stashed
+            .with_context(|| format!("cannot remove {}", partial.display()))
     }
 
     fn keep(self: Box<Self>, reason: &str) -> anyhow::Result<Leftover> {
@@ -934,7 +943,20 @@ impl TakeWriter for JsonlTakeWriter {
     }
 
     fn seal(mut self: Box<Self>, footer: &TakeFooter) -> anyhow::Result<Sealed> {
-        if let Some(e) = self.write_error.clone() {
+        let record = Record::Footer {
+            run_exit: footer.run_exit.map(stored_run_exit),
+            outcome: footer.outcome.map(Into::into),
+            unscanned: std::mem::take(&mut self.unscanned),
+            kept_errors: stored_kept_errors(footer),
+        };
+        let sealed = self.poison_on_error(|w| {
+            w.write_line(&record)?;
+            w.out.flush()?;
+            w.out.get_ref().sync_all()?;
+            w.final_scan()
+        });
+        let Some(findings) = sealed.ok() else {
+            let e = self.write_error.clone().unwrap_or_default();
             let left = match self.keep(&format!("a write failed: {e}")) {
                 Ok(l) => l.describe(),
                 Err(k) => format!("{k:#}"),
@@ -942,17 +964,7 @@ impl TakeWriter for JsonlTakeWriter {
             bail!(
                 "a write failed ({e}); the recording was refused and the previous take kept; {left}"
             );
-        }
-        let unscanned = std::mem::take(&mut self.unscanned);
-        self.write_line(&Record::Footer {
-            run_exit: footer.run_exit.map(stored_run_exit),
-            outcome: footer.outcome.map(Into::into),
-            unscanned,
-            kept_errors: stored_kept_errors(footer),
-        })?;
-        self.out.flush()?;
-        self.out.get_ref().sync_all()?;
-        let findings = self.final_scan()?;
+        };
         if !findings.is_empty() {
             let stashed = self.stash_resources();
             let _ = std::fs::remove_file(&self.partial);
@@ -992,8 +1004,8 @@ impl JsonlTakeWriter {
         if let Some(deleted) = mark_refused_or_remove(&partial, flushed, &reason)? {
             return Ok(deleted);
         }
-        let file =
-            File::open(&partial).with_context(|| format!("cannot reread {}", partial.display()))?;
+        let file = super::files::open(&partial)
+            .with_context(|| format!("cannot reread {}", partial.display()))?;
         let findings = crate::redact::scan::scan(&policy.patterns, BufReader::new(file))?;
         if findings.is_empty() {
             return Ok(Leftover::Kept(partial));
@@ -1009,7 +1021,7 @@ impl JsonlTakeWriter {
     }
 
     fn final_scan(&self) -> anyhow::Result<Vec<crate::redact::scan::Finding>> {
-        let file = File::open(&self.partial)
+        let file = super::files::open(&self.partial)
             .with_context(|| format!("cannot reread {}", self.partial.display()))?;
         crate::redact::scan::scan(&self.policy.patterns, BufReader::new(file))
     }
@@ -1041,6 +1053,9 @@ pub fn resource_line(record: &ResourceRecord) -> anyhow::Result<Vec<u8>> {
 }
 
 fn record_line(record: &Record) -> anyhow::Result<Vec<u8>> {
+    if let Record::Resource(r) = record {
+        r.check()?;
+    }
     let mut line = serde_json::to_vec(record)?;
     check_schema(record)?;
     line.push(b'\n');
@@ -1055,8 +1070,9 @@ fn check_schema(record: &Record) -> anyhow::Result<()> {
 }
 
 fn mark_refused(partial: &Path, reason: &str) -> anyhow::Result<()> {
-    let bytes =
-        std::fs::read(partial).with_context(|| format!("cannot reread {}", partial.display()))?;
+    let mut bytes = super::files::read(partial)
+        .with_context(|| format!("cannot reread {}", partial.display()))?;
+    bytes.truncate(without_footer(&bytes));
     let end = bytes
         .iter()
         .position(|b| *b == b'\n')
@@ -1070,6 +1086,18 @@ fn mark_refused(partial: &Path, reason: &str) -> anyhow::Result<()> {
     let mut out = record_line(&header)?;
     out.extend_from_slice(&bytes[end..]);
     replace_through(partial, crate::leftovers::REFUSING_SUFFIX, &out)
+}
+
+/// The length of `bytes` without its last line if that line is a footer record, which a
+/// seal that failed after writing it leaves behind (ADR 0003 item 4: a refused `.partial`
+/// is kept without a footer).
+fn without_footer(bytes: &[u8]) -> usize {
+    let body = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    let start = body.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    match serde_json::from_slice(body[start..].trim_ascii()) {
+        Ok(Record::Footer { .. }) if start > 0 => start,
+        _ => bytes.len(),
+    }
 }
 
 fn mark_refused_or_remove(
@@ -1092,28 +1120,20 @@ fn mark_refused_or_remove(
 
 fn replace_through(path: &Path, suffix: &str, bytes: &[u8]) -> anyhow::Result<()> {
     let tmp = with_suffix(path, suffix);
-    let replaced = File::create(&tmp)
-        .with_context(|| format!("cannot create {}", tmp.display()))
-        .and_then(|mut file| {
-            file.write_all(bytes)
-                .and_then(|()| file.sync_all())
-                .with_context(|| format!("cannot write {}", tmp.display()))
-        })
-        .and_then(|()| {
-            std::fs::rename(&tmp, path)
-                .with_context(|| format!("cannot replace {}", path.display()))
-        });
-    if replaced.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    replaced
+    super::files::replace(path, &tmp, bytes).with_context(|| {
+        format!(
+            "cannot replace {} through {}",
+            path.display(),
+            tmp.display()
+        )
+    })
 }
 
 /// Why the recording at `partial` (a `.partial` file) was refused, if its header says it
 /// was (decision D4). Reads the first line only.
 pub fn refused(partial: &Path) -> anyhow::Result<Option<String>> {
     let mut line = Vec::new();
-    BufReader::new(File::open(partial)?).read_until(b'\n', &mut line)?;
+    BufReader::new(super::files::open(partial)?).read_until(b'\n', &mut line)?;
     match serde_json::from_slice(line.trim_ascii())? {
         Record::Header { refused, .. } => Ok(refused),
         _ => bail!("line 1 is not a header"),
@@ -1135,7 +1155,7 @@ pub fn parse_bytes(bytes: &[u8], blobs: Option<&BlobDir>) -> anyhow::Result<Take
     if is_compressed(bytes) {
         bail!("compressed takes (ADR 0001 item 6) are not supported yet");
     }
-    parse(bytes, blobs)
+    parse(bytes, blobs.map(TakeBlobs::new).as_ref())
 }
 
 /// Whether `bytes` start with the zstd magic number (ADR 0001 item 6).
@@ -1143,7 +1163,7 @@ pub fn is_compressed(bytes: &[u8]) -> bool {
     bytes.starts_with(&ZSTD_MAGIC)
 }
 
-fn parse(mut reader: impl BufRead, blobs: Option<&BlobDir>) -> anyhow::Result<Take> {
+fn parse(mut reader: impl BufRead, blobs: Option<&TakeBlobs>) -> anyhow::Result<Take> {
     let mut header = None;
     let mut requests: BTreeMap<usize, Request> = BTreeMap::new();
     let mut responses: BTreeMap<usize, PendingResponse> = BTreeMap::new();
@@ -1307,6 +1327,7 @@ fn parse(mut reader: impl BufRead, blobs: Option<&BlobDir>) -> anyhow::Result<Ta
                 );
             }
             Record::Resource(r) => {
+                r.check().with_context(|| format!("line {number}"))?;
                 match (r.action, r.exchange, &r.take) {
                     (Action::Reaped, _, _) | (_, Some(_), Some(_)) => {}
                     (_, Some(exchange), None) => anyhow::ensure!(
@@ -1397,13 +1418,13 @@ fn parse(mut reader: impl BufRead, blobs: Option<&BlobDir>) -> anyhow::Result<Ta
     })
 }
 
-fn verify_blobs(body: &StoredBody, blobs: Option<&BlobDir>) -> anyhow::Result<()> {
+fn verify_blobs(body: &StoredBody, blobs: Option<&TakeBlobs>) -> anyhow::Result<()> {
     let Some(blobs) = blobs else {
         return Ok(());
     };
     let mut refs = BTreeSet::new();
     body.blobs(&mut refs);
-    refs.iter().try_for_each(|r| blobs.read(r).map(drop))
+    refs.iter().try_for_each(|r| blobs.verify(r).map(drop))
 }
 
 fn header_format(line: &[u8]) -> anyhow::Result<u32> {
@@ -1759,7 +1780,7 @@ mod tests {
         let blob = BlobRef::of(b"\xff\x00", "application/octet-stream");
         blobs.write(&blob, b"\xff\x00").unwrap();
         let stored = || StoredBody::from_form(BodyForm::Blob(blob.clone()));
-        let Decoded::Bytes(got) = stored().decode(Some(&blobs)).unwrap() else {
+        let Decoded::Bytes(got) = stored().decode(Some(&TakeBlobs::new(&blobs))).unwrap() else {
             panic!("not bytes")
         };
         assert_eq!(&got[..], b"\xff\x00");
@@ -2573,6 +2594,264 @@ mod tests {
         assert!(take(&[head, req, with_body, end, footer]).is_err());
         let bad = r#"{"type":"stream_end","exchange":0,"offset_ms":2,"outcome":"meh"}"#;
         assert!(take(&[head, req, streamed, bad, footer]).is_err());
+    }
+
+    #[cfg(unix)]
+    fn victim(dir: &Path) -> PathBuf {
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, "precious").unwrap();
+        victim
+    }
+
+    #[cfg(unix)]
+    fn untouched(victim: &Path) {
+        assert_eq!(std::fs::read_to_string(victim).unwrap(), "precious");
+    }
+
+    #[cfg(unix)]
+    fn regular_file(path: &Path) -> bool {
+        std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_partial_is_refused_and_never_written_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let victim = victim(dir.path());
+        let path = dir.path().join("t.take");
+        std::os::unix::fs::symlink(&victim, with_suffix(&path, ".partial")).unwrap();
+        let err = JsonlTakeStore::default()
+            .open(&path, &header(SystemTime::now()))
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("symbolic link"), "{err:#}");
+        untouched(&victim);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_temporary_copy_is_never_written_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let victim = victim(dir.path());
+        let store = JsonlTakeStore::default();
+        let path = dir.path().join("t.take");
+        let partial = with_suffix(&path, ".partial");
+        let mut w = store.create(&path, &header(SystemTime::now())).unwrap();
+        w.append(&exchange(0)).unwrap();
+        let refusing = with_suffix(&partial, crate::leftovers::REFUSING_SUFFIX);
+        std::os::unix::fs::symlink(&victim, &refusing).unwrap();
+        assert_eq!(w.keep("refused").unwrap(), Leftover::Kept(partial.clone()));
+        untouched(&victim);
+        assert!(regular_file(&partial));
+        assert_eq!(refused(&partial).unwrap().as_deref(), Some("refused"));
+        assert!(std::fs::symlink_metadata(&refusing).is_err());
+
+        let session = dir.path().join(crate::control::SESSION_TAKE);
+        let mut w = store.open(&session, &header(SystemTime::now())).unwrap();
+        w.append(&exchange(1)).unwrap();
+        drop(w);
+        let completing = with_suffix(
+            &with_suffix(&session, ".partial"),
+            crate::leftovers::COMPLETING_SUFFIX,
+        );
+        std::os::unix::fs::symlink(&victim, &completing).unwrap();
+        std::fs::remove_file(&partial).unwrap();
+        let outcome = crate::finalize::from_disk(&store, dir.path()).unwrap();
+        assert!(!outcome.failed, "{:?}", outcome.lines);
+        untouched(&victim);
+        assert!(regular_file(&session));
+        assert_eq!(store.load(&session).unwrap().exchanges.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_takes_are_refused_when_loaded_or_completed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JsonlTakeStore::default();
+        let real = dir.path().join("real.take");
+        let mut w = store.create(&real, &header(SystemTime::now())).unwrap();
+        w.append(&exchange(0)).unwrap();
+        w.finish(&TakeFooter::run_exit(0)).unwrap();
+        let linked = dir.path().join("linked.take");
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+        let err = store.load(&linked).unwrap_err();
+        assert!(format!("{err:#}").contains("symbolic link"), "{err:#}");
+        let partial = dir.path().join("linked.take.partial");
+        std::os::unix::fs::symlink(&real, &partial).unwrap();
+        let err = store
+            .complete(&partial, &TakeFooter::unfinished_run())
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("symbolic link"), "{err:#}");
+        assert!(refused(&partial).is_err());
+    }
+
+    #[test]
+    fn a_failed_footer_write_keeps_the_partial_marked_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(crate::control::SESSION_TAKE);
+        std::fs::write(&path, "old").unwrap();
+        let store = JsonlTakeStore::default();
+        let mut w = store.open(&path, &header(SystemTime::now())).unwrap();
+        w.append(&exchange(0)).unwrap();
+        w.lines_until_failure = Some(0);
+        let err = format!(
+            "{:#}",
+            Box::new(w).seal(&TakeFooter::run_exit(0)).unwrap_err()
+        );
+        assert!(err.contains("a write failed"), "{err}");
+        let partial = with_suffix(&path, ".partial");
+        let why = refused(&partial).unwrap().unwrap();
+        assert!(why.starts_with("a write failed: "), "{why}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+        let outcome = crate::finalize::from_disk(&store, dir.path()).unwrap();
+        assert!(outcome.failed, "{:?}", outcome.lines);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+    }
+
+    #[test]
+    fn a_kept_partial_loses_a_footer_written_before_the_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.take");
+        let store = JsonlTakeStore::default();
+        let mut w = store.open(&path, &header(SystemTime::now())).unwrap();
+        w.append(&exchange(0)).unwrap();
+        w.write_line(&Record::Footer {
+            run_exit: Some(Some(0)),
+            outcome: None,
+            unscanned: Vec::new(),
+            kept_errors: Vec::new(),
+        })
+        .unwrap();
+        let partial = with_suffix(&path, ".partial");
+        assert_eq!(
+            Box::new(w).keep("a write failed: disk full").unwrap(),
+            Leftover::Kept(partial.clone())
+        );
+        let take = store.load(&partial).unwrap();
+        assert_eq!(take.footer, None, "never finalizable");
+        assert_eq!(take.exchanges.len(), 1);
+    }
+
+    #[test]
+    fn a_discarded_partial_is_kept_when_its_resources_cannot_be_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JsonlTakeStore::default().with_takes_dir(dir.path());
+        std::fs::create_dir(dir.path().join(crate::resource::RESOURCE_TAKE)).unwrap();
+        let path = dir.path().join("t.take");
+        let mut w = store.create(&path, &header(SystemTime::now())).unwrap();
+        let e = w.append(&exchange(0)).unwrap();
+        w.resource(e, &detected("file_a", Action::Created)).unwrap();
+        let err = format!("{:#}", w.discard().unwrap_err());
+        assert!(err.contains("cannot save its resources"), "{err}");
+        let partial = with_suffix(&path, ".partial");
+        assert!(err.contains("kept for debugging"), "{err}");
+        let why = refused(&partial).unwrap().unwrap();
+        assert!(why.contains("cannot save its resources"), "{why}");
+        assert_eq!(store.load(&partial).unwrap().resources.len(), 1);
+    }
+
+    #[test]
+    fn a_take_is_not_replaced_when_its_resources_cannot_be_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JsonlTakeStore::default().with_takes_dir(dir.path());
+        let path = dir.path().join("t.take");
+        let mut w = store.create(&path, &header(SystemTime::now())).unwrap();
+        let e = w.append(&exchange(0)).unwrap();
+        w.resource(e, &detected("file_a", Action::Created)).unwrap();
+        w.finish(&TakeFooter::run_exit(0)).unwrap();
+        let old = std::fs::read(&path).unwrap();
+
+        std::fs::create_dir(dir.path().join(crate::resource::RESOURCE_TAKE)).unwrap();
+        let mut w = store.create(&path, &header(SystemTime::now())).unwrap();
+        w.append(&exchange(1)).unwrap();
+        let sealed = w.seal(&TakeFooter::run_exit(0)).unwrap();
+        let err = format!("{:#}", sealed.commit().unwrap_err());
+        assert!(err.contains("resources"), "{err}");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            old,
+            "the old take still names file_a"
+        );
+        assert!(sealed.partial.exists());
+    }
+
+    #[test]
+    fn each_blob_is_read_once_and_shared_by_the_responses_that_use_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = BlobDir::of_takes_dir(dir.path());
+        let data = vec![7u8; 4096];
+        let r = BlobRef::of(&data, "image/png");
+        blobs.write(&r, &data).unwrap();
+        let mut text = String::from(
+            r#"{"type":"header","format":1,"test_id":"_main","recorded_at":"2026-12-04T10:00:00.000Z"}"#,
+        );
+        text.push('\n');
+        for n in 0..3 {
+            let req = serde_json::json!({"type": "request", "exchange": n,
+                "provider": "anthropic", "method": "GET", "path": "/v1/files/f/content",
+                "headers": []});
+            let resp = serde_json::json!({"type": "response", "exchange": n, "status": 200,
+                "headers": [], "body_blob": r.to_json()});
+            text.push_str(&format!("{req}\n{resp}\n"));
+        }
+        let take = parse_bytes(text.as_bytes(), Some(&blobs)).unwrap();
+        let bodies: Vec<&Bytes> = take
+            .exchanges
+            .iter()
+            .map(|e| e.response.body.full().unwrap())
+            .collect();
+        assert_eq!(bodies.len(), 3);
+        assert!(bodies.iter().all(|b| b.as_ptr() == bodies[0].as_ptr()));
+    }
+
+    #[test]
+    fn blob_references_stand_for_a_bounded_amount_of_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = BlobDir::of_takes_dir(dir.path());
+        let data = vec![7u8; 1024];
+        let r = BlobRef::of(&data, "image/png");
+        blobs.write(&r, &data).unwrap();
+        let mut block = r.to_json();
+        block["type"] = serde_json::json!("base64");
+        let content: Vec<Value> = (0..8)
+            .map(|_| serde_json::json!({"type": "image", "source": block}))
+            .collect();
+        let text = format!(
+            "{}\n{}\n{}\n",
+            r#"{"type":"header","format":1,"test_id":"_main","recorded_at":"2026-12-04T10:00:00.000Z"}"#,
+            serde_json::json!({"type": "request", "exchange": 0, "provider": "anthropic",
+                "method": "POST", "path": "/v1/messages", "headers": []}),
+            serde_json::json!({"type": "response", "exchange": 0, "status": 200,
+                "headers": [], "body": {"content": content}}),
+        );
+        let take = parse(
+            text.as_bytes(),
+            Some(&TakeBlobs::with_limit(&blobs, 8 * 1024)),
+        )
+        .unwrap();
+        assert_eq!(take.exchanges.len(), 1);
+        let err = parse(
+            text.as_bytes(),
+            Some(&TakeBlobs::with_limit(&blobs, 7 * 1024)),
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("blob references stand for more than"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn resource_records_need_a_provider_kind_and_id() {
+        let head = r#"{"type":"header","format":1,"test_id":"_resource","recorded_at":"2026-12-04T10:00:00.000Z"}"#;
+        for bad in [
+            r#"{"type":"resource","exchange":0,"provider":"anthropic","kind":"file","id":"","action":"created","take":"t.take"}"#,
+            r#"{"type":"resource","exchange":0,"provider":"","kind":"file","id":"f","action":"created","take":"t.take"}"#,
+            r#"{"type":"resource","exchange":0,"provider":"anthropic","kind":"","id":"f","action":"created","take":"t.take"}"#,
+        ] {
+            let text = format!("{head}\n{bad}\n");
+            let err = format!("{:#}", parse(text.as_bytes(), None).unwrap_err());
+            assert!(err.contains("empty"), "{bad}: {err}");
+        }
     }
 
     #[test]
