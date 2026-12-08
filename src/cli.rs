@@ -370,6 +370,25 @@ mod tests {
     }
 
     #[test]
+    fn record_and_reap_read_assume_yes_from_env() {
+        let mut cli = Cli::command();
+        cli.build();
+        for name in ["record", "reap"] {
+            let yes = cli
+                .find_subcommand(name)
+                .unwrap()
+                .get_arguments()
+                .find(|arg| arg.get_id() == "yes")
+                .unwrap();
+            assert_eq!(
+                yes.get_env(),
+                Some(std::ffi::OsStr::new("RETAKE_ASSUME_YES")),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn parses_pacing() {
         let pacing = |args: &[&str]| {
             let cli = Cli::try_parse_from(

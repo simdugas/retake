@@ -573,6 +573,32 @@ fn headless_run_refuses_to_replace_main_take_without_yes() {
 }
 
 #[test]
+fn assume_yes_env_accepts_only_the_documented_yes_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    std::fs::create_dir_all(&takes).unwrap();
+    let take = takes.join("_main.take");
+    let record = |value: &str| {
+        std::fs::write(&take, "old take\n").unwrap();
+        let out = run(retake()
+            .env("RETAKE_ASSUME_YES", value)
+            .args(["record", "--takes-dir"])
+            .arg(&takes)
+            .args(["--", "true"]));
+        (
+            out.status.code(),
+            std::fs::read_to_string(&take).unwrap() != "old take\n",
+        )
+    };
+    for yes in ["1", "true", "yes", "on", "TRUE"] {
+        assert_eq!(record(yes), (Some(0), true), "{yes:?}");
+    }
+    for no in ["0", "false", "no", "off", "OFF", ""] {
+        assert_eq!(record(no), (Some(2), false), "{no:?}");
+    }
+}
+
+#[test]
 fn sigterm_is_forwarded_to_the_command() {
     let dir = tempfile::tempdir().unwrap();
     let ready = dir.path().join("ready");

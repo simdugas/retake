@@ -252,10 +252,16 @@ async fn leftover_upload_is_listed_then_reaped_with_yes_only() {
     let out = reap(&upstream.uri(), work, &[]);
     assert_eq!(out.status.code(), Some(2));
     assert!(stderr(&out).contains("pass --yes"), "{}", stderr(&out));
+    let out = run(retake(&upstream.uri(), work, "")
+        .env("RETAKE_ASSUME_YES", "off")
+        .args(["reap", "--takes-dir", "takes"]));
+    assert_eq!(out.status.code(), Some(2));
     assert!(received(&upstream, "DELETE", "/v1/files").await.is_empty());
 
     let committed = std::fs::read(work.join("takes/_main.take")).unwrap();
-    let out = reap(&upstream.uri(), work, &["--yes"]);
+    let out = run(retake(&upstream.uri(), work, "")
+        .env("RETAKE_ASSUME_YES", "yes")
+        .args(["reap", "--takes-dir", "takes"]));
     assert_eq!(out.status.code(), Some(0));
     assert!(
         stderr(&out).contains("deleted file file_up1"),
