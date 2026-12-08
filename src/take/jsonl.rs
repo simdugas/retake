@@ -1515,17 +1515,19 @@ enum PendingBody {
     },
 }
 
+/// The events, end slot and withheld part of a stream that is still open.
+type OpenStream<'a> = (
+    &'a mut Vec<StreamEvent>,
+    &'a mut Option<StreamEnd>,
+    &'a mut Option<Withheld>,
+);
+
 /// The events, end slot and withheld part of `exchange`'s stream, if it is streamed and
 /// not yet ended.
-#[allow(clippy::type_complexity)]
 fn open_stream(
     responses: &mut BTreeMap<usize, PendingResponse>,
     exchange: usize,
-) -> anyhow::Result<(
-    &mut Vec<StreamEvent>,
-    &mut Option<StreamEnd>,
-    &mut Option<Withheld>,
-)> {
+) -> anyhow::Result<OpenStream<'_>> {
     match responses.get_mut(&exchange).map(|r| &mut r.body) {
         Some(PendingBody::Stream {
             events,

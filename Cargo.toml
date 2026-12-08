@@ -24,6 +24,14 @@ include = [
     "/LICENSE-MIT",
 ]
 
+# Escape hatches an agent could leave instead of finishing the work (AGENTS.md).
+# `allow_attributes` makes a suppression use #[expect], which fails once the lint stops firing.
+[lints.clippy]
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+allow_attributes = "deny"
+
 [dev-dependencies]
 brotli = "9"
 reqwest = { version = "0.13.5", features = ["blocking", "json"] }

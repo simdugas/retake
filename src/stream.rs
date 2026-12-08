@@ -309,10 +309,7 @@ impl StreamRecorder {
 
     /// Runs `f` on the take writer on the blocking pool. If this future is dropped
     /// first, `f` still runs, and `Drop` takes its result.
-    async fn write(
-        &mut self,
-        f: impl FnOnce(&mut dyn TakeWriter) -> anyhow::Result<()> + Send + 'static,
-    ) -> anyhow::Result<()> {
+    async fn write(&mut self, f: impl TakeWrite) -> anyhow::Result<()> {
         self.writes.slot().running = true;
         // Moved into the task, so it lands even if the task is dropped unrun.
         let landing = Landing(Arc::clone(&self.writes), None);
@@ -340,11 +337,7 @@ impl StreamRecorder {
     }
 
     /// The writes that end the stream, or `None` if there is nothing left to do.
-    #[allow(clippy::type_complexity)]
-    fn prepare_end(
-        &mut self,
-        outcome: StreamOutcome,
-    ) -> Option<impl FnOnce(&mut dyn TakeWriter) -> anyhow::Result<()> + Send + 'static> {
+    fn prepare_end(&mut self, outcome: StreamOutcome) -> Option<impl TakeWrite> {
         if self.done {
             return None;
         }
@@ -479,6 +472,11 @@ pub fn report_write_error(state: &ProxyState, what: &str, e: &anyhow::Error) {
         eprintln!("retake: failed to record {what}: {e:#}");
     }
 }
+
+/// A write that a stream recorder runs on the take writer.
+trait TakeWrite: FnOnce(&mut dyn TakeWriter) -> anyhow::Result<()> + Send + 'static {}
+
+impl<F> TakeWrite for F where F: FnOnce(&mut dyn TakeWriter) -> anyhow::Result<()> + Send + 'static {}
 
 /// Runs `f` on the take writer on the blocking thread pool.
 pub async fn with_writer<T: Send + 'static>(

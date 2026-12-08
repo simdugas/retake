@@ -189,6 +189,18 @@ jobs:
       - name: gitleaks (all history)
         run: gitleaks git --config .gitleaks.toml --redact --no-banner .
 
+  # Fails on TODO/FIXME/HACK/XXX/"workaround"/"for now" in non-doc Rust comments and on
+  # #[ignore] tests (AGENTS.md). Clippy denies todo!, unimplemented!, dbg! and #[allow].
+  escape-hatches:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check for escape hatches
+        run: python3 .github/scripts/check-escape-hatches.py
+
   # Lints every Markdown file with rumdl (.rumdl.toml); `rumdl fmt` fixes most findings.
   # Uses a checksum-verified rumdl release.
   markdown:

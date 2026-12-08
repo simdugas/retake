@@ -34,6 +34,7 @@ cargo build --bins --examples
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+python3 .github/scripts/check-escape-hatches.py   # comment rules in AGENTS.md
 
 cd python/pytest-retake
 uv run ruff check . && uv run ruff format --check .
