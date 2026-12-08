@@ -5,8 +5,15 @@
 //! The proxy asks for `accept-encoding: identity`, but some servers compress anyway.
 //! A [`Decoder`] takes the body chunk by chunk, so streamed responses are decoded before
 //! SSE parsing without buffering the whole stream.
+//!
+//! A body may decode to at most [`MAX_DECODED_BYTES`] (ADR 0009 item 10): past that, a
+//! [`Decoder`] fails as for a corrupt body, so a small compressed body cannot expand
+//! without bound in memory.
 
 use std::io::Write;
+
+/// The most one body may decode to, in bytes (ADR 0009 item 10).
+pub const MAX_DECODED_BYTES: usize = 64 << 20;
 
 /// A `content-encoding` Retake can decode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,10 +41,33 @@ impl Encoding {
     }
 }
 
+/// Collects decoded bytes, failing once more than `left` would be written.
+struct Capped {
+    out: Vec<u8>,
+    left: usize,
+}
+
+impl Write for Capped {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.left = self.left.checked_sub(buf.len()).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "the body decodes to more than the limit",
+            )
+        })?;
+        self.out.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 enum Inner {
-    Gzip(Box<flate2::write::MultiGzDecoder<Vec<u8>>>),
-    Brotli(Box<brotli_decompressor::DecompressorWriter<Vec<u8>>>),
-    Zstd(Box<zstd::stream::write::Decoder<'static, Vec<u8>>>),
+    Gzip(Box<flate2::write::MultiGzDecoder<Capped>>),
+    Brotli(Box<brotli_decompressor::DecompressorWriter<Capped>>),
+    Zstd(Box<zstd::stream::write::Decoder<'static, Capped>>),
 }
 
 /// Decodes one body, fed chunk by chunk.
@@ -52,13 +82,23 @@ impl std::fmt::Debug for Decoder {
 }
 
 impl Decoder {
+    /// A decoder for a body of at most [`MAX_DECODED_BYTES`] decoded.
     pub fn new(encoding: Encoding) -> std::io::Result<Decoder> {
+        Decoder::with_limit(encoding, MAX_DECODED_BYTES)
+    }
+
+    /// A decoder that fails once the body decodes to more than `limit` bytes.
+    pub fn with_limit(encoding: Encoding, limit: usize) -> std::io::Result<Decoder> {
+        let out = Capped {
+            out: Vec::new(),
+            left: limit,
+        };
         let inner = match encoding {
-            Encoding::Gzip => Inner::Gzip(Box::new(flate2::write::MultiGzDecoder::new(Vec::new()))),
+            Encoding::Gzip => Inner::Gzip(Box::new(flate2::write::MultiGzDecoder::new(out))),
             Encoding::Brotli => Inner::Brotli(Box::new(
-                brotli_decompressor::DecompressorWriter::new(Vec::new(), 8192),
+                brotli_decompressor::DecompressorWriter::new(out, 8192),
             )),
-            Encoding::Zstd => Inner::Zstd(Box::new(zstd::stream::write::Decoder::new(Vec::new())?)),
+            Encoding::Zstd => Inner::Zstd(Box::new(zstd::stream::write::Decoder::new(out)?)),
         };
         Ok(Decoder { inner })
     }
@@ -69,17 +109,17 @@ impl Decoder {
             Inner::Gzip(d) => {
                 d.write_all(chunk)?;
                 d.flush()?;
-                Ok(std::mem::take(d.get_mut()))
+                Ok(std::mem::take(&mut d.get_mut().out))
             }
             Inner::Brotli(d) => {
                 d.write_all(chunk)?;
                 d.flush()?;
-                Ok(std::mem::take(d.get_mut()))
+                Ok(std::mem::take(&mut d.get_mut().out))
             }
             Inner::Zstd(d) => {
                 d.write_all(chunk)?;
                 d.flush()?;
-                Ok(std::mem::take(d.get_mut()))
+                Ok(std::mem::take(&mut d.get_mut().out))
             }
         }
     }
@@ -87,12 +127,12 @@ impl Decoder {
     /// Ends the body; returns the rest. A body cut short is an error.
     pub fn finish(self) -> std::io::Result<Vec<u8>> {
         match self.inner {
-            Inner::Gzip(d) => d.finish(),
-            Inner::Brotli(d) => d.into_inner().map_err(|_| {
+            Inner::Gzip(d) => d.finish().map(|c| c.out),
+            Inner::Brotli(d) => d.into_inner().map(|c| c.out).map_err(|_| {
                 std::io::Error::new(std::io::ErrorKind::InvalidData, "brotli body cut short")
             }),
             // `finish` (unlike a flush) fails unless the data ends on a complete frame.
-            Inner::Zstd(d) => d.finish(),
+            Inner::Zstd(d) => d.finish().map(|c| c.out),
         }
     }
 }
@@ -156,6 +196,43 @@ pub(crate) mod tests {
             }
             out.extend(d.finish().unwrap());
             assert_eq!(out, text.as_bytes(), "{enc:?} chunked");
+        }
+    }
+
+    fn decode_with_limit(enc: Encoding, packed: &[u8], limit: usize) -> std::io::Result<Vec<u8>> {
+        let mut d = Decoder::with_limit(enc, limit)?;
+        let mut out = Vec::new();
+        for chunk in packed.chunks(16 * 1024) {
+            out.extend(d.feed(chunk)?);
+        }
+        out.extend(d.finish()?);
+        Ok(out)
+    }
+
+    #[test]
+    fn bodies_past_the_limit_are_errors() {
+        let text = b"0123456789".repeat(10_000);
+        for (enc, packed) in [
+            (Encoding::Gzip, gzip(&text)),
+            (Encoding::Brotli, brotli(&text)),
+            (Encoding::Zstd, zstd(&text)),
+        ] {
+            assert_eq!(decode_with_limit(enc, &packed, text.len()).unwrap(), text);
+            assert!(
+                decode_with_limit(enc, &packed, text.len() - 1).is_err(),
+                "{enc:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bomb_stops_at_the_limit() {
+        let zeros = vec![0; MAX_DECODED_BYTES + 1];
+        for (enc, packed) in [
+            (Encoding::Gzip, gzip(&zeros)),
+            (Encoding::Zstd, zstd(&zeros)),
+        ] {
+            assert!(decode(enc, &packed).is_err(), "{enc:?}");
         }
     }
 

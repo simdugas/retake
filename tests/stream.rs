@@ -237,7 +237,7 @@ type ClientEvent = (Option<String>, Option<String>, Option<Value>);
 fn client_events(bytes: &[u8]) -> Vec<ClientEvent> {
     let mut parser = SseParser::new();
     let mut events = Vec::new();
-    parser.feed(bytes, &mut events);
+    parser.feed(bytes, &mut events).unwrap();
     events
         .into_iter()
         .map(|SseEvent { event, id, data }| {

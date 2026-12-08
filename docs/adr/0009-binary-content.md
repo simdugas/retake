@@ -94,6 +94,14 @@ re-encoded uploads, PDFs with a creation date) could never match.
     treated like any other response: classified (ADR 0003 #4), redacted, and stored decoded.
     Replay serves them uncompressed, without `content-encoding`. This also applies to
     compressed streams, which are decoded before SSE parsing.
+    - *One encoding:* several `content-encoding` header lines are one list of layered
+      encodings (as `gzip, br` on one line), and layered encodings are not decoded: the
+      body is withheld (ADR 0005 #9), and a stream is passed through without being
+      recorded.
+    - *Size limit:* a body decodes to at most 64 MiB. Past that, decoding fails as for a
+      corrupt body: a body that is not streamed is withheld and passed to the client as
+      sent, and a stream is cut off as `upstream_error` (ADR 0004 #5). A small compressed
+      body could otherwise expand without bound in memory.
 
 ### Uploads
 

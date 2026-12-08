@@ -2,6 +2,8 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use retake::decompress::MAX_DECODED_BYTES as DECODED_LIMIT;
+use retake::sse::MAX_EVENT_BYTES as EVENT_LIMIT;
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -680,5 +682,144 @@ async fn base64_blocks_in_streamed_events_are_withheld_or_blobs() {
             assert!(read(&d.join("r")).contains("retake_withheld"));
             assert!(err.contains("1 withheld"), "{err}");
         }
+    }
+}
+
+/// ADR 0009 item 10: a body that decodes past the limit is not decoded; it is withheld,
+/// and the client gets it as the provider sent it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_body_that_decodes_past_the_limit_is_withheld() {
+    let (dir, takes) = setup();
+    let d = dir.path();
+    let server = MockServer::start().await;
+    let packed = gzip(&vec![b' '; DECODED_LIMIT + 1]);
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-encoding", "gzip")
+                .set_body_raw(packed.clone(), "application/json"),
+        )
+        .mount(&server)
+        .await;
+    let script = post_json(d, "r", &message("hi"));
+    let (_, err) = record(&takes, &server.uri(), &[], &script);
+    assert!(err.contains("cannot decode"), "{err}");
+    assert_eq!(std::fs::read(d.join("r")).unwrap(), packed);
+    assert!(
+        read(&d.join("r.h"))
+            .to_lowercase()
+            .contains("content-encoding: gzip")
+    );
+    let lines = take_lines(&takes.join("_main.take"));
+    let response = records(&lines, "response")[0];
+    assert!(response["body_withheld"].is_object(), "{response}");
+}
+
+fn stream_mock(status: u16, encodings: &[&str], body: Vec<u8>) -> ResponseTemplate {
+    let mut template = ResponseTemplate::new(status);
+    for encoding in encodings {
+        template = template.append_header("content-encoding", *encoding);
+    }
+    template.set_body_raw(body, "text/event-stream")
+}
+
+async fn record_one_stream(template: ResponseTemplate) -> (tempfile::TempDir, PathBuf, String) {
+    let (dir, takes) = setup();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(template)
+        .mount(&server)
+        .await;
+    let script = post_json(dir.path(), "r", &message("hi"));
+    let (_, err) = record(&takes, &server.uri(), &["--allow-errors"], &script);
+    (dir, takes, err)
+}
+
+/// ADR 0009 item 10: a stream that decodes past the limit is cut off as an upstream error.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_that_decodes_past_the_limit_is_an_upstream_error() {
+    let packed = zstd(&vec![b' '; DECODED_LIMIT + 1]);
+    let (_dir, takes, err) = record_one_stream(stream_mock(200, &["zstd"], packed)).await;
+    let lines = take_lines(&takes.join("_main.take"));
+    let ends = records(&lines, "stream_end");
+    assert_eq!(ends.len(), 1, "{err}");
+    assert_eq!(ends[0]["outcome"], "upstream_error", "{err}");
+}
+
+/// ADR 0004 item 1: an event longer than the limit cuts the stream off as an upstream
+/// error.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_event_past_the_limit_is_an_upstream_error() {
+    let mut body = b"data: ".to_vec();
+    body.resize(EVENT_LIMIT + 1, b'a');
+    body.extend(b"\n\n");
+    let (_dir, takes, err) = record_one_stream(stream_mock(200, &[], body)).await;
+    let lines = take_lines(&takes.join("_main.take"));
+    assert!(records(&lines, "event").is_empty(), "{err}");
+    let ends = records(&lines, "stream_end");
+    assert_eq!(ends.len(), 1, "{err}");
+    assert_eq!(ends[0]["outcome"], "upstream_error", "{err}");
+}
+
+/// ADR 0005 item 9: two `content-encoding` lines are layered encodings, which Retake does
+/// not decode; the body stays compressed and is withheld, never stored as a blob.
+#[tokio::test(flavor = "multi_thread")]
+async fn layered_encoding_lines_are_not_decoded() {
+    let (dir, takes) = setup();
+    let d = dir.path();
+    let server = MockServer::start().await;
+    let packed = gzip(&gzip(&png(1)));
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .append_header("content-encoding", "gzip")
+                .append_header("content-encoding", "gzip")
+                .set_body_raw(packed.clone(), "image/png"),
+        )
+        .mount(&server)
+        .await;
+    let script = post_json(d, "r", &message("hi"));
+    let (_, err) = record(
+        &takes,
+        &server.uri(),
+        &["--allow-unscanned", "image/png"],
+        &script,
+    );
+    assert_eq!(std::fs::read(d.join("r")).unwrap(), packed);
+    let lines = take_lines(&takes.join("_main.take"));
+    let response = records(&lines, "response")[0];
+    assert!(response["body_withheld"].is_object(), "{err}\n{response}");
+    assert!(blob_files(&takes).is_empty());
+}
+
+/// ADR 0009 item 10: a stream with layered or mixed `content-encoding` lines is not
+/// decoded or recorded; the client gets it as sent, with its `content-encoding`.
+#[tokio::test(flavor = "multi_thread")]
+async fn streams_with_several_encoding_lines_are_not_recorded() {
+    let sse = "event: ping\ndata: {\"type\":\"ping\"}\n\n".repeat(20);
+    for encodings in [["gzip", "gzip"], ["identity", "gzip"]] {
+        let packed = if encodings[0] == "gzip" {
+            gzip(&gzip(sse.as_bytes()))
+        } else {
+            gzip(sse.as_bytes())
+        };
+        let (dir, takes, err) =
+            record_one_stream(stream_mock(200, &encodings, packed.clone())).await;
+        assert_eq!(
+            std::fs::read(dir.path().join("r")).unwrap(),
+            packed,
+            "{encodings:?}"
+        );
+        let headers = read(&dir.path().join("r.h")).to_lowercase();
+        assert!(
+            headers.contains("content-encoding"),
+            "{encodings:?}: {headers}"
+        );
+        assert!(err.contains("not recording"), "{encodings:?}: {err}");
+        let lines = take_lines(&takes.join("_main.take"));
+        assert!(records(&lines, "response").is_empty(), "{encodings:?}");
     }
 }

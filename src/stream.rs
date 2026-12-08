@@ -278,13 +278,14 @@ impl StreamRecorder {
         }
     }
 
-    /// Parses `chunk` and appends every event it completes.
-    pub async fn chunk(&mut self, chunk: &[u8]) {
+    /// Parses `chunk` and appends every event it completes. Fails when an event is too
+    /// long to parse; the caller ends the stream.
+    pub async fn chunk(&mut self, chunk: &[u8]) -> Result<(), sse::EventTooLong> {
         if self.state.is_closed() {
-            return;
+            return Ok(());
         }
         let mut parsed = Vec::new();
-        self.parser.feed(chunk, &mut parsed);
+        let fed = self.parser.feed(chunk, &mut parsed);
         let offset = self.started.elapsed();
         let mut ready = Vec::new();
         for sse in parsed {
@@ -299,14 +300,14 @@ impl StreamRecorder {
             };
             self.stage.push(event, &mut ready);
         }
-        if ready.is_empty() {
-            return;
+        if !ready.is_empty() {
+            let id = self.id;
+            let result = self
+                .write(move |w| ready.iter().try_for_each(|e| w.append_event(id, e)))
+                .await;
+            self.record_write_result(result);
         }
-        let id = self.id;
-        let result = self
-            .write(move |w| ready.iter().try_for_each(|e| w.append_event(id, e)))
-            .await;
-        self.record_write_result(result);
+        fed
     }
 
     async fn write(&mut self, f: impl TakeWrite) -> anyhow::Result<()> {
@@ -878,7 +879,7 @@ mod tests {
         let (ctx, partial) = jsonl_recorder_context(dir.path());
         rt.block_on(async move {
             let mut recorder = begin(ctx).await;
-            recorder.chunk(first).await;
+            recorder.chunk(first).await.unwrap();
 
             let (started_tx, started_rx) = std::sync::mpsc::channel();
             let (gate_tx, gate_rx) = std::sync::mpsc::channel::<()>();
@@ -943,7 +944,7 @@ mod tests {
     #[test]
     fn a_recorder_dropped_while_its_end_is_queued_still_records_every_event() {
         let (events, ends) = drop_while_queued(START, |mut recorder| async move {
-            recorder.chunk(DELTA_AND_ERROR).await;
+            recorder.chunk(DELTA_AND_ERROR).await.unwrap();
             recorder.end(StreamOutcome::Complete).await;
         });
         assert_eq!(events, ["message_start", "content_block_delta", "error"]);
@@ -958,7 +959,8 @@ mod tests {
                     b"event: message_delta\ndata: {\"type\":\"message_delta\"}\n\n\
                       event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
                 )
-                .await;
+                .await
+                .unwrap();
         });
         assert_eq!(events, ["message_start", "message_delta", "message_stop"]);
         assert_eq!(ends, ["client_closed"]);
@@ -972,7 +974,7 @@ mod tests {
             .await
             .unwrap();
         let mut recorder = begin(ctx).await;
-        recorder.chunk(START).await;
+        recorder.chunk(START).await.unwrap();
         let mut stop = tokio::spawn(proxy.stop());
         let early = tokio::time::timeout(Duration::from_millis(100), &mut stop).await;
         assert!(early.is_err(), "stopping waits for the recorder");
