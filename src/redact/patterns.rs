@@ -52,8 +52,6 @@ pub const BUILTINS: &[Builtin] = &[
     },
     Builtin {
         name: "pem-private-key",
-        // The body allows real newlines and `\n` escapes (a key inside a JSON fragment,
-        // ADR 0005 item 5), and the `Proc-Type`/`DEK-Info` lines of encrypted keys.
         regex: r"-----BEGIN (?:[A-Z0-9]{1,10} ){0,3}PRIVATE KEY-----[A-Za-z0-9+/= \t\r\n\\:,-]{16,6144}?-----END (?:[A-Z0-9]{1,10} ){0,3}PRIVATE KEY-----",
         description: "PEM private key blocks, `BEGIN` to `END` (RSA, EC, OpenSSH, PKCS#8, \
                       encrypted), up to 6 KiB",
@@ -132,7 +130,6 @@ impl Pattern {
     }
 }
 
-/// Pattern names appear in placeholders, which must stay JSON-safe and recognisable.
 fn validate_name(name: &str) -> anyhow::Result<()> {
     let ok = !name.is_empty()
         && name.len() <= 40
@@ -213,7 +210,6 @@ impl PatternSet {
                     break;
                 };
                 if m.is_empty() {
-                    // Patterns cannot match empty (checked at load); be safe anyway.
                     at = next_char(hay, m.end());
                     continue;
                 }
@@ -303,7 +299,6 @@ mod tests {
         }
         let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0Z3VS5JJcds3xfn\n/ygWyF8PbnGy0AHB7MaGBir/JXHFOq==\n-----END RSA PRIVATE KEY-----";
         assert_eq!(names(&set, pem), [format!("pem-private-key={pem}")]);
-        // As a raw JSON fragment, with `\n` escapes.
         let escaped = pem.replace('\n', "\\n");
         assert_eq!(names(&set, &escaped).len(), 1);
     }
@@ -366,13 +361,10 @@ mod tests {
 
     #[test]
     fn overlapping_matches_are_redacted_as_their_union() {
-        // A bounded user pattern that ends inside a longer built-in match.
         let user = vec![Pattern::user("bearer", r"Bearer [A-Za-z0-9._-]{8,40}", None).unwrap()];
         let set = PatternSet::new(user, BUILTINS.iter().map(Pattern::builtin).collect());
         let text = format!("Authorization: Bearer {KEY} end");
         assert_eq!(names(&set, &text), [format!("bearer=Bearer {KEY}")]);
-        // Two built-ins: the Slack token's character class runs into `-ghp`, and the
-        // GitHub token starts there.
         let text = format!("{SLACK}-{GH} end");
         assert_eq!(
             names(&builtins(), &text),

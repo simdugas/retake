@@ -146,9 +146,6 @@ fn remove(path: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<()
     Ok(())
 }
 
-/// The files in `dir/_blobs/` that no `*.take` under `dir` refers to (`.partial` files
-/// do not count: `retake clean` removes them first). The inner `Err` says why nothing may
-/// be removed: a take that cannot be read could refer to any blob.
 fn unreferenced_blobs(dir: &Path) -> anyhow::Result<Result<Vec<PathBuf>, String>> {
     use crate::take::blobs::{BlobDir, references};
     let blob_dir = BlobDir::of_takes_dir(dir);
@@ -258,7 +255,6 @@ pub fn init_gitattributes(gitattributes: &Path, line: &str) -> anyhow::Result<bo
     )
 }
 
-/// Appends `comment` and `line` to `file` unless a line of it already is `line`.
 fn add_line(file: &Path, comment: &str, line: &str) -> anyhow::Result<bool> {
     let existing = match std::fs::read_to_string(file) {
         Ok(s) => s,
@@ -396,7 +392,6 @@ mod tests {
         clean(dir.path(), false, &mut out).unwrap();
         assert_eq!(blobs.files().unwrap(), [blobs.path(&kept)]);
 
-        // A take that cannot be read could refer to anything: no blob is removed.
         blobs.write(&orphan, b"orphan").unwrap();
         std::fs::write(dir.path().join("bad.take"), "{not json\n").unwrap();
         let mut out = Vec::new();

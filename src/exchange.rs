@@ -136,9 +136,6 @@ pub struct StreamEnd {
 }
 
 /// Why a stream ended.
-///
-/// The ADRs leave interrupted streams open (ADR 0004 follow-ups); this is the slice-2
-/// representation, listed as an open question for the owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamOutcome {
     /// The provider ended the response normally.

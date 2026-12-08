@@ -30,8 +30,7 @@
 //! `event:` or `id:` field.
 //! Records of concurrent exchanges may interleave (ADR 0003 item 7).
 //!
-//! `stream_end` is Retake's own addition: the ADRs do not say how a reader knows a stream
-//! is complete. Its `outcome` is `complete`, `upstream_error` or `client_closed`
+//! A `stream_end` record's `outcome` is `complete`, `upstream_error` or `client_closed`
 //! ([`StreamOutcome`]). A stream without a `stream_end` was still in flight when the
 //! recording stopped; the reader drops that exchange (ADR 0003 item 6, ADR 0006 item 12)
 //! and counts it in [`Take::unfinished_streams`].
@@ -114,16 +113,10 @@ enum Record {
         format: u32,
         test_id: String,
         recorded_at: String,
-        /// The Retake version that recorded the take (ADR 0010 item 1); absent in takes
-        /// recorded before it existed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         retake_version: Option<String>,
-        /// `--allow-unscanned` media ranges in force while recording (ADR 0005 item 9).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         allow_unscanned: Vec<String>,
-        /// Why the recording was refused: set, by rewriting this line, only in the
-        /// `.partial` a refused recording leaves for debugging, so that it is never
-        /// finalized (ADR 0003 item 4, decision D4).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         refused: Option<String>,
     },
@@ -142,7 +135,6 @@ enum Record {
         exchange: usize,
         status: u16,
         headers: Headers,
-        /// A streamed response: its body is the `event` records that follow.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         stream: bool,
         #[serde(flatten)]
@@ -167,11 +159,8 @@ enum Record {
         exchange: usize,
         retried_by: usize,
     },
-    /// A server-side resource an exchange created or deleted (ADR 0001 item 4,
-    /// [`crate::resource`]).
     Resource(ResourceRecord),
     Footer {
-        /// Absent in per-test takes; `null` when the run did not finish.
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -180,14 +169,11 @@ enum Record {
         run_exit: Option<Option<i32>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outcome: Option<StoredOutcome>,
-        /// Every part stored without being scanned (ADR 0005 item 9).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unscanned: Vec<StoredUnscanned>,
     },
 }
 
-/// A field that may be `null`: present (even as `null`) is `Some`, absent is `None`
-/// (through `#[serde(default)]`).
 fn present<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -203,7 +189,6 @@ fn stored_run_exit(r: RunExit) -> Option<i32> {
     }
 }
 
-/// A part stored unscanned, as listed in the footer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredUnscanned {
     exchange: usize,
@@ -211,12 +196,10 @@ struct StoredUnscanned {
     pointer: String,
     media_type: String,
     bytes: usize,
-    /// The blob holding the part (ADR 0009 item 3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     blob: Option<String>,
 }
 
-/// A per-test take's outcome in the footer.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum StoredOutcome {
@@ -242,34 +225,22 @@ impl From<StoredOutcome> for TestOutcome {
     }
 }
 
-/// A body as stored: at most one of the keys. A JSON body of literal `null` reads back
-/// as empty; no provider API sends one.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct StoredBody {
-    /// Parsed JSON, redacted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     body: Option<Value>,
-    /// UTF-8 text that is not JSON, redacted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     body_text: Option<String>,
-    /// A body Retake could not scan: `{"withheld":"sha256:…","bytes":N,"media_type":…}`
-    /// (ADR 0005 item 9).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     body_withheld: Option<Value>,
-    /// A body stored unscanned with `--allow-unscanned`, in a blob file:
-    /// `{"blob":"sha256:…","bytes":N,"media_type":…}` (ADR 0009 item 3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     body_blob: Option<Value>,
-    /// A `multipart/form-data` request's parts (ADR 0009 item 11,
-    /// [`crate::redact::multipart`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     body_multipart: Option<Vec<Value>>,
-    /// Content stored inline unscanned, as earlier builds wrote it. Read, never written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     body_base64: Option<String>,
 }
 
-/// A body read back.
 enum Decoded {
     Bytes(Bytes),
     Withheld(Withheld),
@@ -289,7 +260,6 @@ impl StoredBody {
         stored
     }
 
-    /// The blobs this body refers to.
     fn blobs(&self, out: &mut BTreeSet<BlobRef>) {
         for v in [&self.body, &self.body_blob].into_iter().flatten() {
             super::blobs::references(v, out);
@@ -299,8 +269,6 @@ impl StoredBody {
         }
     }
 
-    /// The body as served: blob references and decoded text back in wire form when
-    /// `blobs` is given (ADR 0009 items 3 and 7), stored form otherwise.
     fn decode(self, blobs: Option<&BlobDir>) -> anyhow::Result<Decoded> {
         let keys = [
             self.body.is_some(),
@@ -327,7 +295,6 @@ impl StoredBody {
                 Withheld::from_json(&w).context("body_withheld is not a withheld body")?,
             )
         } else if let Some(parts) = self.body_multipart {
-            // Requests only: compared in this form (see `request_bytes`).
             let value = crate::redact::multipart::comparable(&parts);
             Decoded::Bytes(Bytes::from(serde_json::to_vec(&value)?))
         } else if let Some(b) = self.body_blob {
@@ -345,9 +312,6 @@ impl StoredBody {
         })
     }
 
-    /// For a request: a withheld body, or one in a blob, compares as its JSON
-    /// description, which is what an incoming request stored the same way turns into (see
-    /// [`request_bytes`]); decoded text stays decoded.
     fn decode_request(self) -> anyhow::Result<Bytes> {
         if let Some(b) = &self.body_blob {
             BlobRef::from_json(b).context("body_blob is not a blob reference")?;
@@ -375,8 +339,6 @@ pub fn request_bytes(form: &BodyForm) -> Bytes {
     }
 }
 
-/// An event's `data` as stored: JSON when it parses as JSON, text otherwise (ADR 0004
-/// item 1). A JSON `null` is stored as the text `null`, which replays identically.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct StoredData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -402,9 +364,6 @@ impl StoredData {
         }
     }
 
-    /// An event's data as served (ADR 0009 item 9): blobs and decoded text back in wire
-    /// form when `blobs` is given (every blob checked); a withheld base64 block is noted
-    /// in `withheld`, which makes the whole stream withheld.
     fn decode_event(
         mut self,
         blobs: Option<&BlobDir>,
@@ -434,7 +393,6 @@ impl StoredData {
     }
 }
 
-/// [`StreamOutcome`] as stored.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Outcome {
@@ -472,16 +430,11 @@ fn to_millis(d: Duration) -> u64 {
 #[derive(Debug, Clone)]
 pub struct JsonlTakeStore {
     policy: Arc<Policy>,
-    /// `_blobs/` of the takes directory (ADR 0009 item 4); `None` finds it next to each
-    /// take ([`BlobDir::near`]).
     blobs: Option<BlobDir>,
-    /// `_resource.take` of the takes directory (ADR 0002 item 8); `None` keeps no
-    /// worklist.
     resource_take: Option<PathBuf>,
 }
 
 impl Default for JsonlTakeStore {
-    /// Built-in patterns only.
     fn default() -> JsonlTakeStore {
         JsonlTakeStore::new(Arc::new(Policy::builtin()))
     }
@@ -530,7 +483,6 @@ impl TakeStore for JsonlTakeStore {
         if bytes.starts_with(&ZSTD_MAGIC) {
             bail!("compressed takes (ADR 0001 item 6) are not supported yet");
         }
-        // Complete lines only: a crash can cut the last one short.
         let end = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
         let mut lines: Vec<(&[u8], Record)> = Vec::new();
         for (n, line) in bytes[..end].split_inclusive(|b| *b == b'\n').enumerate() {
@@ -643,30 +595,21 @@ pub struct JsonlTakeWriter {
     partial: PathBuf,
     out: BufWriter<File>,
     next_exchange: usize,
-    /// Exchange indices of streams begun and not yet ended.
     open_streams: BTreeSet<usize>,
     policy: Arc<Policy>,
-    /// This take's placeholders (ADR 0005 item 7), shared with its streams' stages.
     placeholders: Arc<Mutex<Placeholders>>,
-    /// Parts stored unscanned so far, for the footer.
     unscanned: Vec<StoredUnscanned>,
-    /// Where parts stored unscanned go (ADR 0009 item 4).
     blobs: BlobDir,
-    /// Where this recording's resources go if it does not become a take.
     resource_take: Option<PathBuf>,
     test_id: String,
-    /// `resource` records written so far.
     resources: Vec<ResourceRecord>,
-    /// The first write that failed ([`JsonlTakeWriter::guarded`]).
     write_error: Option<String>,
-    /// Tests: how many more lines may be written before writes fail.
     #[cfg(test)]
     lines_until_failure: Option<usize>,
 }
 
 impl JsonlTakeWriter {
     fn write_line(&mut self, record: &Record) -> anyhow::Result<()> {
-        // Serialize first so a failure never leaves half a line behind.
         let line = record_line(record)?;
         #[cfg(test)]
         if let Some(n) = &mut self.lines_until_failure {
@@ -678,12 +621,9 @@ impl JsonlTakeWriter {
     }
 
     fn placeholders(&self) -> std::sync::MutexGuard<'_, Placeholders> {
-        // A panic while holding the lock leaves a usable map behind.
         self.placeholders.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Writes the blobs of `parts` (before the record referring to them, ADR 0009 item 4)
-    /// and lists them for the footer.
     fn store_unscanned(
         &mut self,
         exchange: usize,
@@ -703,7 +643,6 @@ impl JsonlTakeWriter {
         Ok(())
     }
 
-    /// The request record, redacted (ADR 0005 item 3).
     fn request_record(&mut self, index: usize, request: &Request) -> anyhow::Result<Record> {
         let mut parts = Vec::new();
         let stored = {
@@ -723,8 +662,6 @@ impl JsonlTakeWriter {
         })
     }
 
-    /// ADR 0003 item 9: a recording that does not become a take first hands its
-    /// resources to `_resource.take`.
     fn stash_resources(&self) -> anyhow::Result<()> {
         let Some(file) = &self.resource_take else {
             return Ok(());
@@ -768,7 +705,6 @@ impl JsonlTakeWriter {
     }
 }
 
-/// The writes of [`TakeWriter`], each run through [`JsonlTakeWriter::guarded`].
 impl JsonlTakeWriter {
     fn append_now(&mut self, exchange: &Exchange, body: &Bytes) -> anyhow::Result<ExchangeId> {
         let index = self.next_exchange;
@@ -790,7 +726,6 @@ impl JsonlTakeWriter {
         };
         self.write_line(&request_record)?;
         self.write_line(&response_record)?;
-        // Hand the bytes to the OS now: a crash of retake loses nothing appended so far.
         self.out.flush()?;
         self.next_exchange += 1;
         Ok(ExchangeId(index))
@@ -820,12 +755,7 @@ impl JsonlTakeWriter {
     }
 
     fn append_event_now(&mut self, exchange: usize, event: &StreamEvent) -> anyhow::Result<()> {
-        // Stages redact across events (ADR 0005 item 4); this catches anything else in
-        // the event, and is a no-op on placeholders already in it.
         let mut data = StoredData::encode(event.data.as_deref());
-        // ADR 0009 item 9: base64 blocks in events are decoded, moved to blobs or
-        // withheld, as in other responses, before anything else is redacted. Only the
-        // take waits for this; the client already has the event.
         let mut parts = Vec::new();
         if let Some(v) = &mut data.data {
             crate::redact::body::event_blocks(v, &self.policy.allow_unscanned, &mut parts);
@@ -880,7 +810,6 @@ impl JsonlTakeWriter {
         exchange: ExchangeId,
         found: &Detected,
     ) -> anyhow::Result<Option<ResourceRecord>> {
-        // Redacted like everything else (ADR 0005); an ID never looks like a secret.
         let id = {
             let policy = Arc::clone(&self.policy);
             policy.text(&found.id, &mut self.placeholders())
@@ -910,10 +839,6 @@ impl JsonlTakeWriter {
 }
 
 impl JsonlTakeWriter {
-    /// Runs one write. The first failure poisons the writer: the recording now lacks
-    /// something the run saw (an exchange, an event, a resource), so nothing more is
-    /// written (a later exchange could reuse the failed one's index) and
-    /// [`TakeWriter::seal`] refuses it (ADR 0003 items 2–3).
     fn guarded<T>(&mut self, f: impl FnOnce(&mut Self) -> anyhow::Result<T>) -> anyhow::Result<T> {
         if let Some(e) = &self.write_error {
             bail!(
@@ -927,7 +852,6 @@ impl JsonlTakeWriter {
 
 impl TakeWriter for JsonlTakeWriter {
     fn append(&mut self, exchange: &Exchange) -> anyhow::Result<ExchangeId> {
-        // Misuse writes nothing, so it does not poison the writer.
         let Some(body) = exchange.response.body.full() else {
             bail!("streamed responses are recorded with begin_stream, not append");
         };
@@ -943,7 +867,6 @@ impl TakeWriter for JsonlTakeWriter {
         self.guarded(|w| w.begin_stream_now(request, status, headers))
     }
 
-    /// Redacts secrets split across events, with this take's placeholders.
     fn event_stage(&self) -> Box<dyn crate::stream::EventStage> {
         Box::new(crate::redact::window::RedactingStage::new(
             Arc::new(self.policy.patterns.clone()),
@@ -1000,10 +923,7 @@ impl TakeWriter for JsonlTakeWriter {
         self.next_exchange
     }
 
-    /// Appends the footer, syncs the `.partial` to disk and runs the final secret scan
-    /// (ADR 0005 item 8); [`Sealed::commit`] renames it over `<path>` (ADR 0003 item 2).
     fn seal(mut self: Box<Self>, footer: &TakeFooter) -> anyhow::Result<Sealed> {
-        // ADR 0003 items 2–3: an incomplete recording never replaces the take.
         if let Some(e) = self.write_error.clone() {
             let left = match self.keep(&format!("a write failed: {e}")) {
                 Ok(l) => l.describe(),
@@ -1021,8 +941,6 @@ impl TakeWriter for JsonlTakeWriter {
         })?;
         self.out.flush()?;
         self.out.get_ref().sync_all()?;
-        // ADR 0005 item 8: the backstop. A secret found here fails the recording; the
-        // `.partial` holding it is removed and the previous take stays.
         let findings = self.final_scan()?;
         if !findings.is_empty() {
             let stashed = self.stash_resources();
@@ -1079,7 +997,6 @@ impl JsonlTakeWriter {
         )))
     }
 
-    /// The final secret scan (ADR 0005 item 8) over the `.partial` as written so far.
     fn final_scan(&self) -> anyhow::Result<Vec<String>> {
         let file = File::open(&self.partial)
             .with_context(|| format!("cannot reread {}", self.partial.display()))?;
@@ -1095,7 +1012,6 @@ fn header_record(header: &TakeHeader, allow_unscanned: Vec<String>) -> anyhow::R
             .clone()
             .unwrap_or_else(|| MAIN_TEST_ID.to_owned()),
         recorded_at: format_time(header.recorded_at)?,
-        // ADR 0011 item 5: always the Retake writing it, whatever `header` says.
         retake_version: Some(super::format::RETAKE_VERSION.to_owned()),
         allow_unscanned,
         refused: None,
@@ -1120,8 +1036,6 @@ fn record_line(record: &Record) -> anyhow::Result<Vec<u8>> {
     Ok(line)
 }
 
-/// Debug builds check every record written against `schema/take-v1.schema.json` (ADR
-/// 0012 item 2).
 fn check_schema(record: &Record) -> anyhow::Result<()> {
     match crate::schema::take_record(FORMAT_VERSION) {
         Some(v) => crate::schema::debug_check(v, "take record", record),
@@ -1129,8 +1043,6 @@ fn check_schema(record: &Record) -> anyhow::Result<()> {
     }
 }
 
-/// Rewrites the header of the `.partial` at `partial` with `refused` set (decision D4),
-/// leaving every other line as it is.
 fn mark_refused(partial: &Path, reason: &str) -> anyhow::Result<()> {
     let bytes =
         std::fs::read(partial).with_context(|| format!("cannot reread {}", partial.display()))?;
@@ -1220,15 +1132,6 @@ pub fn is_compressed(bytes: &[u8]) -> bool {
     bytes.starts_with(&ZSTD_MAGIC)
 }
 
-/// Parses a take.
-///
-/// A finished take ends with a footer, and every exchange in it must be complete. A take
-/// without a footer is incomplete (ADR 0001 item 4): it still loads, with
-/// [`Take::footer`] `None`, so the caller decides (replay refuses it). In that case a last line without a
-/// trailing newline that does not parse (an interrupted write) is dropped, and so is a
-/// trailing exchange whose response never made it to disk. Streamed exchanges without a
-/// `stream_end` are dropped and counted, footer or not. Any other bad line, or any record
-/// after the footer, is an error.
 fn parse(mut reader: impl BufRead, blobs: Option<&BlobDir>) -> anyhow::Result<Take> {
     let mut header = None;
     let mut requests: BTreeMap<usize, Request> = BTreeMap::new();
@@ -1257,8 +1160,6 @@ fn parse(mut reader: impl BufRead, blobs: Option<&BlobDir>) -> anyhow::Result<Ta
             bail!("line {number}: records after the footer");
         }
         if header.is_none() {
-            // ADR 0011: the format decides how the rest is read, so it is checked before
-            // the header is read as a format-1 record.
             format = header_format(text).with_context(|| format!("line {number}"))?;
         }
         let record: Record = match serde_json::from_slice(text) {
@@ -1395,8 +1296,6 @@ fn parse(mut reader: impl BufRead, blobs: Option<&BlobDir>) -> anyhow::Result<Ta
                 );
             }
             Record::Resource(r) => {
-                // Copied into `_resource.take` (`take` set): the exchange is in that
-                // take. Reaped marks name none.
                 match (r.action, r.exchange, &r.take) {
                     (Action::Reaped, _, _) | (_, Some(_), Some(_)) => {}
                     (_, Some(exchange), None) => anyhow::ensure!(
@@ -1443,7 +1342,6 @@ fn parse(mut reader: impl BufRead, blobs: Option<&BlobDir>) -> anyhow::Result<Ta
                 let body = match body {
                     PendingBody::Full(bytes) => ResponseBody::Full(bytes),
                     PendingBody::Withheld(w) => ResponseBody::Withheld(w),
-                    // ADR 0009 item 9: a stream with a withheld part cannot be served.
                     PendingBody::Stream {
                         end: Some(_),
                         withheld: Some(w),
@@ -1466,7 +1364,6 @@ fn parse(mut reader: impl BufRead, blobs: Option<&BlobDir>) -> anyhow::Result<Ta
                 };
                 exchanges.push(Exchange { request, response });
             }
-            // An interrupted recording can stop between request and response.
             None if footer.is_none() && Some(index) == last => {}
             None => bail!("exchange {index} has a request but no response"),
         }
@@ -1487,7 +1384,6 @@ fn parse(mut reader: impl BufRead, blobs: Option<&BlobDir>) -> anyhow::Result<Ta
     })
 }
 
-/// Checks every blob `body` refers to (ADR 0009 item 5).
 fn verify_blobs(body: &StoredBody, blobs: Option<&BlobDir>) -> anyhow::Result<()> {
     let Some(blobs) = blobs else {
         return Ok(());
@@ -1497,8 +1393,6 @@ fn verify_blobs(body: &StoredBody, blobs: Option<&BlobDir>) -> anyhow::Result<()
     refs.iter().try_for_each(|r| blobs.read(r).map(drop))
 }
 
-/// The format of the take whose first line is `line`, if this Retake reads it (ADR 0011
-/// items 3–4). A first line that is not a header is left to the record parser.
 fn header_format(line: &[u8]) -> anyhow::Result<u32> {
     let Ok(Value::Object(header)) = serde_json::from_slice::<Value>(line) else {
         return Ok(FORMAT_VERSION);
@@ -1513,12 +1407,10 @@ fn header_format(line: &[u8]) -> anyhow::Result<u32> {
     let by = header.get("retake_version").and_then(Value::as_str);
     match super::format::readable(format, by)? {
         super::format::Readable::Current => Ok(format),
-        // A format-2 Retake converts the previous format's records here.
         super::format::Readable::Previous(previous) => Ok(previous),
     }
 }
 
-/// A response being rebuilt from its records.
 struct PendingResponse {
     status: u16,
     headers: Headers,
@@ -1531,7 +1423,6 @@ enum PendingBody {
     Stream {
         events: Vec<StreamEvent>,
         end: Option<StreamEnd>,
-        /// The first base64 block withheld from an event (ADR 0009 item 9).
         withheld: Option<Withheld>,
     },
 }
@@ -1543,8 +1434,6 @@ type OpenStream<'a> = (
     &'a mut Option<Withheld>,
 );
 
-/// The events, end slot and withheld part of `exchange`'s stream, if it is streamed and
-/// not yet ended.
 fn open_stream(
     responses: &mut BTreeMap<usize, PendingResponse>,
     exchange: usize,
@@ -1597,7 +1486,6 @@ fn parse_time(s: &str) -> anyhow::Result<SystemTime> {
     if !(1..=12).contains(&mo) || !(1..=31).contains(&da) || h > 23 || mi > 59 || se > 60 {
         return Err(bad());
     }
-    // A crafted year must be an error, not an overflow.
     let secs = days_from_civil(y, mo as u32, da as u32)
         .and_then(|days| days.checked_mul(86_400))
         .and_then(|s| s.checked_add(h * 3600 + mi * 60 + se))
@@ -1609,7 +1497,6 @@ fn parse_time(s: &str) -> anyhow::Result<SystemTime> {
         .ok_or_else(bad)
 }
 
-// Civil-date conversions after Howard Hinnant's `chrono`-compatible algorithms.
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
@@ -1623,7 +1510,6 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (y, m, d)
 }
 
-/// `None` when the day count does not fit an `i64`.
 fn days_from_civil(y: i64, m: u32, d: u32) -> Option<i64> {
     let y = if m <= 2 { y.checked_sub(1)? } else { y };
     let era = y.div_euclid(400);
@@ -1790,7 +1676,6 @@ mod tests {
             "header carries no run_exit"
         );
 
-        // Records after the footer are an error.
         let extra = format!("{text}{}\n", text.lines().nth(1).unwrap());
         assert!(parse(extra.as_bytes(), None).is_err());
     }
@@ -1804,7 +1689,6 @@ mod tests {
             .unwrap();
         w.append(&exchange(0)).unwrap();
         w.append(&exchange(1)).unwrap();
-        // Simulate a crash: never finish, read the .partial.
         drop(w);
         let full = std::fs::read(with_suffix(&path, ".partial")).unwrap();
 
@@ -1812,12 +1696,10 @@ mod tests {
         assert_eq!(take.footer, None);
         assert_eq!(take.exchanges.len(), 2);
 
-        // Cut inside the last (response) line: no crash, exchange 1 is dropped.
         let take = parse(&full[..full.len() - 10], None).unwrap();
         assert_eq!(take.footer, None);
         assert_eq!(take.exchanges.len(), 1);
 
-        // A complete but corrupt line in the middle is an error.
         let text = String::from_utf8(full).unwrap();
         let mut lines: Vec<&str> = text.lines().collect();
         lines[1] = "{not json";
@@ -1843,7 +1725,6 @@ mod tests {
             stored.decode_request().unwrap(),
             request_bytes(&BodyForm::Withheld(w))
         );
-        // A blob: its content when blobs are read, its reference otherwise.
         let dir = tempfile::tempdir().unwrap();
         let blobs = BlobDir::of_takes_dir(dir.path());
         let blob = BlobRef::of(b"\xff\x00", "application/octet-stream");
@@ -1857,7 +1738,6 @@ mod tests {
             stored().decode_request().unwrap(),
             request_bytes(&BodyForm::Blob(blob.clone()))
         );
-        // Takes written before blobs stored opted-in content inline.
         let old = StoredBody {
             body_base64: Some(BASE64.encode(b"\xff")),
             ..StoredBody::default()
@@ -1946,7 +1826,6 @@ mod tests {
         );
         assert_eq!(take.allow_unscanned, policy_ranges(&["audio/*"]));
 
-        // ADR 0009 item 5: a missing or changed blob refuses the take, naming it.
         let blob_path = dir.path().join("_blobs").join(blob.file_name());
         std::fs::write(&blob_path, b"RIFF\x00").unwrap();
         let e = format!("{:#}", store.load(&path).unwrap_err());
@@ -1967,7 +1846,6 @@ mod tests {
         let mut w = JsonlTakeStore::default()
             .open(&path, &header(SystemTime::now()))
             .unwrap();
-        // Bypass redaction, as a bug would.
         w.write_line(&Record::Dropped {
             exchange: 0,
             retried_by: 1,
@@ -2002,7 +1880,6 @@ mod tests {
         let take = store.load(&partial).unwrap();
         assert_eq!(take.footer, None, "never finalizable");
         assert_eq!(take.exchanges.len(), 1);
-        // Marked, redacted, so that `retake finalize` can tell it from a crash's.
         let why = "account error: #0 (401) <redacted:anthropic-api-key:1>";
         assert_eq!(take.refused.as_deref(), Some(why));
         assert_eq!(refused(&partial).unwrap().as_deref(), Some(why));
@@ -2029,8 +1906,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
     }
 
-    /// A store whose blob writes fail (`_blobs` is a file) and that moves PNG images to
-    /// blobs, with a previous take `old` at `<dir>/t.take`.
     fn broken_blobs(dir: &Path) -> (JsonlTakeStore, PathBuf) {
         std::fs::write(dir.join("_blobs"), "not a directory").unwrap();
         let policy = Policy {
@@ -2050,9 +1925,6 @@ mod tests {
                            "data": BASE64.encode(b"\x89PNG\r\n\x1a\nimage")})
     }
 
-    /// ADR 0003 items 2–3: after a failed write (append, begin_stream, append_event,
-    /// each failing on its blob here) the recording is incomplete, so it is never sealed:
-    /// the previous take stays and the `.partial` is kept like a refused one.
     #[test]
     fn a_failed_write_refuses_to_seal_and_keeps_the_previous_take() {
         let mut image = exchange(1);
@@ -2101,8 +1973,6 @@ mod tests {
         }
     }
 
-    /// An append that fails after its request line must not leave that exchange index to
-    /// be used again: a take with a duplicate index cannot be loaded.
     #[test]
     fn an_append_failing_after_its_request_line_never_commits_a_duplicate_index() {
         let dir = tempfile::tempdir().unwrap();
@@ -2134,7 +2004,6 @@ mod tests {
         let store = JsonlTakeStore::default();
         let mut w = store.open(&path, &header(SystemTime::now())).unwrap();
         w.append(&exchange(1)).unwrap();
-        // A request whose response never made it, then a cut-off line.
         let request = w.request_record(1, &exchange(2).request).unwrap();
         w.write_line(&request).unwrap();
         w.out.write_all(br#"{"type":"respo"#).unwrap();
@@ -2258,7 +2127,6 @@ mod tests {
             err.contains("line 2: unknown record type \"lease\""),
             "{err}"
         );
-        // Even as an unterminated last line, an unknown type is refused, not dropped.
         let cut = format!("{OLD_HEADER}\n{{\"type\":\"lease\"}}");
         assert!(parse(cut.as_bytes(), None).is_err());
     }
@@ -2321,7 +2189,6 @@ mod tests {
         let streamed = exchange(0).request;
         let id = w.begin_stream(&streamed, 200, &sse_headers()).unwrap();
         w.append_event(id, &events[0]).unwrap();
-        // A non-streamed exchange completes while the stream is open.
         w.append(&exchange(1)).unwrap();
         for e in &events[1..] {
             w.append_event(id, e).unwrap();
@@ -2429,7 +2296,6 @@ mod tests {
         w.append_event(id, &stream_event(1, None, Some("x")))
             .unwrap();
         w.append(&exchange(1)).unwrap();
-        // The recording ends with the stream still open.
         w.finish(&TakeFooter::run_exit(0)).unwrap();
         let take = JsonlTakeStore::default().load(&path).unwrap();
         assert_eq!(take.footer, Some(TakeFooter::run_exit(0)));
@@ -2485,7 +2351,6 @@ mod tests {
                 .all(|e| e.response.body.full().is_some())
         );
 
-        // A dropped record must follow its exchange, once.
         let lines: Vec<&str> = text.lines().collect();
         let dropped = lines[lines.len() - 2];
         let mut moved = lines.clone();
@@ -2691,7 +2556,6 @@ mod tests {
             format_time(UNIX_EPOCH + Duration::from_secs(951_782_400)).unwrap(),
             "2000-02-29T00:00:00.000Z"
         );
-        // A crafted `recorded_at` is an error, never an overflow.
         for s in [
             "9999999999999999-01-01T00:00:00Z",
             "-9999999999999999-01-01T00:00:00Z",

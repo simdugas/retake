@@ -79,14 +79,10 @@ pub struct Test {
     pub name: PathBuf,
     sink: Sink,
     keep_failed: bool,
-    /// Set by `test/end`; later requests are late (ADR 0006 item 14). Changed only while
-    /// holding [`Test::gate`], so a request either counts as in flight or is late.
     ended: AtomicBool,
     gate: Mutex<()>,
     inflight: watch::Sender<usize>,
-    /// Replay requests of this test that got no recorded response.
     no_match: AtomicUsize,
-    /// Requests routed to this test, finished or not.
     requests: AtomicUsize,
 }
 
@@ -126,18 +122,12 @@ pub struct TestResult {
 struct Registry {
     session: Option<Sink>,
     tests: HashMap<String, Arc<Test>>,
-    /// Lower-cased take path → test ID, to refuse two tests sharing a file on
-    /// case-insensitive file systems. Includes tests still opening their take.
     paths: HashMap<String, String>,
-    /// Test IDs whose `test/begin` is opening their take: reserved, with their path in
-    /// [`Registry::paths`], so that a concurrent begin is refused.
     opening: HashSet<String>,
-    /// Late requests as `test ID: METHOD /path` (ADR 0006 item 14).
     late: Vec<String>,
     results: Vec<TestResult>,
     /// Takes sealed and waiting for the end of the run (ADR 0007 item 12).
     pending: Vec<Pending>,
-    /// Why `_session.take` was not re-recorded, when it was not.
     session_note: Option<String>,
 }
 
@@ -153,13 +143,10 @@ pub struct Takes {
     registry: Mutex<Registry>,
     /// Matches in the run's test takes and `_session.take` (ADR 0008 item 17).
     stats: Mutex<MatchStats>,
-    /// Stale takes replayed in this run (ADR 0010 item 4), as (path, reason).
     stale: Mutex<Vec<(PathBuf, String)>>,
     /// Record runs where `_session.take` has these dependents finalize every take at the
     /// end of the run instead of per test (ADR 0007 item 12).
     deferred: Option<Vec<Dependent>>,
-    /// Tests: called by `test/begin` with the test ID after its checks, before it opens
-    /// the take.
     #[cfg(test)]
     before_open: Mutex<Option<BeginHook>>,
 }
@@ -171,14 +158,10 @@ type BeginHook = Arc<dyn Fn(&str) + Send + Sync>;
 /// only authentication of the control endpoints (ADR 0006 item 3).
 pub fn new_token() -> String {
     let mut bytes = [0u8; 16];
-    // The OS generator does not fail on supported platforms once the process runs; if
-    // it does, no run can be authenticated, so stop.
     getrandom::fill(&mut bytes).expect("the operating system's random number generator failed");
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Whether `header` is `Bearer <token>`, compared in constant time: how long the check
-/// takes does not depend on how much of the token a caller guessed.
 fn bearer_matches(header: Option<&[u8]>, token: &str) -> bool {
     let Some(header) = header else {
         return false;
@@ -214,11 +197,9 @@ pub fn decode_test_header(value: &[u8]) -> Option<String> {
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    // A panic while holding the lock leaves plain data behind; keep going.
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// `path` with `/` separators, for messages and protocol replies.
 fn display(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
@@ -331,8 +312,6 @@ impl Takes {
 pub struct Refusal(pub u16, pub &'static str, pub String);
 
 impl Takes {
-    /// Opens the take at `name` (relative to the takes directory) for `test_id`.
-    /// Returns the sink and, in replay, the take's `recorded_at`. Blocking I/O.
     fn open(
         &self,
         name: &Path,
@@ -402,11 +381,9 @@ impl Takes {
                         ),
                     ));
                 }
-                // ADR 0002 item 6: `_session.take` carries the run's exit, like `_main.take`.
                 if let Some(warning) = footer.run_warning(&path) {
                     eprintln!("retake: warning: {warning}");
                 }
-                // ADR 0004 item 5, as for `_main.take`.
                 if let Some(warning) = take.unfinished_warning(&path) {
                     eprintln!("retake: warning: {warning}");
                 }
@@ -556,8 +533,6 @@ impl Takes {
                     ),
                 ));
             }
-            // Reserved under the same lock as the checks, so that a concurrent begin
-            // (pytest-xdist workers) sees them while this one opens the take.
             registry.paths.insert(key.clone(), begin.id.clone());
             registry.opening.insert(begin.id.clone());
         }
@@ -663,8 +638,6 @@ impl Takes {
         Ok(reply)
     }
 
-    /// The blocking part of [`Takes::end`]. `abandoned` requests were still in flight when
-    /// the in-flight timeout expired.
     fn close(&self, test: &Test, outcome: Outcome, abandoned: usize) -> EndReply {
         let mut failures = Vec::new();
         let result = match &test.sink {
@@ -687,7 +660,6 @@ impl Takes {
                     )
                 } else if let Some(reasons) = refusals(&verdict, writer.as_ref()) {
                     failures.push(format!("recording refused: {reasons}"));
-                    // Decision D4: the `.partial` is kept for debugging.
                     let kept = match writer.keep(&reasons) {
                         Ok(l) => l.describe(),
                         Err(e) => format!("{e:#}"),
@@ -703,8 +675,6 @@ impl Takes {
                         false,
                     )
                 } else if test.requests.load(Ordering::SeqCst) == 0 && outcome == Outcome::Passed {
-                    // The test no longer calls the API: its previous take is stale and
-                    // would fail replay with unused exchanges.
                     let path = self.dir.join(&test.name);
                     if self.deferred.is_some() {
                         self.defer(&test.name, Step::Remove(path));
@@ -971,7 +941,6 @@ impl Takes {
                         path.display(),
                     ));
                     registry.session_note = Some("its recording was refused".into());
-                    // Decision D4: the `.partial` is kept for debugging.
                     writer
                         .keep(&reasons)
                         .map(|l| report.lines.push(format!("  {}", l.describe())))
@@ -1203,10 +1172,6 @@ mod tests {
         })
     }
 
-    /// ADR 0006 item 10: `test/begin` refuses a test ID already begun and a take path
-    /// already in use (names differing only in case), also while the first begin is
-    /// still opening its take (concurrent pytest-xdist workers). The first begin is held
-    /// between its checks and opening its take while the second one runs.
     #[test]
     fn concurrent_begins_cannot_share_a_test_or_a_take() {
         for (first, second, refusal) in [
@@ -1245,7 +1210,6 @@ mod tests {
         }
     }
 
-    /// A begin whose take cannot be opened reserves nothing: the test can begin again.
     #[test]
     fn a_begin_that_cannot_open_its_take_can_be_retried() {
         let dir = tempfile::tempdir().unwrap();

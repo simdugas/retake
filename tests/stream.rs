@@ -1,10 +1,3 @@
-//! End-to-end tests of streamed (SSE) responses through the real `retake` binary
-//! (ADR 0004).
-//!
-//! The upstream is a small hand-written HTTP server that sends a scripted, chunked SSE
-//! response with pauses, so tests control exactly when each byte leaves it. The wrapped
-//! command is `curl --no-buffer`, standing in for an SDK. Nothing here contacts the
-//! internet.
 #![cfg(unix)]
 
 use retake::sse::{SseEvent, SseParser};
@@ -20,17 +13,12 @@ use tokio::sync::Notify;
 
 const API_KEY: &str = "sk-ant-api03-SECRET-should-never-be-recorded";
 
-/// One step of the upstream's scripted response.
 #[derive(Clone)]
 enum Step {
-    /// Write these bytes as one HTTP chunk and flush.
     Send(Vec<u8>),
     Sleep(Duration),
-    /// Wait until the test calls `notify_one` on this gate.
     Wait(Arc<Notify>),
-    /// Close the connection without ending the chunked body (an upstream failure).
     Abort,
-    /// As the only step: answer with this status and JSON body instead of a stream.
     Reply(u16, &'static str),
 }
 
@@ -42,7 +30,6 @@ fn sleep(ms: u64) -> Step {
     Step::Sleep(Duration::from_millis(ms))
 }
 
-/// A scripted SSE upstream. Dropping it stops it.
 struct SseUpstream {
     uri: String,
     connections: Arc<AtomicUsize>,
@@ -60,7 +47,6 @@ impl SseUpstream {
         SseUpstream::start_many(vec![script]).await
     }
 
-    /// Connection `n` gets `scripts[n]`; connections after the last script get the last.
     async fn start_many(scripts: Vec<Vec<Step>>) -> SseUpstream {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let uri = format!("http://{}", listener.local_addr().unwrap());
@@ -90,7 +76,6 @@ impl SseUpstream {
 
 async fn serve(mut socket: TcpStream, script: Vec<Step>) {
     socket.set_nodelay(true).unwrap();
-    // Read the request head and body; the content is not checked.
     let mut buf = Vec::new();
     let head_end = loop {
         let mut chunk = [0u8; 4096];
@@ -137,7 +122,7 @@ async fn serve(mut socket: TcpStream, script: Vec<Step>) {
                 chunk.extend_from_slice(&bytes);
                 chunk.extend_from_slice(b"\r\n");
                 if socket.write_all(&chunk).await.is_err() || socket.flush().await.is_err() {
-                    return; // the proxy went away
+                    return;
                 }
             }
             Step::Sleep(d) => tokio::time::sleep(d).await,
@@ -207,8 +192,6 @@ fn stream_body() -> String {
     .to_string()
 }
 
-/// A script that streams `/v1/messages` through the proxy with curl, unbuffered, saving
-/// the body to `out`, curl's exit code to `out.exit` and its total time to `out.time`.
 fn stream_post(out: &Path) -> String {
     format!(
         "curl -sS -N --noproxy '*' -o '{out}' -w '%{{time_total}}' -X POST \
@@ -244,8 +227,6 @@ fn curl_seconds(out: &Path) -> f64 {
 
 type ClientEvent = (Option<String>, Option<String>, Option<Value>);
 
-/// What a client's SSE parser makes of `bytes` (name, id, data), with JSON data parsed
-/// for comparison.
 fn client_events(bytes: &[u8]) -> Vec<ClientEvent> {
     let mut parser = SseParser::new();
     let mut events = Vec::new();
@@ -259,8 +240,6 @@ fn client_events(bytes: &[u8]) -> Vec<ClientEvent> {
         .collect()
 }
 
-/// Replays `takes` with the upstream gone: a tripwire upstream is configured everywhere
-/// record would look, and must see no connection. Returns the run and the client file.
 async fn replay_offline(takes: &Path, pacing: Option<&str>, name: &str) -> (Output, PathBuf) {
     let tripwire = SseUpstream::start(vec![]).await;
     let out_file = takes.parent().unwrap().join(name);
@@ -311,7 +290,6 @@ async fn streams_through_unbuffered_and_records_events_with_offsets() {
     let gate = Arc::new(Notify::new());
     let upstream = SseUpstream::start(vec![
         send(MESSAGE_START),
-        // The upstream does not go on until the client has seen the first event.
         Step::Wait(Arc::clone(&gate)),
         sleep(300),
         send(BLOCK_START),
@@ -332,10 +310,8 @@ async fn streams_through_unbuffered_and_records_events_with_offsets() {
     wait_for(&mut child, "the first event at the client", || {
         std::fs::read(&rec).is_ok_and(|b| b.windows(13).any(|w| w == b"message_start"))
     });
-    // The client has the first event and the upstream has not finished: no buffering.
     let seen_early = std::fs::read_to_string(&rec).unwrap();
     assert!(!seen_early.contains("content_block_start"), "{seen_early}");
-    // The first event is already on disk too.
     let partial = std::fs::read_to_string(takes.join("_main.take.partial")).unwrap();
     assert!(partial.contains("\"event\":\"message_start\""), "{partial}");
     gate.notify_one();
@@ -406,14 +382,6 @@ async fn streams_through_unbuffered_and_records_events_with_offsets() {
     assert_eq!(events[3]["data"]["delta"]["text"], "Hel");
     assert_eq!(events[2]["data"], json!({"type": "ping"}));
 
-    // Offsets are taken when the proxy has read an event, and truncated to whole ms
-    // (floor(a + d) >= floor(a) + floor(d), so truncation loses nothing below). The first
-    // event's offset was taken before the gate opened (it was in the partial take), and
-    // the mock sends `content_block_start` at least 300 ms after the gate and the first
-    // delta at least 200 ms after that. So the second event's offset is at least 300 ms,
-    // and the fourth's at least 500 ms, after the first's. Gaps between later events have
-    // no such bound: an event can be read late (here `ping`, sent just before the 200 ms
-    // pause), which shortens the measured gap after it (CI once saw 199 ms).
     let ms: Vec<u64> = events
         .iter()
         .map(|e| e["offset_ms"].as_u64().unwrap())
@@ -431,7 +399,6 @@ async fn streams_through_unbuffered_and_records_events_with_offsets() {
     );
 }
 
-/// The script of a stream the provider cuts off in the middle of an event.
 fn cut_off() -> Vec<Step> {
     vec![
         send(MESSAGE_START),
@@ -441,7 +408,6 @@ fn cut_off() -> Vec<Step> {
     ]
 }
 
-/// With `--allow-errors`, a stream the provider cut off is kept and replayed as recorded.
 #[tokio::test(flavor = "multi_thread")]
 async fn upstream_failure_mid_stream_is_recorded_as_interrupted() {
     let dir = tempfile::tempdir().unwrap();
@@ -468,7 +434,6 @@ async fn upstream_failure_mid_stream_is_recorded_as_interrupted() {
     let end = records(&lines, "stream_end");
     assert_eq!(end[0]["outcome"], "upstream_error");
 
-    // Replay serves the recorded event, then breaks the connection the same way.
     drop(upstream);
     let (out, rep) = replay_offline(&takes, None, "rep.sse").await;
     assert_eq!(out.status.code(), Some(0));
@@ -496,7 +461,6 @@ async fn client_going_away_mid_stream_is_recorded_as_client_closed() {
     ])
     .await;
     let rec = dir.path().join("rec.sse");
-    // curl gives up after 0.7 s, in the middle of the stream.
     let script = stream_post(&rec).replace("curl -sS", "curl -sS --max-time 0.7");
     let out = run(&mut record_cmd(&takes, &upstream.uri, &script));
     assert_eq!(out.status.code(), Some(0));
@@ -529,8 +493,6 @@ async fn mid_stream_error_event_round_trips() {
     ])
     .await;
     let rec = dir.path().join("rec.sse");
-    // Kept with --allow-errors (its variable): an in-band overload is a transient error
-    // (ADR 0003 #4).
     let out =
         run(record_cmd(&takes, &upstream.uri, &stream_post(&rec)).env("RETAKE_ALLOW_ERRORS", "1"));
     assert_eq!(out.status.code(), Some(0));
@@ -553,8 +515,6 @@ async fn mid_stream_error_event_round_trips() {
     assert_eq!(received[3].0.as_deref(), Some("error"));
 }
 
-/// Non-JSON payloads, events without a name or data, comments, CRLF line endings and
-/// events split across network chunks at awkward places, recorded and replayed.
 #[tokio::test(flavor = "multi_thread")]
 async fn odd_payloads_and_chunk_splits_round_trip() {
     let dir = tempfile::tempdir().unwrap();
@@ -620,7 +580,6 @@ async fn odd_payloads_and_chunk_splits_round_trip() {
     assert!(!replayed.contains("retry"), "{replayed}");
 }
 
-/// Writes a take with one streamed exchange whose events span 900 ms.
 fn write_paced_take(takes: &Path) {
     std::fs::create_dir_all(takes).unwrap();
     let request = json!({
@@ -673,20 +632,15 @@ async fn replay_pacing_instant_realtime_and_speedup() {
         unreachable!()
     };
     eprintln!("instant {instant}s, realtime {realtime}s, 3x {fast}s");
-    // Realtime takes at least the recorded 900 ms; instant does not wait for it.
     assert!(realtime >= 0.9, "realtime took {realtime}s");
     assert!(instant < 0.3, "instant took {instant}s");
-    // 3x: 300 ms of recorded time.
     assert!((0.3..0.7).contains(&fast), "3x took {fast}s");
 
-    // An invalid pacing is a usage error before anything runs.
     let out = run(&mut replay_cmd(&takes, Some("0"), "true"));
     assert_eq!(out.status.code(), Some(2));
     assert!(stderr(&out).contains("speed-up factor"), "{}", stderr(&out));
 }
 
-/// A stream still open when the recording ended has no `stream_end`: replay warns and
-/// does not serve it (ADR 0003 item 6, ADR 0006 item 12).
 #[tokio::test(flavor = "multi_thread")]
 async fn unfinished_streams_are_not_replayed() {
     let dir = tempfile::tempdir().unwrap();
@@ -720,8 +674,6 @@ async fn unfinished_streams_are_not_replayed() {
     );
 }
 
-/// A stream the provider cut off is a transient error (ADR 0004 item 6): retried
-/// successfully, it is marked dropped and not replayed.
 #[tokio::test(flavor = "multi_thread")]
 async fn cut_off_stream_retried_successfully_is_dropped() {
     let dir = tempfile::tempdir().unwrap();
@@ -760,7 +712,6 @@ async fn cut_off_stream_retried_successfully_is_dropped() {
         "upstream_error"
     );
 
-    // Replay serves only the successful retry, once.
     drop(upstream);
     let (out, rep) = replay_offline(&takes, None, "rep.sse").await;
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -772,8 +723,6 @@ async fn cut_off_stream_retried_successfully_is_dropped() {
     );
 }
 
-/// Without a successful retry, a cut-off stream refuses the recording: the previous take
-/// stays and the new one is discarded.
 #[tokio::test(flavor = "multi_thread")]
 async fn cut_off_stream_without_retry_refuses_the_recording() {
     let dir = tempfile::tempdir().unwrap();
@@ -798,7 +747,6 @@ async fn cut_off_stream_without_retry_refuses_the_recording() {
         std::fs::read_to_string(takes.join("_main.take")).unwrap(),
         "previous take\n"
     );
-    // Decision D4: kept for debugging.
     assert!(takes.join("_main.take.partial").exists());
 }
 
@@ -809,9 +757,6 @@ fn error_event(kind: &str) -> String {
     )
 }
 
-/// ADR 0003 item 4: an `error` event in a `200` stream classifies the exchange by its
-/// error type: transient and account errors refuse the recording, request errors are
-/// kept.
 #[tokio::test(flavor = "multi_thread")]
 async fn error_events_in_a_stream_are_classified_by_type() {
     for (kind, refusal) in [
@@ -867,7 +812,6 @@ async fn error_events_in_a_stream_are_classified_by_type() {
     }
 }
 
-/// An in-band overload is dropped when the same request is retried successfully.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_in_band_overload_retried_successfully_is_dropped() {
     let dir = tempfile::tempdir().unwrap();
@@ -895,7 +839,6 @@ async fn an_in_band_overload_retried_successfully_is_dropped() {
     );
 }
 
-/// An in-band overload is no successful retry of an earlier `529`.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_in_band_overload_does_not_resolve_an_earlier_529() {
     let dir = tempfile::tempdir().unwrap();
@@ -925,9 +868,6 @@ async fn an_in_band_overload_does_not_resolve_an_earlier_529() {
     );
 }
 
-/// ADR 0003 item 4: the error event decides the class even when the client then closed
-/// the stream. The client is killed once it has the error event; the upstream then sends
-/// more, so the proxy finds the client gone.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_error_event_decides_even_when_the_client_then_closes() {
     let dir = tempfile::tempdir().unwrap();

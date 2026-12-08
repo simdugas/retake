@@ -1,10 +1,3 @@
-//! Server-side resources (ADR 0003 item 9): `resource` records, the run summary,
-//! `_resource.take` and `retake reap`, with the real `retake` binary.
-//!
-//! The provider is a local `wiremock` server standing in for the Anthropic Files and
-//! Message Batches APIs. Nothing here can reach the real API: every command gets the
-//! mock's URL as its record destination, `ANTHROPIC_BASE_URL` is removed, and the API key
-//! is a fake one the real API would refuse.
 #![cfg(unix)]
 
 use serde_json::{Value, json};
@@ -17,7 +10,6 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 const FAKE_KEY: &str = "retake-test-key-not-real";
 
-/// `retake ARGS...` in `work`, recording to (and reaping at) `upstream` only.
 fn retake(upstream: &str, work: &Path, script: &str) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_retake"));
     for var in [
@@ -50,11 +42,6 @@ fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
-/// Shell helpers, as an SDK would send them through the proxy:
-/// - `upload NAME TEST`: `POST /v1/files` (multipart); `delete NAME TEST ID`.
-/// - `batch NAME TEST`: `POST /v1/messages/batches`.
-/// - `ask NAME TEST TEXT`: `POST /v1/messages` whose prompt is `TEXT`.
-/// - `begin`/`end`: the plugin's control calls. An empty TEST sends no test ID.
 const PRELUDE: &str = r#"set -u
 t() { if [ -n "$1" ]; then echo "x-retake-test: $1"; else echo "x-no-test: 1"; fi; }
 upload() {
@@ -89,9 +76,6 @@ begin() { ctl "$1" /_retake/v1/test/begin "{\"id\":\"$2\"}"; }
 end() { ctl "$1" /_retake/v1/test/end "{\"id\":\"$2\",\"outcome\":\"$3\"}"; }
 "#;
 
-/// The mock provider: uploads get `file_up<N>` (short IDs: no ID-like shape, so
-/// dependents can only be found through resource records), batches `msgbatch_<N>`.
-/// Deleting a batch is refused until it is cancelled.
 async fn provider() -> MockServer {
     let server = MockServer::start().await;
     let n = Arc::new(AtomicUsize::new(0));
@@ -135,7 +119,6 @@ async fn provider() -> MockServer {
     server
 }
 
-/// The `resource` records of the take at `path`.
 fn resources(path: &Path) -> Vec<Value> {
     std::fs::read_to_string(path)
         .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
@@ -163,7 +146,6 @@ fn reap(upstream: &str, work: &Path, args: &[&str]) -> Output {
         .args(args))
 }
 
-/// Requests the mock received with `method` on a path starting with `prefix`.
 async fn received(server: &MockServer, method: &str, prefix: &str) -> Vec<String> {
     server
         .received_requests()
@@ -257,7 +239,6 @@ async fn leftover_upload_is_listed_then_reaped_with_yes_only() {
     );
     assert!(err.contains("dry run; nothing deleted"), "{err}");
 
-    // Headless without --yes: refused before anything is deleted.
     let out = reap(&upstream.uri(), work, &[]);
     assert_eq!(out.status.code(), Some(2));
     assert!(stderr(&out).contains("pass --yes"), "{}", stderr(&out));
@@ -285,7 +266,6 @@ async fn leftover_upload_is_listed_then_reaped_with_yes_only() {
     assert_eq!(delete.url.path(), "/v1/files/file_up1");
     assert_eq!(delete.headers.get("x-api-key").unwrap(), FAKE_KEY);
 
-    // The committed take still names it; a reaped mark keeps it off the list.
     let marks = resources(&work.join("takes/_resource.take"));
     assert_eq!(marks.len(), 1);
     assert_eq!(marks[0]["action"], "reaped");
@@ -334,7 +314,6 @@ async fn failing_tests_upload_goes_to_resource_take_and_404_counts_as_reaped() {
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
-    // Checked, but not counted as a take, as `retake ls` does not list it.
     assert!(
         String::from_utf8_lossy(&out.stdout).contains("0 take(s) in takes checked in"),
         "{}",
@@ -350,7 +329,6 @@ async fn failing_tests_upload_goes_to_resource_take_and_404_counts_as_reaped() {
         "{err}"
     );
 
-    // Someone deleted it already: 404 counts as reaped, and the entry goes.
     let gone = MockServer::start().await;
     Mock::given(method("DELETE"))
         .and(header("x-api-key", FAKE_KEY))
@@ -432,7 +410,6 @@ async fn session_fixture_upload_used_by_a_test_is_a_dependency() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(resources(&work.join("takes/_session.take")).len(), 1);
 
-    // Re-recording only the session, headless: refused because test_a uses its upload.
     let out = run(retake(&upstream.uri(), work, "hello\nupload s ''\n").args([
         "record",
         "--takes-dir",
@@ -450,7 +427,6 @@ async fn session_fixture_upload_used_by_a_test_is_a_dependency() {
     assert!(err.contains("t.py::test_a (t.py/test_a.take)"), "{err}");
 }
 
-/// Interactive runs ask first (there is no TTY here, so through the library).
 #[tokio::test(flavor = "multi_thread")]
 async fn reap_asks_before_deleting() {
     use retake::resource::{Action, ResourceRecord, stash};
@@ -538,7 +514,6 @@ async fn a_batch_still_cancelling_fails_the_reap_until_it_ends() {
     assert!(err.contains("reaped 0 of 1"), "{err}");
     busy.verify().await;
 
-    // Once it has ended, the next reap deletes it.
     let ended = MockServer::start().await;
     Mock::given(method("DELETE"))
         .and(path("/v1/messages/batches/msgbatch_1"))
@@ -551,7 +526,6 @@ async fn a_batch_still_cancelling_fails_the_reap_until_it_ends() {
     ended.verify().await;
 }
 
-/// RR5: without ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN is sent as a bearer token.
 #[tokio::test(flavor = "multi_thread")]
 async fn reap_uses_the_auth_token_when_there_is_no_api_key() {
     let work = tempfile::tempdir().unwrap();
@@ -560,7 +534,6 @@ async fn reap_uses_the_auth_token_when_there_is_no_api_key() {
     let out = record(&upstream.uri(), work, "upload u ''\n");
     assert_eq!(out.status.code(), Some(0));
 
-    // Neither set: refused before anything is sent.
     let reaper = MockServer::start().await;
     let mut cmd = retake(&reaper.uri(), work, "");
     cmd.env_remove("ANTHROPIC_API_KEY");

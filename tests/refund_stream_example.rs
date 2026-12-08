@@ -1,10 +1,3 @@
-//! Runs `examples/refund_stream/main.rs` under the real `retake` binary.
-//!
-//! The first tests record it against a local mock of the Messages API that streams a
-//! scripted multi-turn tool-use conversation, then replay that take with the mock gone.
-//! The last replays the committed `examples/refund_stream/_main.take`, once it exists.
-//! Nothing here contacts the internet.
-
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -40,8 +33,6 @@ fn refund_stream_example() -> PathBuf {
     example
 }
 
-/// `retake <mode> --takes-dir <takes> [args] -- refund_stream`, with no inherited
-/// configuration.
 fn retake(mode: &str, takes: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_retake"));
     for var in [
@@ -92,11 +83,6 @@ fn summary_line(out: &Output) -> String {
         .to_owned()
 }
 
-// ---------------------------------------------------------------------------
-// The mock Messages API
-// ---------------------------------------------------------------------------
-
-/// One SSE event, as `(name, data)`. The data's `type` repeats the name, as the API does.
 type Event = (&'static str, Value);
 
 fn message_start(id: &str) -> Event {
@@ -136,8 +122,6 @@ fn block_stop(index: usize) -> Event {
     )
 }
 
-/// A thinking block: `thinking` streamed in `pieces` (none when the display is
-/// omitted), then its signature.
 fn thinking(index: usize, pieces: &[&str], signature: &str) -> Vec<Event> {
     let mut events = vec![block_start(
         index,
@@ -203,12 +187,9 @@ const REFUND_ID: &str = "toolu_01MockRefundOrder";
 const FINAL_ANSWER: &str =
     "Done: I refunded $40.00 (4000 cents), half of order 100's $80.00 total.";
 
-/// The mock's answer to a request with `messages` messages: the same three turns as the
-/// real refund conversation.
 fn turn(messages: usize) -> Vec<Event> {
     let mut events = vec![message_start(&format!("msg_mock_{messages}"))];
     match messages {
-        // Think (with readable text), say something, look the order up.
         1 => {
             events.push(ping());
             events.extend(thinking(
@@ -228,7 +209,6 @@ fn turn(messages: usize) -> Vec<Event> {
             ));
             events.extend(message_end("tool_use", 86));
         }
-        // Think (display omitted: no text, only a signature), refund half.
         3 => {
             events.extend(thinking(0, &[], SIGNATURE_2));
             events.push(ping());
@@ -240,7 +220,6 @@ fn turn(messages: usize) -> Vec<Event> {
             ));
             events.extend(message_end("tool_use", 64));
         }
-        // The final answer, in several pieces.
         5 => {
             events.extend(text(
                 0,
@@ -258,7 +237,6 @@ fn turn(messages: usize) -> Vec<Event> {
     events
 }
 
-/// A mid-stream failure: a little text, then an `error` event, and the stream ends.
 fn overloaded(_messages: usize) -> Vec<Event> {
     let mut events = vec![message_start("msg_mock_overloaded")];
     events.push(block_start(0, json!({"type": "text", "text": ""})));
@@ -271,10 +249,6 @@ fn overloaded(_messages: usize) -> Vec<Event> {
     events
 }
 
-/// A local stand-in for the Messages API. Each request gets the events `script` returns
-/// for its number of messages, written a few at a time with short pauses so they arrive
-/// in separate network chunks, one event split across two. Request bodies are kept for
-/// the test to check. Dropping it stops it.
 struct MockApi {
     uri: String,
     requests: Arc<Mutex<Vec<Value>>>,
@@ -358,7 +332,6 @@ async fn serve(
     for (name, data) in script(messages) {
         sse.push(format!("event: {name}\ndata: {data}\n\n"));
     }
-    // Send the events in chunks; the third event is split in the middle of its data.
     let mut chunks: Vec<String> = Vec::new();
     for (i, event) in sse.iter().enumerate() {
         if i == 2 {
@@ -381,10 +354,6 @@ async fn serve(
     let _ = socket.shutdown().await;
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 const EXPECTED_OUTPUT: &str = "\
 > refund half of order 100
 > (thinking)
@@ -397,8 +366,6 @@ const EXPECTED_OUTPUT: &str = "\
 > Done: I refunded $40.00 (4000 cents), half of order 100's $80.00 total.
 ";
 
-/// Records the example against the mock, checks what it sent back to the API, then
-/// replays the take with the mock gone and checks the output is the same.
 #[tokio::test(flavor = "multi_thread")]
 async fn records_against_a_streaming_mock_and_replays_identically() {
     assert!(EXPECTED_OUTPUT.contains(FINAL_ANSWER));
@@ -414,7 +381,6 @@ async fn records_against_a_streaming_mock_and_replays_identically() {
     assert!(stderr(&recorded).contains("recorded 3 exchange(s)"));
     assert_eq!(stdout(&recorded), EXPECTED_OUTPUT);
 
-    // Every response was recorded as a stream of events that ran to the end.
     let lines: Vec<Value> = std::fs::read_to_string(takes.join("_main.take"))
         .unwrap()
         .lines()
@@ -429,7 +395,6 @@ async fn records_against_a_streaming_mock_and_replays_identically() {
     let expected: usize = [1, 3, 5].map(|n| turn(n).len()).iter().sum();
     assert_eq!(events.len(), expected, "every event recorded");
 
-    // The assistant messages sent back are the streamed blocks, rebuilt in full.
     let requests = api.requests();
     assert_eq!(requests.len(), 3);
     for request in &requests {
@@ -487,23 +452,18 @@ async fn records_against_a_streaming_mock_and_replays_identically() {
     }
 }
 
-/// An `error` event in the middle of a stream is printed and the example exits
-/// non-zero, when recorded and again when replayed.
 #[tokio::test(flavor = "multi_thread")]
 async fn error_event_mid_stream_exits_non_zero() {
     let dir = tempfile::tempdir().unwrap();
     let takes = dir.path().join("takes");
     let api = MockApi::start(overloaded).await;
 
-    let recorded = run(
-        // Kept with --allow-errors: an in-band overload is a transient error.
-        retake(
-            "record",
-            &takes,
-            &["--record-anthropic-url", &api.uri, "--allow-errors"],
-        )
-        .env("ANTHROPIC_API_KEY", API_KEY),
-    );
+    let recorded = run(retake(
+        "record",
+        &takes,
+        &["--record-anthropic-url", &api.uri, "--allow-errors"],
+    )
+    .env("ANTHROPIC_API_KEY", API_KEY));
     assert_eq!(recorded.status.code(), Some(1), "the example's exit status");
     assert_eq!(stdout(&recorded), "> refund half of order 100\n> Let me\n");
     assert!(
@@ -521,8 +481,6 @@ async fn error_event_mid_stream_exits_non_zero() {
     assert!(stderr(&replayed).contains("overloaded_error"));
 }
 
-/// Replays the committed take of the example, recorded against the real API with
-/// `claude-haiku-5-5`. Skipped until that take is committed.
 #[test]
 fn refund_stream_example_replays_from_committed_take() {
     let takes = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/refund_stream");

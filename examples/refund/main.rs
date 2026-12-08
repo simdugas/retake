@@ -14,9 +14,7 @@ enum Status {
 struct Order {
     id: u64,
     status: Status,
-    /// Order total in cents
     total: i64,
-    /// Total refunded in cents
     refund: i64,
 }
 
@@ -51,8 +49,6 @@ impl Database {
         Ok(())
     }
 
-    /// Runs one tool call. `Ok` is the result for the model, `Err` is an
-    /// error message for the model; neither stops the agent.
     fn call(&mut self, call: &ToolCall) -> Result<String, String> {
         match call {
             ToolCall::GetOrder(p) => match self.orders.get(&p.id) {
@@ -69,8 +65,6 @@ impl Database {
 
 const MAX_TOKENS: u32 = 1024;
 
-/// Upper bound on API requests per run, so a model stuck retrying tools
-/// can't keep making paid calls forever.
 const MAX_TURNS: usize = 10;
 
 struct ProviderOptions {
@@ -102,9 +96,6 @@ enum Role {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct TextContent {
     text: String,
-    /// Fields this example doesn't use (e.g. citations), kept so the block
-    /// is sent back in the history. Null values are dropped, as the API
-    /// omits unset fields.
     #[serde(flatten, serialize_with = "without_nulls")]
     extra: Map<String, Value>,
 }
@@ -127,21 +118,12 @@ enum ToolCall {
     RefundOrder(RefundOrderParams),
 }
 
-/// A tool_use block, kept as the model sent it. The call is parsed
-/// into a `ToolCall` only when it runs, so a bad call (unknown tool, wrong
-/// input) becomes an error result the model can fix, instead of failing to
-/// parse the whole block.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ToolUseContent {
     id: String,
     name: String,
-    /// Defaults to `{}` when missing, so the block still parses and the bad
-    /// call is reported to the model by `parse()`. An object (not null) keeps
-    /// the block valid when it is sent back in the history.
     #[serde(default = "empty_object")]
     input: Value,
-    /// Any other fields (e.g. caller), kept so the block is sent back in the
-    /// history. Null values are dropped, as the API omits unset fields.
     #[serde(flatten, serialize_with = "without_nulls")]
     extra: Map<String, Value>,
 }
@@ -150,7 +132,6 @@ fn empty_object() -> Value {
     Value::Object(Map::new())
 }
 
-/// Serializes a map of extra fields, leaving out the ones that are null.
 fn without_nulls<S: serde::Serializer>(map: &Map<String, Value>, s: S) -> Result<S::Ok, S::Error> {
     s.collect_map(map.iter().filter(|(_, v)| !v.is_null()))
 }
@@ -202,26 +183,22 @@ enum StopReason {
     ToolUse,
     /// A server-side tool paused a long turn; send the history again to resume.
     PauseTurn,
-    /// Any other reason (max_tokens, refusal, ...), kept for the error message.
     #[serde(untagged)]
     Other(String),
 }
 
-/// A message in the conversation history, as sent to the API.
 #[derive(Debug, Serialize)]
 struct Message {
     role: Role,
     content: Vec<Content>,
 }
 
-/// The fields of an API response that the agent uses.
 #[derive(Debug, Deserialize)]
 struct Response {
     content: Vec<Content>,
     stop_reason: StopReason,
 }
 
-/// The request body for POST /v1/messages.
 #[derive(Serialize)]
 struct Request<'a> {
     model: &'a str,
@@ -230,7 +207,6 @@ struct Request<'a> {
     messages: &'a [Message],
 }
 
-/// Prints a message's blocks so the run can be followed in the terminal.
 fn print_blocks(message: &Message) {
     for block in &message.content {
         match block {
@@ -295,7 +271,6 @@ impl Agent {
         }])
     }
 
-    /// Sends the whole history and returns the model's next response.
     fn send(&self, history: &[Message]) -> Result<Response> {
         let body = Request {
             model: &self.opts.model,
@@ -309,7 +284,7 @@ impl Agent {
             .post(format!("{}/v1/messages", self.opts.base))
             .header("x-api-key", &self.opts.key)
             .header("anthropic-version", "2026-10-21")
-            .json(&body) // also sets content-type: application/json
+            .json(&body)
             .send()?;
 
         let status = resp.status();
@@ -320,8 +295,6 @@ impl Agent {
         serde_json::from_str(&text).with_context(|| format!("could not parse response: {text}"))
     }
 
-    /// The agent loop: send the history, run any tools the model asks for,
-    /// send their results back, and repeat until the model ends its turn.
     fn run(&mut self, prompt: &str) -> Result<()> {
         let first = Message {
             role: Role::User,
@@ -385,7 +358,6 @@ impl Agent {
 fn main() -> Result<()> {
     let mut agent = Agent::from_env()?;
 
-    // Configure the db for the test
     agent.db.insert_order(Order {
         id: 100,
         status: Status::Arrived,
@@ -393,6 +365,5 @@ fn main() -> Result<()> {
         refund: 0,
     })?;
 
-    // Run the actual test
     agent.run("refund half of order 100")
 }

@@ -1,5 +1,3 @@
-//! Binary content (ADR 0009) through the real `retake` binary against a local `wiremock`
-//! upstream; the wrapped command is `curl`. Nothing here contacts the internet.
 #![cfg(unix)]
 
 use base64::Engine;
@@ -63,8 +61,6 @@ fn check(takes: &Path) -> (Output, String) {
     (out, text)
 }
 
-/// Posts `body` (a file) to `/v1/messages`, saving the response body to `<out>` and its
-/// headers to `<out>.h`, and the status to `<out>.s`.
 fn post_file(body: &Path, out: &Path, content_type: &str) -> String {
     format!(
         "curl -sS --noproxy '*' -o '{o}' -D '{o}.h' -w '%{{http_code}}' -X POST \
@@ -76,7 +72,6 @@ fn post_file(body: &Path, out: &Path, content_type: &str) -> String {
     )
 }
 
-/// Writes `body` as JSON to `<dir>/<name>.json` and returns a curl call posting it.
 fn post_json(dir: &Path, name: &str, body: &Value) -> String {
     let file = dir.join(format!("{name}.json"));
     std::fs::write(&file, body.to_string()).unwrap();
@@ -141,8 +136,6 @@ fn message(text: &str) -> Value {
     json!({"model": "m", "max_tokens": 10, "messages": [{"role": "user", "content": text}]})
 }
 
-/// ADR 0009 item 10: gzip, br and zstd responses, one of them streamed, are decoded
-/// while recording, stored decoded and replayed uncompressed without content-encoding.
 #[tokio::test(flavor = "multi_thread")]
 async fn compressed_responses_are_decoded_recorded_and_replayed() {
     let (dir, takes) = setup();
@@ -176,7 +169,6 @@ async fn compressed_responses_are_decoded_recorded_and_replayed() {
     }
     let (out, err) = record(&takes, &server.uri(), &[], &script);
     assert_eq!(out.status.code(), Some(0), "{err}");
-    // The client got decoded bodies while recording, too.
     assert_eq!(
         serde_json::from_str::<Value>(&read(&d.join("r0"))).unwrap(),
         reply
@@ -215,9 +207,6 @@ async fn compressed_responses_are_decoded_recorded_and_replayed() {
     }
 }
 
-/// ADR 0009 item 10 with ADR 0004 item 6: a compressed stream the provider cut off in
-/// the middle of its compressed data (the HTTP body itself ends cleanly) is an upstream
-/// error for every encoding, not a complete stream.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_compressed_stream_cut_short_is_an_upstream_error() {
     let (dir, takes) = setup();
@@ -250,7 +239,6 @@ async fn a_compressed_stream_cut_short_is_an_upstream_error() {
         body["max_tokens"] = json!(i);
         script += &post_json(d, &format!("r{i}"), &body);
     }
-    // Kept with --allow-errors, so the outcome can be read back.
     let (_, err) = record(&takes, &server.uri(), &["--allow-errors"], &script);
     let lines = take_lines(&takes.join("_main.take"));
     let ends = records(&lines, "stream_end");
@@ -284,12 +272,10 @@ async fn a_gzip_401_refuses_the_recording() {
     assert!(err.contains("recording refused"), "{err}");
     assert!(err.contains("account error"), "{err}");
     assert_eq!(read(&takes.join("_main.take")), "previous take\n");
-    // The kept `.partial` holds the decoded error, not a withheld body.
     let partial = take_lines(&takes.join("_main.take.partial"));
     assert_eq!(records(&partial, "response")[0]["body"], error);
 }
 
-/// A fake PNG: the signature, then `fill`.
 fn png(fill: u8) -> Vec<u8> {
     let mut data = b"\x89PNG\r\n\x1a\n".to_vec();
     data.extend(std::iter::repeat_n(fill, 300));
@@ -301,7 +287,6 @@ fn image_block(data: &[u8]) -> Value {
                                         "data": BASE64.encode(data)}})
 }
 
-/// A two-turn conversation that sends `image` on both turns, as agents re-send history.
 fn image_turns(dir: &Path, image: &[u8]) -> String {
     let first = json!({"model": "m", "max_tokens": 10, "messages": [
         {"role": "user", "content": [image_block(image), {"type": "text", "text": "what is it?"}]}
@@ -336,10 +321,6 @@ fn blob_files(takes: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// ADR 0009 items 3–5: an opted-in image re-sent on every turn is stored once, as a
-/// blob; the take refers to it; replay matches it; a missing or changed blob refuses the
-/// take (exit 2) and `retake check` reports it; `retake clean` removes blobs no take
-/// refers to.
 #[tokio::test(flavor = "multi_thread")]
 async fn images_go_to_one_blob_verified_on_load_and_cleaned() {
     let (dir, takes) = setup();
@@ -379,14 +360,12 @@ async fn images_go_to_one_blob_verified_on_load_and_cleaned() {
 
     let (out, err) = replay(&takes, &script);
     assert_eq!(out.status.code(), Some(0), "{err}");
-    // A different image does not match.
     let other = tempfile::tempdir().unwrap();
     let (out, err) = replay(&takes, &image_turns(other.path(), &png(8)));
     assert_eq!(out.status.code(), Some(1), "{err}");
     let (out, text) = check(&takes);
     assert_eq!(out.status.code(), Some(0), "{text}");
 
-    // A changed blob refuses the take, naming it.
     std::fs::write(&blobs[0], png(9)).unwrap();
     let (out, err) = replay(&takes, &script);
     assert_eq!(out.status.code(), Some(2), "{err}");
@@ -397,7 +376,6 @@ async fn images_go_to_one_blob_verified_on_load_and_cleaned() {
         text.contains("blob") && text.contains("was changed"),
         "{text}"
     );
-    // So does a missing one.
     std::fs::remove_file(&blobs[0]).unwrap();
     let (out, err) = replay(&takes, &script);
     assert_eq!(out.status.code(), Some(2), "{err}");
@@ -405,7 +383,6 @@ async fn images_go_to_one_blob_verified_on_load_and_cleaned() {
     let (_, text) = check(&takes);
     assert!(text.contains("is missing"), "{text}");
 
-    // `retake clean` keeps referenced blobs and removes the rest.
     std::fs::write(&blobs[0], &image).unwrap();
     let orphan = takes
         .join("_blobs")
@@ -430,8 +407,6 @@ async fn images_go_to_one_blob_verified_on_load_and_cleaned() {
     assert_eq!(out.status.code(), Some(0), "{err}");
 }
 
-/// `retake check` on a directory holding several takes directories finds each take's
-/// blobs in the `_blobs/` of its own takes directory.
 #[tokio::test(flavor = "multi_thread")]
 async fn check_finds_blobs_of_nested_takes_directories() {
     let (dir, _) = setup();
@@ -457,7 +432,6 @@ async fn check_finds_blobs_of_nested_takes_directories() {
     assert_eq!(out.status.code(), Some(0), "{text}");
     assert!(text.contains("2 take(s)"), "{text}");
 
-    // A missing blob is still reported, under its own takes directory.
     std::fs::remove_file(&blobs[1]).unwrap();
     let (out, text) = check(&parent);
     assert_eq!(out.status.code(), Some(1), "{text}");
@@ -467,7 +441,6 @@ async fn check_finds_blobs_of_nested_takes_directories() {
     );
 }
 
-/// ADR 0009 item 6: without the opt-in, only the hash reaches the disk.
 #[tokio::test(flavor = "multi_thread")]
 async fn images_not_opted_in_stay_hash_only() {
     let (dir, takes) = setup();
@@ -489,8 +462,6 @@ async fn images_not_opted_in_stay_hash_only() {
     assert_eq!(out.status.code(), Some(0), "{err}");
 }
 
-/// ADR 0009 items 7–8: a base64 `text/plain` document is decoded, its secret redacted,
-/// stored as readable text, and matched and replayed with the real secret sent again.
 #[tokio::test(flavor = "multi_thread")]
 async fn base64_text_documents_are_decoded_redacted_and_replayed() {
     let (dir, takes) = setup();
@@ -528,7 +499,6 @@ async fn base64_text_documents_are_decoded_redacted_and_replayed() {
     std::fs::remove_file(d.join("r")).unwrap();
     let (out, err) = replay(&takes, &script);
     assert_eq!(out.status.code(), Some(0), "{err}");
-    // Served re-encoded, as the provider sent it.
     assert_eq!(
         serde_json::from_str::<Value>(&read(&d.join("r"))).unwrap(),
         echo
@@ -537,8 +507,6 @@ async fn base64_text_documents_are_decoded_redacted_and_replayed() {
     assert_eq!(out.status.code(), Some(0), "{text}");
 }
 
-/// ADR 0009 item 9: a binary response is withheld without the opt-in, and replaying it
-/// still fails; with the opt-in it goes to a blob and replays byte for byte.
 #[tokio::test(flavor = "multi_thread")]
 async fn binary_responses_are_withheld_unless_opted_in() {
     let image = png(3);
@@ -581,7 +549,6 @@ async fn binary_responses_are_withheld_unless_opted_in() {
     }
 }
 
-/// Uploads `file` with curl's own random boundary, as the Files API takes it.
 fn upload(file: &Path, out: &Path) -> String {
     format!(
         "curl -sS --noproxy '*' -o '{o}' -w '%{{http_code}}' -X POST \
@@ -593,9 +560,6 @@ fn upload(file: &Path, out: &Path) -> String {
     )
 }
 
-/// ADR 0009 item 11: a multipart upload is stored part by part without its boundary,
-/// and replays although the client picks a new boundary on every run; a different file
-/// does not match.
 #[tokio::test(flavor = "multi_thread")]
 async fn multipart_uploads_replay_with_a_new_boundary() {
     let (dir, takes) = setup();
@@ -646,7 +610,6 @@ async fn multipart_uploads_replay_with_a_new_boundary() {
     assert!(err.contains("multipart[1].withheld"), "{err}");
 }
 
-/// An SSE body whose `content_block_start` carries `image` as a base64 block.
 fn image_stream(image: &[u8]) -> String {
     let start = json!({"message": {"id": "msg_img"}, "type": "message_start"});
     let block = json!({"content_block": {"source": {"data": BASE64.encode(image),
@@ -659,10 +622,6 @@ fn image_stream(image: &[u8]) -> String {
     )
 }
 
-/// ADR 0009 item 9 for streams: a base64 block in a streamed event is withheld unless
-/// opted in, and replaying that stream fails as for any withheld response; opted in, it
-/// goes to a blob and the stream replays as recorded. The client always gets the real
-/// stream while recording.
 #[tokio::test(flavor = "multi_thread")]
 async fn base64_blocks_in_streamed_events_are_withheld_or_blobs() {
     let image = png(4);

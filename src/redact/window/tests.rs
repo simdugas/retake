@@ -44,7 +44,6 @@ fn data(e: &StreamEvent) -> Value {
     serde_json::from_str(e.data.as_deref().unwrap()).unwrap()
 }
 
-/// Runs `events` through a stage; returns what it released, in order.
 fn run(events: Vec<StreamEvent>) -> Vec<StreamEvent> {
     let mut s = stage();
     let mut out = Vec::new();
@@ -55,7 +54,6 @@ fn run(events: Vec<StreamEvent>) -> Vec<StreamEvent> {
     out
 }
 
-/// The streamed strings of block `index`, per event.
 fn pieces(out: &[StreamEvent], index: u64, field: &str) -> Vec<String> {
     out.iter()
         .map(data)
@@ -64,7 +62,6 @@ fn pieces(out: &[StreamEvent], index: u64, field: &str) -> Vec<String> {
         .collect()
 }
 
-/// Splits `text` into pieces at the given byte offsets.
 fn split(text: &str, at: &[usize]) -> Vec<String> {
     let mut out = Vec::new();
     let mut last = 0;
@@ -230,7 +227,6 @@ fn escape_widening() {
 const SLACK: &str = "xoxb-123456789012-1234567890123-AbCdEfGhIjKl";
 const GH: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
 
-/// Runs `events` through a stage with `set`.
 fn run_with(set: PatternSet, events: Vec<StreamEvent>) -> Vec<StreamEvent> {
     let mut s = RedactingStage::new(Arc::new(set), Arc::default());
     let mut out = Vec::new();
@@ -241,7 +237,6 @@ fn run_with(set: PatternSet, events: Vec<StreamEvent>) -> Vec<StreamEvent> {
     out
 }
 
-/// One text delta per `size` bytes of `text`, then the block's stop.
 fn deltas(text: &str, size: usize) -> Vec<StreamEvent> {
     let at: Vec<usize> = (size..text.len()).step_by(size).collect();
     let mut events: Vec<_> = split(text, &at).iter().map(|p| text_delta(0, p)).collect();
@@ -249,7 +244,6 @@ fn deltas(text: &str, size: usize) -> Vec<StreamEvent> {
     events
 }
 
-/// The released events as take records, for the final scan.
 fn as_take(out: &[StreamEvent]) -> String {
     out.iter()
         .map(|e| {
@@ -275,7 +269,6 @@ fn overlapping_builtins_split_across_events() {
 
 #[test]
 fn a_chain_of_overlaps_longer_than_the_window_is_redacted() {
-    // Two 8-byte patterns that overlap by one byte, chained well past the window (16).
     let set = || {
         PatternSet::new(
             vec![

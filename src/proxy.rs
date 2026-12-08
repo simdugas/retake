@@ -32,11 +32,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-/// How long to wait for in-flight requests after the wrapped command exits.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
-/// The largest control-call body read (`/_retake/`); control bodies are a few hundred
-/// bytes. Provider-bound bodies have no limit.
 const CONTROL_BODY_LIMIT: usize = 1024 * 1024;
 
 /// Upstream base URLs, without trailing slash.
@@ -198,7 +195,6 @@ impl Proxy {
     }
 }
 
-/// Gives up on what is still in flight when the proxy stops (ADR 0003 item 6).
 fn abandon(state: &ProxyState) {
     eprintln!(
         "retake: requests still in flight {}s after the command exited; dropping them",
@@ -216,13 +212,11 @@ async fn handle(
         .extensions
         .get::<ConnectInfo<Breaker>>()
         .map(|ConnectInfo(b)| b.clone());
-    // Every connection comes through `BreakableListener` (see `Proxy::start`).
     debug_assert!(breaker.is_some(), "connection without a breaker");
 
     if parts.uri.path().starts_with("/_retake/") {
         return control_call(&state, &parts, body).await;
     }
-    // Provider-bound bodies have no limit: an upload is as large as the provider allows.
     let body = match axum::body::to_bytes(body, usize::MAX).await {
         Ok(b) => b,
         Err(e) => return unreadable_body(&e),
@@ -302,8 +296,6 @@ async fn handle(
     hold(response, inflight)
 }
 
-/// Keeps `inflight` (the test's in-flight count) until the response body is done or
-/// dropped, so `test/end` waits for streams too (ADR 0006 item 11).
 fn hold(
     response: axum::response::Response,
     inflight: Option<InFlight>,
@@ -322,7 +314,6 @@ fn hold(
     axum::response::Response::from_parts(parts, Body::from_stream(body))
 }
 
-/// Splits `/anthropic/v1/messages` into the provider and `/v1/messages`.
 fn route(path: &str) -> Option<(Provider, String)> {
     let rest = path.strip_prefix('/')?;
     let (prefix, tail) = rest.split_once('/').unwrap_or((rest, ""));
@@ -400,7 +391,6 @@ async fn record(
     forwarded_response(status, &resp_headers, Body::from(resp_body))
 }
 
-/// The upstream response for the client: status, headers minus hop-by-hop ones, `body`.
 fn forwarded_response(
     status: StatusCode,
     resp_headers: &axum::http::HeaderMap,
@@ -428,14 +418,6 @@ fn is_event_stream(headers: &axum::http::HeaderMap) -> bool {
         })
 }
 
-/// Passes a streamed response to the client chunk by chunk, recording its events
-/// (ADR 0004). Nothing is buffered beyond the chunk in hand.
-///
-/// The stream ends as the upstream's does: a clean end is `complete`; an upstream error
-/// is recorded as `upstream_error` and breaks the client's connection too, once every
-/// byte relayed so far is written (`breaker`), so the client sees what it would have
-/// seen without Retake. If the client goes away first,
-/// the body is dropped and the recorder records `client_closed`.
 async fn relay_stream(
     ctx: RecordContext,
     request: Request,
@@ -486,7 +468,6 @@ async fn relay_stream(
                 r.end(StreamOutcome::UpstreamError).await;
             }
             self.failed = true;
-            // The client gets every byte relayed so far, then the break.
             interrupt(self.breaker.as_ref(), std::io::Error::other(e.to_string())).await
         }
     }
@@ -533,7 +514,7 @@ async fn relay_stream(
                     }
                     r.end(StreamOutcome::Complete).await;
                 }
-                relay.failed = true; // nothing more after the rest
+                relay.failed = true;
                 (!rest.is_empty()).then(|| (Ok(Bytes::from(rest)), relay))
             }
             Err(e) => {
@@ -545,14 +526,11 @@ async fn relay_stream(
     forwarded_response(status, &resp_headers, Body::from_stream(body))
 }
 
-/// The encoding of a compressed response Retake can decode (ADR 0009 item 10).
 fn decodable(headers: &axum::http::HeaderMap) -> Option<decompress::Encoding> {
     let value = headers.get(CONTENT_ENCODING).and_then(|v| v.to_str().ok());
     decompress::Encoding::parse(value).ok().flatten()
 }
 
-/// Responses this slice forwards but cannot store faithfully: compressed with an
-/// encoding Retake cannot decode.
 fn unrecordable_reason(headers: &axum::http::HeaderMap) -> Option<&'static str> {
     let encoding = headers
         .get(axum::http::header::CONTENT_ENCODING)
@@ -564,10 +542,6 @@ fn unrecordable_reason(headers: &axum::http::HeaderMap) -> Option<&'static str> 
     None
 }
 
-/// Hands the exchange to the writer before the client gets its response, so every
-/// exchange is on disk by the time the wrapped command can exit.
-///
-/// Then the error tracker learns about it (ADR 0003 item 4).
 async fn append(ctx: &RecordContext, exchange: Exchange) {
     let counters = &ctx.state.counters;
     let what = format!("{} {}", exchange.request.method, exchange.request.path);
@@ -579,7 +553,6 @@ async fn append(ctx: &RecordContext, exchange: Exchange) {
         .full()
         .and_then(|body| crate::errors::body_error(status, body));
     let key = ctx.retry_key(&exchange.request);
-    // ADR 0003 item 9: a resource it created or deleted is recorded right after it.
     let found = crate::resource::detect(&exchange);
     let appended = with_writer(&ctx.writer, move |w| {
         let id = w.append(&exchange)?;
@@ -610,7 +583,6 @@ async fn append(ctx: &RecordContext, exchange: Exchange) {
             bump(&counters.recorded);
             if let Some(key) = key {
                 let class = classify(status, None, error_type.as_deref());
-                // Named when it made the class stricter than the status alone.
                 let detail = match &error_type {
                     Some(kind) if class != classify(status, None, None) => {
                         format!("{status}, {kind}")
@@ -633,7 +605,6 @@ async fn append(ctx: &RecordContext, exchange: Exchange) {
     }
 }
 
-/// The recorded response for `request`, and whether there was one.
 fn replay(
     counters: &Counters,
     matcher: &SharedMatcher,
@@ -669,8 +640,6 @@ fn replay(
                 );
             }
             if let ResponseBody::Withheld(w) = &response.body {
-                // ADR 0005 item 9: answered with 502, and the run fails like an
-                // unmatched request (`false` also fails the request's test).
                 bump(&counters.withheld);
                 eprintln!(
                     "retake: no recorded response body for {} {} (retake_withheld): the \
@@ -742,9 +711,6 @@ fn recorded_response(
         .unwrap_or_else(|e| internal_error(&e.to_string()))
 }
 
-/// The provider could not be reached, or the connection broke before the response was
-/// complete. Nothing is recorded; the error tracker counts it as a transient error of
-/// `request` (ADR 0003 item 4), and the client gets a 502.
 fn upstream_error(
     ctx: &RecordContext,
     request: &Request,
@@ -752,7 +718,6 @@ fn upstream_error(
     e: &reqwest::Error,
 ) -> axum::response::Response {
     bump(&ctx.state.counters.upstream_errors);
-    // Both name the URL (`e` does too), which can hold a key in its userinfo or query.
     let policy = &ctx.state.policy;
     eprintln!(
         "retake: {}",
@@ -766,9 +731,6 @@ fn upstream_error(
     )
 }
 
-/// A call under `/_retake/`: refused without the run's token before its body is read,
-/// and refused with 413 once the body passes [`CONTROL_BODY_LIMIT`], so a local process
-/// cannot make the proxy buffer an unbounded body.
 async fn control_call(
     state: &ProxyState,
     parts: &axum::http::request::Parts,
@@ -846,7 +808,6 @@ fn error_response(status: StatusCode, error_type: &str, message: &str) -> axum::
 mod tests {
     use super::*;
 
-    /// A replay proxy with no takes, whose control token is `token`.
     async fn control_proxy(token: &str) -> (Proxy, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let policy = Arc::new(Policy::builtin());
@@ -873,9 +834,6 @@ mod tests {
         (Proxy::start(state).await.unwrap(), dir)
     }
 
-    /// Sends `head` and then `body` (and nothing more, the request may stay unfinished)
-    /// to `proxy`, and returns the response's status line. The 30 s bound only turns a
-    /// proxy that never answers into a failure; a passing run never waits on it.
     async fn status_line(proxy: &Proxy, head: &str, body: &[u8]) -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut conn = tokio::net::TcpStream::connect(proxy.addr()).await.unwrap();
@@ -900,7 +858,6 @@ mod tests {
     #[tokio::test]
     async fn control_calls_are_authorized_before_their_body_is_read() {
         let (proxy, _dir) = control_proxy("right").await;
-        // Announces a 1 GB body and sends one byte of it.
         let head = "POST /_retake/test/begin HTTP/1.1\r\nhost: x\r\n\
                     authorization: Bearer wrong\r\ncontent-type: application/json\r\n\
                     content-length: 1000000000\r\n\r\n";
@@ -913,7 +870,6 @@ mod tests {
     #[tokio::test]
     async fn control_bodies_are_capped() {
         let (proxy, _dir) = control_proxy("right").await;
-        // Announced too large: refused before any of it is read.
         let head = "POST /_retake/test/begin HTTP/1.1\r\nhost: x\r\n\
                     authorization: Bearer right\r\ncontent-type: application/json\r\n\
                     content-length: 1048577\r\n\r\n";
@@ -921,8 +877,6 @@ mod tests {
             status_line(&proxy, head, b"{").await,
             "HTTP/1.1 413 Payload Too Large"
         );
-        // Chunked, with no length announced: refused once it passes the cap. The final
-        // chunk is never sent.
         let head = "POST /_retake/test/begin HTTP/1.1\r\nhost: x\r\n\
                     authorization: Bearer right\r\ncontent-type: application/json\r\n\
                     transfer-encoding: chunked\r\n\r\n";

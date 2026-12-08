@@ -1,7 +1,3 @@
-//! The JSON Schemas under `schema/` (ADR 0012) against the committed example takes and
-//! the documented `retake.toml` examples. Everything Retake writes while the test suite
-//! runs is checked too, inside the debug build itself ([`retake::schema::debug_check`]).
-
 use retake::schema;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -37,7 +33,6 @@ fn committed_example_takes_match_the_take_schema() {
     }
 }
 
-/// The ```toml blocks of the guide, each a valid `retake.toml`.
 #[test]
 fn guide_toml_examples_match_the_toml_schema() {
     let mut pages: Vec<_> = std::fs::read_dir(root().join("docs/guide/src"))
@@ -64,7 +59,6 @@ fn guide_toml_examples_match_the_toml_schema() {
             }
         }
     }
-    // redaction.md, normalization.md and configuration.md.
     assert!(blocks.len() >= 3, "{blocks:?}");
     for block in &blocks {
         retake::config::Config::parse(block, None).unwrap();

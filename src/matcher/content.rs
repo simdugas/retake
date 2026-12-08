@@ -47,12 +47,9 @@ const VERSION_HEADERS: &[&str] = &["anthropic-version"];
 // Transport headers (`accept`, `content-type`) are ignored (ADR 0007 item 13): they are
 // simply never looked at.
 
-/// Most body differences listed in a mismatch message.
 const MAX_DIFF_LINES: usize = 20;
-/// Longest value excerpt shown in a mismatch message.
 const MAX_VALUE_CHARS: usize = 120;
 
-/// A body in comparable form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CanonicalBody {
     /// Parsed JSON, normalized by the rules ([`Pipeline`]). `serde_json::Value` objects
@@ -60,12 +57,10 @@ enum CanonicalBody {
     /// 2). Numbers compare by their original text (`arbitrary_precision`), so `1.0` and
     /// `1` differ unless a tolerance rule covers them.
     Json(Value),
-    /// Anything that is not JSON, compared byte for byte.
     Raw(Bytes),
 }
 
 impl CanonicalBody {
-    /// Step 5 of the pipeline: equality with numeric tolerance.
     fn same(&self, other: &CanonicalBody) -> bool {
         match (self, other) {
             (CanonicalBody::Json(a), CanonicalBody::Json(b)) => pipeline::equal(a, b),
@@ -81,8 +76,6 @@ struct Key {
     path: String,
     query: Option<String>,
     beta: BTreeSet<String>,
-    /// User-added headers that count for matching (ADR 0007 item 16), as
-    /// `name: value`, sorted.
     matched: Vec<String>,
     body: CanonicalBody,
 }
@@ -98,21 +91,15 @@ impl Key {
     }
 }
 
-/// A request ready for comparison.
 #[derive(Debug, Clone)]
 struct Prepared {
     key: Key,
-    /// The JSON body in stored form, before any rule: what "exact" compares, what the
-    /// guard calls the raw body, and what `--verbose` shows differences of.
     raw: Option<Value>,
-    /// Rules that changed the body.
     fired: BTreeSet<RuleId>,
-    /// Values of version headers, compared for staleness only.
     versions: Vec<(String, String)>,
 }
 
 impl Prepared {
-    /// This request's key with `rule` left out of the pipeline.
     fn key_without(&self, pipeline: &Pipeline, rule: RuleId) -> Key {
         let mut key = self.key.clone();
         if let Some(raw) = &self.raw {
@@ -174,10 +161,6 @@ fn prepare(request: &Request, pipeline: &Pipeline, policy: &Policy) -> Prepared 
     }
 }
 
-/// The rules a match between `a` and `b` depends on: each rule that changed either
-/// body and without which they no longer match. When no single rule is needed (two
-/// rules hide the same difference), every rule that fired is reported. Empty for an
-/// exact match.
 fn rules_needed(pipeline: &Pipeline, a: &Prepared, b: &Prepared) -> Vec<RuleId> {
     if a.raw == b.raw {
         return Vec::new();
@@ -252,13 +235,10 @@ pub struct ContentMatcher {
     /// Redaction alone: tells exact matches from rule-dependent ones (ADR 0008 item 17).
     redaction_only: Pipeline,
     policy: Arc<Policy>,
-    /// The take's `--allow-unscanned` ranges: incoming requests are withheld as the
-    /// recording withheld them.
     allow_unscanned: Vec<MediaRange>,
     /// `_main.take` / `_session.take`: unused exchanges warn instead of failing (ADR
     /// 0007 item 9).
     shared: bool,
-    /// Distinct (header, recorded, sent) version differences seen (ADR 0007 item 14).
     stale: BTreeSet<(String, String, String)>,
     stats: MatchStats,
 }
@@ -467,7 +447,6 @@ fn guard(
             {
                 continue;
             }
-            // Empty when the bodies differ only in redacted values.
             let names: Vec<String> = rules_counted(pipeline, redaction_only, pa, pb)
                 .into_iter()
                 .map(|r| pipeline.name(r))
@@ -485,7 +464,6 @@ fn guard(
             );
             let mut lines = Vec::new();
             let (la, lb) = (format!("#{i}"), format!("#{j}"));
-            // Placeholders renumbered per request: only differences rules hid are listed.
             let renumbered = |p: &Prepared| {
                 let raw = p.raw.clone().expect("checked");
                 redaction_only.run(raw, None).body
@@ -506,7 +484,6 @@ fn guard(
     Ok(())
 }
 
-/// Status and body; headers such as `request-id` differ between any two responses.
 fn same_response(a: &Response, b: &Response) -> bool {
     a.status == b.status
         && match (&a.body, &b.body) {
@@ -531,9 +508,6 @@ fn same_response(a: &Response, b: &Response) -> bool {
         }
 }
 
-/// `--verbose`: the raw differences the rules hid in a match (ADR 0008 item 17). Raw
-/// means the stored form with placeholders renumbered per request, so secrets show as
-/// placeholders, never as values.
 fn hidden_differences(
     index: usize,
     rules: &[String],
@@ -546,8 +520,6 @@ fn hidden_differences(
         rules.join(", ")
     )];
     if let (Some(a), Some(b)) = (&recorded.raw, &sent.raw) {
-        // Placeholders renumbered per request, so differing placeholder numbers (which
-        // redaction hides, and which are not counted) are not listed.
         let a = redaction_only.run(a.clone(), None).body;
         let b = redaction_only.run(b.clone(), None).body;
         let mut lines = Vec::new();
@@ -643,12 +615,10 @@ fn show_body(body: &CanonicalBody) -> String {
     }
 }
 
-/// Lists differences between two JSON values as `path: recorded X, request Y` lines.
 fn diff_json(path: String, a: &Value, b: &Value, out: &mut Vec<String>) {
     diff_labelled(path, a, b, ("recorded", "request"), out);
 }
 
-/// [`diff_json`] with other names for the two sides.
 fn diff_labelled(path: String, a: &Value, b: &Value, labels: (&str, &str), out: &mut Vec<String>) {
     let (la, lb) = labels;
     let at = |p: &str| {
@@ -818,7 +788,6 @@ mod tests {
         let mut m = ContentMatcher::new(take(None, vec![(recorded.clone(), "1"), (recorded, "2")]))
             .unwrap();
 
-        // Transport header ignored, beta set unordered, version change only warns.
         let sent = request(
             A,
             &[
@@ -831,7 +800,6 @@ mod tests {
         assert_eq!(matched.warnings.len(), 1, "{:?}", matched.warnings);
         assert!(matched.warnings[0].contains("stale"));
 
-        // Beta flags must match.
         let other_beta = request(A, &[("anthropic-beta", "a")]);
         let err = m.find(&other_beta).unwrap_err();
         assert_eq!(err.kind, NoMatchKind::Unmatched);
@@ -911,7 +879,6 @@ mod tests {
         let sent = format!(
             r#"{{"messages":[{{"role":"user","content":"use {KEY} then {KEY2} and {KEY}"}}]}}"#
         );
-        // The same values in a different pattern of equality do not match.
         let wrong = format!(
             r#"{{"messages":[{{"role":"user","content":"use {KEY} then {KEY} and {KEY}"}}]}}"#
         );
@@ -1062,7 +1029,6 @@ mod rule_tests {
     #[test]
     fn redaction_is_not_counted_as_a_rule() {
         const KEY: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
-        // Recorded placeholder numbers (per take) differ from the incoming request's.
         let recorded = system("key <redacted:github-token:2>");
         let with_time = system("key <redacted:github-token:2> at 2026-12-01T09:00:00Z");
         let mut m = matcher("", take(None, &[(&recorded, "1"), (&with_time, "2")])).unwrap();
@@ -1133,7 +1099,6 @@ mod rule_tests {
             err.contains(r#"system: #0 "refund order 7", #1 "refund order 8""#),
             "{err}"
         );
-        // Identical responses are harmless; so is a rule limited to other tests.
         let same = take(
             None,
             &[
@@ -1162,8 +1127,6 @@ mod rule_tests {
 
     #[test]
     fn media_rules_are_guarded_and_counted() {
-        // ADR 0009 item 2: a relaxed binary rule is an ordinary rule for the guard (ADR
-        // 0008 item 16) and the summary (item 17).
         let rule = "[[match.rules]]\nname = 'shots'\nselect = 'user_messages'\nmedia = 'image/*'\nmatch = 'any'\n";
         let shot = |content: &[u8]| {
             serde_json::json!({"messages": [{"role": "user", "content": [{"type": "image",
@@ -1183,7 +1146,6 @@ mod rule_tests {
         );
 
         let mut m = matcher(rule, take(None, &[(&shot(b"a"), "x")])).unwrap();
-        // Hash-only parts arrive as real base64 and are withheld before matching.
         let incoming = serde_json::json!({"messages": [{"role": "user", "content": [{"type": "image",
             "source": {"type": "base64", "media_type": "image/jpeg", "data": "AAAA"}}]}]});
         assert!(m.find(&request(&incoming.to_string())).is_ok());
@@ -1194,8 +1156,6 @@ mod rule_tests {
 
     #[test]
     fn redaction_never_triggers_the_guard() {
-        // Recorded with two different secrets: stored as placeholders 1 and 2, the same
-        // request once renumbered per request, with different responses.
         let t = || {
             take(
                 None,
@@ -1218,8 +1178,6 @@ mod rule_tests {
         assert_eq!(id(&mut m, K1), "b");
         assert_eq!(m.finish().stats.exact, 2);
 
-        // A user rule that collapses them together with the secret is still refused,
-        // and only the user rule is named.
         let rule = "[[match.rules]]\nname = 'order'\nselect = 'system'\npattern = 'order [0-9]+'\nreplace = 'ORDER'\n";
         let mixed = take(
             None,

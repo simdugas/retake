@@ -126,7 +126,6 @@ mod unix {
             })
         }
 
-        /// The next signal to forward (`None` for one that is only absorbed).
         pub async fn next(&mut self) -> Option<i32> {
             tokio::select! {
                 _ = self.int.recv() => (!in_terminal_foreground()).then_some(libc::SIGINT),
@@ -136,8 +135,6 @@ mod unix {
         }
     }
 
-    /// Whether this process is in the foreground process group of its controlling
-    /// terminal, i.e. a terminal Ctrl-C already reached the command directly.
     fn in_terminal_foreground() -> bool {
         use std::os::fd::AsRawFd;
         // Opening /dev/tty fails when there is no controlling terminal.
@@ -173,7 +170,6 @@ mod tests {
     async fn propagates_exit_codes() {
         assert_eq!(run(&sh("exit 0"), &[]).await.unwrap(), Exit::Exited(0));
         assert_eq!(run(&sh("exit 7"), &[]).await.unwrap(), Exit::Exited(7));
-        // A command that runs but is not found by the shell is not "not started".
         assert_eq!(
             run(&sh("exec retake-no-such-command-xyz"), &[])
                 .await

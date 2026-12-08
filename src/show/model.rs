@@ -348,7 +348,6 @@ fn exchange(index: usize, p: &Pending, dropped: Option<usize>, blobs: &BlobDir) 
     }
 }
 
-/// The body of a request or response record, whichever key holds it.
 fn body(record: &Value, blobs: &BlobDir) -> Option<Payload> {
     if let Some(text) = str_at(record, "body_text") {
         return Some(Payload::Text(text));
@@ -383,7 +382,6 @@ fn request_body(record: &Value, path: &str, blobs: &BlobDir) -> Payload {
     match json.get("messages").and_then(Value::as_array) {
         Some(messages) if path.ends_with("/messages") => {
             let messages: Vec<Message> = messages.iter().map(|m| message(m, blobs)).collect();
-            // The history ends at the last assistant turn that a later message answers.
             let new_from = messages
                 .iter()
                 .enumerate()
@@ -424,7 +422,6 @@ fn response_body(record: &Value, blobs: &BlobDir) -> Payload {
     Payload::Json(json.clone())
 }
 
-/// `{"type": "error", "error": {"type": ..., "message": ...}}`.
 fn api_error(json: &Value) -> Option<ApiError> {
     if str_at(json, "type").as_deref() != Some("error") {
         return None;
@@ -586,7 +583,6 @@ fn usage(v: &Value) -> Usage {
 }
 
 impl Usage {
-    /// `other`'s counts where it has them (a `message_delta` updates `message_start`'s).
     fn merge(self, other: Usage) -> Usage {
         Usage {
             input: other.input.or(self.input),
@@ -597,8 +593,6 @@ impl Usage {
     }
 }
 
-/// Assembles a Messages API stream: `message_start`, then content blocks built from
-/// their deltas, then `message_delta`'s stop reason and usage.
 fn stream(events: &[&Value], end: Option<&Value>, blobs: &BlobDir) -> StreamView {
     let mut assembled: Option<Message> = None;
     let mut blocks: BTreeMap<u64, (Block, String)> = BTreeMap::new();
@@ -681,7 +675,6 @@ fn str_at(v: &Value, key: &str) -> Option<String> {
     v.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
-/// Decoded length of padded base64 text.
 fn base64_len(data: &str) -> usize {
     let data = data.trim_end();
     (data.len() / 4 * 3).saturating_sub(data.bytes().rev().take_while(|&b| b == b'=').count())

@@ -1,9 +1,3 @@
-//! End-to-end tests of the plugin control protocol (ADR 0006) and per-test takes, with
-//! the real `retake` binary.
-//!
-//! The wrapped command is a shell script that plays the test-runner plugin with `curl`:
-//! `hello`, then `test/begin`, provider requests carrying the test-ID header, and
-//! `test/end`. The upstream is a local `wiremock` server.
 #![cfg(unix)]
 
 use serde_json::{Value, json};
@@ -48,11 +42,6 @@ fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
-/// Shell helpers for the scripts:
-/// - `ctl NAME PATH [BODY]`: a control call; saves the body to `NAME.json` and the status
-///   to `NAME.status`.
-/// - `ask NAME TEST TURN`: a provider request for `TEST` (empty: no test ID) asking
-///   `TURN`; saves like `ctl`.
 const PRELUDE: &str = r#"set -u
 ctl() {
   if [ $# -ge 3 ]; then
@@ -84,7 +73,6 @@ fn read(work: &Path, name: &str) -> (String, Value) {
     (status, value)
 }
 
-/// Every line of the take at `path` as JSON.
 fn lines(path: &Path) -> Vec<Value> {
     std::fs::read_to_string(path)
         .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
@@ -93,7 +81,6 @@ fn lines(path: &Path) -> Vec<Value> {
         .collect()
 }
 
-/// Answers every request with the text of its first user message, after `delay`.
 async fn echo_upstream(delay: Duration) -> MockServer {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -142,7 +129,6 @@ async fn records_one_take_per_test_and_replays_them() {
     let (takes, work) = (dir.path().join("takes"), dir.path().join("work"));
     std::fs::create_dir_all(&work).unwrap();
 
-    // First recording: everything passes.
     let mut cmd = retake("record", &takes, &work, SUITE);
     cmd.arg("--record-anthropic-url")
         .arg(upstream.uri())
@@ -180,7 +166,6 @@ async fn records_one_take_per_test_and_replays_them() {
     let good_flaky = std::fs::read(&flaky_path).unwrap();
     assert!(String::from_utf8_lossy(&good_flaky).contains("re: good"));
 
-    // Second recording: the flaky test fails, so its previous take is kept.
     let mut cmd = retake("record", &takes, &work, SUITE);
     cmd.arg("--record-anthropic-url")
         .arg(upstream.uri())
@@ -210,7 +195,6 @@ async fn records_one_take_per_test_and_replays_them() {
         "the test-ID header is Retake's and never reaches the provider"
     );
 
-    // Replay with the upstream gone: every test is served from its own take.
     drop(upstream);
     let mut cmd = retake("replay", &takes, &work, SUITE);
     cmd.env("FLAKY", "good").env("FLAKY_OUTCOME", "passed");
@@ -261,7 +245,6 @@ ask unknown t.py::never_begun hi
     // The wrong token is set in a subshell: `VAR=x func` keeps VAR set after the function
     // returns in some POSIX shells (macOS's /bin/sh, bash 3.2 in POSIX mode), which made
     // every later control call here unauthorized.
-    // A refused begin fails the run, like a late request with --fail-on-late-requests.
     for (ghost, fail_on_late) in [(false, false), (false, true), (true, false)] {
         let mut cmd = retake("record", &takes, &work, script);
         cmd.arg("--record-anthropic-url")
@@ -442,7 +425,6 @@ end e t.py::test_bad failed
 async fn end_waits_for_requests_in_flight_up_to_the_timeout() {
     let upstream = echo_upstream(Duration::from_millis(1500)).await;
     let (_dir, takes, work) = work_dirs();
-    // The request runs in the background; `end` comes while it is in flight.
     let script = r#"
 ctl hello /_retake/hello
 begin b t.py::test_slow
@@ -484,7 +466,6 @@ wait
 #[tokio::test(flavor = "multi_thread")]
 async fn replay_without_any_take_fails_before_running_the_command() {
     let (_dir, takes, work) = work_dirs();
-    // Neither a missing directory nor one holding only a leftover `.partial` has a take.
     for partial in [false, true] {
         if partial {
             std::fs::create_dir_all(takes.join("t.py")).unwrap();
@@ -547,7 +528,6 @@ end e t.py::test_x "$OUTCOME"
     record("1", "passed");
     assert!(take.exists());
 
-    // Failing without requests: the previous take stays.
     let (e, _) = record("0", "failed");
     assert_eq!(
         e["result"],
@@ -555,7 +535,6 @@ end e t.py::test_x "$OUTCOME"
     );
     assert!(take.exists());
 
-    // Passing without requests: the stale take is removed and the summary says so.
     let (e, err) = record("0", "passed");
     assert_eq!(e["result"], "no requests; previous take removed");
     assert!(
@@ -593,8 +572,6 @@ end e t.py::test_x "$OUTCOME"
     assert!(run_mode("record", "2", "passed").0);
     let recorded = std::fs::read(&take).unwrap();
 
-    // Skipped before any request (skipif) or after one (skipped mid-test), with
-    // --keep-failed or not: the previous take is kept byte for byte.
     for call in ["0", "1"] {
         let (ok, e, err) = run_mode("record", call, "skipped");
         assert!(ok, "{err}");
@@ -616,7 +593,6 @@ end e t.py::test_x "$OUTCOME"
     assert_eq!(std::fs::read(&take).unwrap(), recorded);
     assert!(!takes.join("t.py/test_x.take.partial").exists());
 
-    // Replay: a skipped test leaving exchanges unused passes; a passing one fails.
     drop(upstream);
     let (ok, e, err) = run_mode("replay", "1", "skipped");
     assert!(ok, "{err}");
@@ -627,10 +603,6 @@ end e t.py::test_x "$OUTCOME"
     assert!(e["failures"].to_string().contains("never requested"), "{e}");
 }
 
-/// ADR 0003 items 2–3: a recording with a failed write (here a blob that cannot be
-/// stored, `_blobs` being a file) is refused like one with account errors: `_main.take`,
-/// `_session.take` and the test's take each keep their previous version, their `.partial`
-/// stays for debugging, the test fails through `test/end` and the run fails.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_write_keeps_every_previous_take_and_fails_the_test() {
     use base64::Engine;
@@ -686,7 +658,6 @@ end e t.py::test_w passed
         .map(|n| std::fs::read(takes.join(n)).unwrap())
         .collect();
 
-    // Blobs cannot be written: every image request fails to append.
     std::fs::write(takes.join("_blobs"), b"not a directory").unwrap();
     let out = record(true);
     let err = stderr(&out);
@@ -719,9 +690,6 @@ end e t.py::test_w passed
     }
 }
 
-/// ADR 0003 item 4 (decision D4): a refused recording's `.partial` can never be
-/// finalized. `_session.take` refused by a 401 must not become a take through
-/// `retake finalize`, while a crashed one still can.
 #[tokio::test(flavor = "multi_thread")]
 async fn finalize_refuses_a_refused_session_partial() {
     let upstream = MockServer::start().await;
@@ -774,8 +742,6 @@ async fn finalize_refuses_a_refused_session_partial() {
     );
 }
 
-/// ADR 0004 item 5: replay warns about streamed exchanges that never finished (no
-/// `stream_end`) in per-test takes and `_session.take`, as it does for `_main.take`.
 #[test]
 fn replay_warns_about_unfinished_streams_in_every_take() {
     let (_dir, takes, work) = work_dirs();
@@ -818,9 +784,6 @@ fn replay_warns_about_unfinished_streams_in_every_take() {
     }
 }
 
-/// ADR 0006 item 7: `expect_errors` in `test/begin` takes error type names of `error`
-/// events in a stream as well as statuses; an expected type is kept, others still
-/// refuse.
 #[tokio::test(flavor = "multi_thread")]
 async fn expect_errors_accepts_error_type_names() {
     let upstream = MockServer::start().await;
@@ -862,8 +825,6 @@ end e t.py::test_x passed
     }
 }
 
-/// ADR 0006 item 7: an error type name in `expect_errors` also keeps a non-streamed error
-/// whose body has that `error.type`, whatever its status; the status still works too.
 #[tokio::test(flavor = "multi_thread")]
 async fn expect_errors_names_match_error_types_in_bodies() {
     let error = |status: u16, kind: &str| {

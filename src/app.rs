@@ -48,15 +48,12 @@ impl Backends {
     }
 }
 
-/// What a run is set up with before anything starts.
 struct Setup {
     backends: Backends,
     policy: Arc<Policy>,
     token: String,
 }
 
-/// Loads `retake.toml`, makes the run's token and policy (ADR 0005, ADR 0006 item 3), and
-/// builds the backends with them.
 fn setup(
     common: &CommonArgs,
     allow_unscanned: &[String],
@@ -113,7 +110,6 @@ pub async fn run(cli: Cli, backends: fn(Arc<Policy>, &Path) -> Backends) -> i32 
     })
 }
 
-/// `retake finalize` (ADR 0007 item 12).
 fn finalize(
     args: &crate::cli::FinalizeArgs,
     backends: fn(Arc<Policy>, &Path) -> Backends,
@@ -128,7 +124,6 @@ fn finalize(
     Ok(i32::from(outcome.failed))
 }
 
-/// `retake check` (ADR 0010 item 6).
 fn check(args: &crate::cli::CheckArgs) -> anyhow::Result<i32> {
     let started = std::time::Instant::now();
     let config = Config::load(args.config.as_deref())?;
@@ -143,7 +138,6 @@ fn check(args: &crate::cli::CheckArgs) -> anyhow::Result<i32> {
     Ok(report.exit_code())
 }
 
-/// `retake ls` (ADR 0010 item 7).
 fn ls(args: &crate::cli::LsArgs) -> anyhow::Result<i32> {
     let listing = crate::ls::list(&args.takes.takes_dir, SystemTime::now())?;
     if args.json {
@@ -160,8 +154,6 @@ fn ls(args: &crate::cli::LsArgs) -> anyhow::Result<i32> {
     Ok(i32::from(unreadable > 0))
 }
 
-/// `retake show`: every take named, in order; one that cannot be read or found is
-/// reported and makes it exit 1, after the others are shown.
 fn show(args: &crate::cli::ShowArgs) -> anyhow::Result<i32> {
     use std::io::Write;
     let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
@@ -208,7 +200,6 @@ fn show(args: &crate::cli::ShowArgs) -> anyhow::Result<i32> {
     Ok(i32::from(failed > 0))
 }
 
-/// `retake reap` (ADR 0003 item 9): the destination and credentials of `retake record`.
 async fn reap(args: &crate::cli::ReapArgs) -> anyhow::Result<i32> {
     let inherited = std::env::var("ANTHROPIC_BASE_URL").ok();
     let destination =
@@ -235,7 +226,6 @@ async fn reap(args: &crate::cli::ReapArgs) -> anyhow::Result<i32> {
     .await
 }
 
-/// `retake init` (ADR 0003 item 5).
 fn init(takes_dir: &Path) -> anyhow::Result<i32> {
     let path = Path::new(".gitignore");
     let line = crate::leftovers::GITIGNORE_LINE;
@@ -291,7 +281,6 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
     let destination =
         record_destination(args.record_anthropic_url.as_deref(), inherited.as_deref());
     confirm_replace(&path, args.yes, interactive())?;
-    // ADR 0007 item 12: test takes using IDs from `_session.take`.
     let found = crate::dependents::find(backends.store.as_ref(), &args.common.takes_dir)?;
     for warning in &found.warnings {
         eprintln!("retake: warning: {warning}");
@@ -310,10 +299,9 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
     let header = TakeHeader::new(SystemTime::now(), None);
     let writer = backends.store.create(&path, &header)?;
     let writer = Arc::new(Mutex::new(Some(writer)));
-    // ADR 0003 item 4, unless --allow-errors keeps everything as recorded.
     let errors = (!args.allow_errors).then(|| Arc::new(Mutex::new(ErrorTracker::new())));
 
-    // Never follow a redirect (review finding M1): the client gets the 3xx as the
+    // Never follow a redirect: the client gets the 3xx as the
     // provider sent it, and the take records it. Following it would send `x-api-key`,
     // which reqwest does not strip, and the body to another origin, and record the
     // final response as if the configured upstream had answered.
@@ -350,13 +338,10 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
         Arc::clone(&setup.policy),
     ));
 
-    // The destination as printed: it may hold a key in its userinfo.
     let shown = setup.policy.printable(&destination);
     eprintln!("retake: Recording Anthropic traffic via {shown}");
     let code = match run_command(&state, &args.common.command, &[]).await? {
         child::Exit::Exited(code) => code,
-        // The command never ran, so it made no requests: there is nothing to record,
-        // and the previous takes must stay as they are. Only the `.partial` goes.
         child::Exit::NotStarted(code) => {
             let discarded = match writer.lock().ok().and_then(|mut w| w.take()) {
                 Some(w) => tokio::task::spawn_blocking(move || w.discard())
@@ -390,14 +375,11 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
         },
         None => Verdict::default(),
     };
-    // ADR 0003 items 2–3: a recording with a failed write is incomplete; it is refused
-    // like one with account errors.
     let write_failed = writer
         .lock()
         .ok()
         .and_then(|w| w.as_ref().and_then(|w| w.write_error()));
     let refused = !verdict.refusals.is_empty() || write_failed.is_some();
-    // With a plugin active, an unused `_main.take` is not replaced.
     let main_unused = plugin
         && writer
             .lock()
@@ -511,9 +493,6 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
 async fn replay(args: ReplayArgs, setup: Setup) -> anyhow::Result<i32> {
     let backends = &setup.backends;
     let path = take_path(&args.common);
-    // A run with a test-runner plugin may have no `_main.take`; its absence is then
-    // reported after the command. With no take at all in the directory, nothing can be
-    // replayed: fail before running the command, as without a plugin.
     let mut stale: Vec<(PathBuf, String)> = Vec::new();
     let main = if path.exists() || !has_any_take(&args.common.takes_dir) {
         let (matcher, by_version) = load_main(&path, backends)?;
@@ -564,7 +543,6 @@ async fn replay(args: ReplayArgs, setup: Setup) -> anyhow::Result<i32> {
     let plugin = takes.plugin_active();
 
     let report = match (&main, plugin) {
-        // With a plugin, `_main.take` only serves requests made before `hello`.
         (_, true) => MatcherReport::default(),
         (Some(m), false) => match m.lock() {
             Ok(mut m) => m.finish(),
@@ -642,8 +620,6 @@ async fn replay(args: ReplayArgs, setup: Setup) -> anyhow::Result<i32> {
     ))
 }
 
-/// Whether `dir` holds any take file (`*.take`, at any depth). `.partial` files do not
-/// count.
 fn has_any_take(dir: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return false;
@@ -661,7 +637,6 @@ fn has_any_take(dir: &Path) -> bool {
     })
 }
 
-/// Loads `_main.take` for replay, with its warnings, and why it is stale by version.
 fn load_main(path: &Path, backends: &Backends) -> anyhow::Result<(SharedMatcher, Option<String>)> {
     let take = backends
         .store
@@ -687,7 +662,6 @@ fn load_main(path: &Path, backends: &Backends) -> anyhow::Result<(SharedMatcher,
     Ok((Arc::new(Mutex::new(matcher)), stale))
 }
 
-/// Closes `_session.take` and collects the per-test summary (blocking I/O).
 async fn finish_run(takes: &Arc<Takes>, code: i32, fail_on_late: bool) -> RunReport {
     let takes = Arc::clone(takes);
     tokio::task::spawn_blocking(move || takes.finish_run(code, fail_on_late))
@@ -699,7 +673,6 @@ async fn finish_run(takes: &Arc<Takes>, code: i32, fail_on_late: bool) -> RunRep
         })
 }
 
-/// Starts the proxy, runs the command against it, stops the proxy.
 async fn run_command(
     state: &Arc<ProxyState>,
     command: &[std::ffi::OsString],
@@ -718,13 +691,10 @@ async fn run_command(
     exit
 }
 
-/// The command's exit code, or 1 if it succeeded but Retake's part failed.
 fn fail_if(code: i32, retake_failed: bool) -> i32 {
     if code == 0 && retake_failed { 1 } else { code }
 }
 
-/// ADR 0007 item 12: when `_session.take` has dependents, warn, then ask on a TTY and
-/// refuse headless unless pre-approved (as in ADR 0002 item 6).
 fn confirm_dependents(
     dependents: &[crate::dependents::Dependent],
     assume_yes: bool,
@@ -765,7 +735,6 @@ fn confirm_dependents(
     }
 }
 
-/// ADR 0002 item 6: warn and ask on a TTY, refuse headless unless pre-approved.
 fn confirm_replace(path: &Path, assume_yes: bool, interactive: bool) -> anyhow::Result<()> {
     let Some(existing) = guard::existing_take(path) else {
         return Ok(());

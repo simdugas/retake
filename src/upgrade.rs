@@ -74,7 +74,6 @@ pub fn run(dir: &Path) -> anyhow::Result<Outcome> {
     Ok(out)
 }
 
-/// The `format` and `retake_version` of the take at `path`, from its first record.
 fn header_format(path: &Path) -> anyhow::Result<(u32, Option<String>)> {
     let file = std::fs::File::open(path).context("cannot open")?;
     let mut first = String::new();
@@ -95,8 +94,6 @@ fn header_format(path: &Path) -> anyhow::Result<(u32, Option<String>)> {
     Ok((u32::try_from(found).unwrap_or(u32::MAX), by))
 }
 
-/// Rewrites the take at `path` from format `from` to the current format. No format has a
-/// previous one yet, so there is nothing to convert.
 fn rewrite(path: &Path, from: u32) -> anyhow::Result<()> {
     anyhow::bail!(
         "no conversion from format {from} to format {} exists ({})",

@@ -1,8 +1,3 @@
-//! End-to-end tests of the real `retake` binary.
-//!
-//! The wrapped command is `sh -c '<script>'` using `curl`, standing in for an SDK: it
-//! reads `ANTHROPIC_BASE_URL` like the Anthropic SDKs do. The upstream is a local
-//! `wiremock` server; nothing here contacts the internet.
 #![cfg(unix)]
 
 use serde_json::{Value, json};
@@ -52,9 +47,6 @@ fn messages_body(turn: &str) -> String {
     .to_string()
 }
 
-/// A shell script that POSTs `body` to `/v1/messages` through the proxy, sending auth
-/// headers and a cookie, and saves the response body to `out` and the status to
-/// `out.status`.
 fn post(body: &str, out: &Path) -> String {
     format!(
         "curl -sS --noproxy '*' -o '{out}' -w '%{{http_code}}' -X POST \"$ANTHROPIC_BASE_URL/v1/messages\" \
@@ -115,7 +107,6 @@ async fn record_then_replay_with_upstream_stopped() {
     let takes = dir.path().join("takes");
     let take = takes.join("_main.take");
 
-    // Record two exchanges against the mock upstream.
     let upstream = mock_upstream().await;
     let (r1, r2) = (dir.path().join("rec1.json"), dir.path().join("rec2.json"));
     let script = post(&messages_body("turn 1"), &r1) + &post(&messages_body("turn 2"), &r2);
@@ -140,9 +131,8 @@ async fn record_then_replay_with_upstream_stopped() {
     assert_eq!(read_json(&r1), reply(1));
     assert_eq!(read_json(&r2), reply(2));
     upstream.verify().await;
-    drop(upstream); // stop it: replay must not need it
+    drop(upstream);
 
-    // The take holds allow-listed headers only.
     let text = std::fs::read_to_string(&take).unwrap();
     for secret in [
         "SECRET",
@@ -172,8 +162,6 @@ async fn record_then_replay_with_upstream_stopped() {
     assert_eq!(lines[5], json!({"type": "footer", "run_exit": 0}));
     assert!(!takes.join("_main.take.partial").exists());
 
-    // Replay, in the opposite order. A live server is configured as the record
-    // destination in every way record would pick it up; it must see no traffic.
     let tripwire = MockServer::start().await;
     Mock::given(wiremock::matchers::any())
         .respond_with(ResponseTemplate::new(500))
@@ -199,7 +187,6 @@ async fn record_then_replay_with_upstream_stopped() {
     assert!(tripwire.received_requests().await.unwrap().is_empty());
 }
 
-/// Writes a take with one recorded exchange (turn 1) by recording against a mock.
 async fn record_one(takes: &Path, work: &Path) {
     let upstream = MockServer::start().await;
     Mock::given(method("POST"))
@@ -231,8 +218,6 @@ async fn replay_without_match_returns_provider_style_400() {
         .args(["replay", "--takes-dir"])
         .arg(&takes)
         .args(["--", "sh", "-c", &script]));
-    // curl itself succeeded, so the command exits 0, but an unmatched request fails
-    // the run (ADR 0007 item 8).
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(read_status(&out_file), "400");
     let body = read_json(&out_file);
@@ -277,7 +262,6 @@ async fn replay_exhausted_fails_the_run() {
         "{err}"
     );
 
-    // The command's own failure code still wins over retake's 1.
     let out = run(retake().args(["replay", "--takes-dir"]).arg(&takes).args([
         "--",
         "sh",
@@ -393,9 +377,6 @@ async fn exit_codes_propagate_and_failed_runs_are_kept() {
     assert_eq!(out.status.code(), Some(127));
 }
 
-/// A command that cannot be started made no requests: `record` writes no take, leaves no
-/// `.partial` and keeps an existing take as it was; `replay` reports nothing replayed.
-/// Both exit with the shell's code for it (127 not found, 126 not executable).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_that_cannot_start_records_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -425,7 +406,6 @@ async fn a_command_that_cannot_start_records_nothing() {
     assert!(!stderr(&out).contains("recorded 0 exchange(s)"));
     assert_eq!(files(&takes), Vec::<String>::new(), "no take, no .partial");
 
-    // An existing take is neither replaced nor damaged, even with --yes.
     record_one(&takes, dir.path()).await;
     let before = std::fs::read(takes.join("_main.take")).unwrap();
     let not_executable = dir.path().join("not-executable.sh");
@@ -642,7 +622,6 @@ fn sigint_is_forwarded_when_not_in_terminal_foreground() {
         assert!(Instant::now() < deadline, "command never started");
         std::thread::sleep(Duration::from_millis(20));
     }
-    // Signal retake only (not its process group).
     let status = Command::new("kill")
         .args(["-INT", &child.id().to_string()])
         .status()
@@ -702,7 +681,6 @@ fn init_adds_partials_to_gitignore_once() {
         "{text}"
     );
 
-    // Another takes directory adds its own line, keeping the first.
     let out = run(retake()
         .args(["init", "--takes-dir", "spec/takes"])
         .current_dir(dir.path()));

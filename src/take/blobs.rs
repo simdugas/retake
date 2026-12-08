@@ -68,7 +68,6 @@ impl BlobRef {
     }
 }
 
-/// `hash` if it is `sha256:` and 64 lowercase hex digits.
 fn valid_hash(hash: &str) -> Option<&str> {
     let hex = hash.strip_prefix("sha256:")?;
     (hex.len() == 64
@@ -232,7 +231,6 @@ mod tests {
         assert_eq!(BlobRef::from_json(&r.to_json()), Some(r.clone()));
         assert_eq!(extension("application/x-unknown"), "bin");
         assert_eq!(extension("Image/JPEG"), "jpg");
-        // Paths never come from anything but hex.
         let bad = json!({"blob": "sha256:../../etc/passwd", "bytes": 1, "media_type": "x/y"});
         assert_eq!(BlobRef::from_json(&bad), None);
         let mut found = BTreeSet::new();
@@ -264,7 +262,6 @@ mod tests {
         std::fs::write(blobs.path(&r), b"changed").unwrap();
         let e = blobs.read(&r).unwrap_err().to_string();
         assert!(e.contains("was changed"), "{e}");
-        // A changed blob is rewritten by the next recording that stores it.
         blobs.write(&r, b"content").unwrap();
         assert_eq!(blobs.read(&r).unwrap(), b"content");
 
@@ -279,7 +276,6 @@ mod tests {
         let nested = root.join("docs/takes");
         std::fs::create_dir_all(nested.join(DIR)).unwrap();
         std::fs::create_dir_all(root.join("refund")).unwrap();
-        // A take in a nested takes directory uses that directory's `_blobs/`.
         let take = nested.join("test_a.py/test_b.take");
         assert_eq!(
             BlobDir::within(&root, &take),
@@ -289,7 +285,6 @@ mod tests {
             BlobDir::within(&root, &nested.join("_session.take")),
             BlobDir::of_takes_dir(&nested)
         );
-        // Without one up to the root, the root's, even if a `_blobs/` exists above it.
         std::fs::create_dir_all(dir.path().join(DIR)).unwrap();
         let take = root.join("refund/_main.take");
         assert_eq!(BlobDir::within(&root, &take), BlobDir::of_takes_dir(&root));

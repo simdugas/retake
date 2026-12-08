@@ -183,7 +183,6 @@ pub fn detect(exchange: &Exchange) -> Option<Detected> {
     None
 }
 
-/// The `{id}` segment of `path` if it has the shape of `template`.
 fn capture(template: &str, path: &str) -> Option<String> {
     let (t, p): (Vec<&str>, Vec<&str>) = (template.split('/').collect(), path.split('/').collect());
     if t.len() != p.len() {
@@ -309,8 +308,6 @@ pub fn label(path: &Path, dir: &Path) -> String {
     rel.to_string_lossy().replace('\\', "/")
 }
 
-/// Serializes writers of `_resource.take` within this process (parallel tests end on
-/// several threads).
 static STASH: Mutex<()> = Mutex::new(());
 
 /// Appends `records` to `_resource.take` at `file`, creating it with a header if needed.

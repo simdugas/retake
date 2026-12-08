@@ -37,7 +37,6 @@ const BOM: &[u8] = b"\xEF\xBB\xBF";
 #[derive(Debug, Default)]
 pub struct SseParser {
     line: Vec<u8>,
-    /// The previous byte was `\r`: a following `\n` belongs to the same line ending.
     after_cr: bool,
     first_line_done: bool,
     event: Option<String>,
@@ -86,10 +85,9 @@ impl SseParser {
             }
             return;
         }
-        // Lines are decoded as a whole, so a character split across chunks is intact.
         let line = String::from_utf8_lossy(&line);
         if line.starts_with(':') {
-            return; // comment
+            return;
         }
         let (field, value) = match line.split_once(':') {
             Some((field, value)) => (field, value.strip_prefix(' ').unwrap_or(value)),
@@ -214,7 +212,6 @@ mod tests {
     #[test]
     fn chunk_boundaries_do_not_matter() {
         let bytes = STREAM.as_bytes();
-        // Every two-chunk split, including inside CRLF pairs and multi-byte characters.
         for split in 0..=bytes.len() {
             assert_eq!(
                 parse_chunks(&[&bytes[..split], &bytes[split..]]),
@@ -222,7 +219,6 @@ mod tests {
                 "split at {split}"
             );
         }
-        // One byte at a time.
         let singles: Vec<&[u8]> = bytes.chunks(1).collect();
         assert_eq!(parse_chunks(&singles), expected());
     }

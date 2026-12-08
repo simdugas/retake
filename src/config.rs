@@ -113,7 +113,6 @@ struct HeadersSection {
 #[serde(deny_unknown_fields)]
 struct RequestHeaderEntry {
     name: String,
-    /// Required: whether the header counts for replay matching (ADR 0007 item 16).
     #[serde(rename = "match")]
     matches: bool,
 }
@@ -155,8 +154,6 @@ impl Default for Config {
     }
 }
 
-/// Headers that may never be added: credentials, cookies, and Retake's own test-ID
-/// header (ADR 0005 item 2, ADR 0006 item 10).
 const NEVER_RECORDED: &[&str] = &[
     "authorization",
     "proxy-authorization",
@@ -274,21 +271,17 @@ impl Config {
     }
 }
 
-/// `[match]` (ADR 0008).
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MatchSection {
-    /// Built-in name → `true`/`false`, or a table re-scoping it.
     #[serde(default)]
     builtins: toml::Table,
-    /// Raw paths of arrays compared as unordered collections.
     #[serde(default)]
     unordered: Vec<String>,
     #[serde(default)]
     rules: Vec<RuleEntry>,
 }
 
-/// One or several selectors.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum OneOrMany {
@@ -321,14 +314,11 @@ struct RuleEntry {
     #[serde(default)]
     tests: Vec<String>,
     tolerance: Option<f64>,
-    /// A relaxed binary rule (ADR 0009 item 2): parts of this media range match any
-    /// content. Goes with `match = "any"`.
     media: Option<String>,
     #[serde(rename = "match")]
     match_: Option<String>,
 }
 
-/// A built-in re-scoped in `[match.builtins]`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BuiltinEntry {

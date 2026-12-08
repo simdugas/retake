@@ -98,7 +98,6 @@ pub fn paths(dir: &Path) -> anyhow::Result<Vec<std::path::PathBuf>> {
     };
     let mut paths = list(".take")?;
     paths.extend(list(".take.zst")?);
-    // The reap worklist (ADR 0002 item 8) is not a recording; `retake reap` lists it.
     paths.retain(|p| {
         p.file_name()
             .is_none_or(|n| n != crate::resource::RESOURCE_TAKE)
@@ -137,7 +136,6 @@ pub fn entry(path: String, take: &Take, now: SystemTime) -> Entry {
     }
 }
 
-/// Requested and serving models, sorted and distinct.
 fn models(take: &Take) -> Vec<String> {
     let mut found = BTreeSet::new();
     let mut add = |v: Option<&Value>| {

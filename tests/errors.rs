@@ -1,6 +1,3 @@
-//! Errors while recording non-streamed exchanges (ADR 0003 item 4), through the real
-//! `retake` binary against a local `wiremock` upstream. Streamed cases are in
-//! `tests/stream.rs`.
 #![cfg(unix)]
 
 use serde_json::{Value, json};
@@ -33,7 +30,6 @@ fn run(cmd: &mut Command) -> (Output, String) {
     (out, err)
 }
 
-/// Posts a message with `content` and writes the HTTP status to `<dir>/<name>`.
 fn post(dir: &Path, name: &str, content: &str) -> String {
     let body =
         json!({"model": "m", "max_tokens": 1, "messages": [{"role": "user", "content": content}]});
@@ -61,7 +57,6 @@ fn ok() -> ResponseTemplate {
         .set_body_json(json!({"id": "msg_ok", "content": []}))
 }
 
-/// Responds with `first` once for messages containing `content`, then `then`.
 async fn mount(
     server: &MockServer,
     content: &str,
@@ -115,8 +110,6 @@ fn assert_refused(takes: &Path, out: &Output, err: &str, reason: &str) {
         "previous take\n",
         "the previous take is kept"
     );
-    // Decision D4: a refused recording's `.partial` is kept for debugging, without a
-    // footer.
     let partial =
         std::fs::read_to_string(takes.join("_main.take.partial")).expect("the .partial is kept");
     assert!(!partial.contains(r#""type":"footer""#), "{partial}");
@@ -136,7 +129,6 @@ async fn account_errors_refuse_the_recording() {
         let (dir, takes) = setup();
         let server = MockServer::start().await;
         mount(&server, "a", error(code, kind), ok()).await;
-        // Even a later success does not save it.
         let script = post(dir.path(), "1", "a") + &post(dir.path(), "2", "a");
         let (out, err) = run(&mut retake(&takes, &server.uri(), &script));
         assert_eq!(status(dir.path(), "1"), code.to_string());
@@ -151,7 +143,6 @@ async fn account_errors_refuse_the_recording() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn every_5xx_is_transient() {
-    // Decision D1: every 5xx, not only 500 and 529.
     let (dir, takes) = setup();
     let server = MockServer::start().await;
     mount(&server, "a", error(502, "api_error"), ok()).await;
@@ -180,7 +171,6 @@ async fn every_5xx_is_transient() {
         .count();
     assert_eq!(dropped, 3);
 
-    // Not retried: refused.
     let (dir, takes) = setup();
     let server = MockServer::start().await;
     mount(&server, "a", error(503, "api_error"), ok()).await;
@@ -204,7 +194,6 @@ async fn transient_errors_retried_successfully_are_dropped() {
     mount(&server, "a", error(529, "overloaded_error"), ok()).await;
     mount(&server, "b", error(429, "rate_limit_error"), ok()).await;
     mount(&server, "c", error(500, "api_error"), ok()).await;
-    // A request error is kept, and resolves nothing.
     mount(&server, "d", error(400, "invalid_request_error"), ok()).await;
     let d = dir.path();
     let script = post(d, "a1", "a")
@@ -256,7 +245,6 @@ async fn transient_error_without_successful_retry_refuses() {
     let (dir, takes) = setup();
     let server = MockServer::start().await;
     mount(&server, "a", error(529, "overloaded_error"), ok()).await;
-    // A retry of a different request does not count.
     mount(&server, "b", ok(), ok()).await;
     let script = post(dir.path(), "a", "a") + &post(dir.path(), "b", "b");
     let (out, err) = run(&mut retake(&takes, &server.uri(), &script));
@@ -312,10 +300,6 @@ async fn allow_errors_keeps_everything() {
     }
 }
 
-/// A non-streamed error response's `error.type` is classified as an `error` event in a
-/// stream is, and the stricter of its class and the status's wins (ADR 0003 item 4): an
-/// account error type refuses whatever the status, and a type cannot make an account
-/// status milder.
 #[tokio::test(flavor = "multi_thread")]
 async fn body_error_types_make_the_class_stricter_never_milder() {
     for (code, kind, reason) in [
@@ -338,7 +322,6 @@ async fn body_error_types_make_the_class_stricter_never_milder() {
         let (dir, takes) = setup();
         let server = MockServer::start().await;
         mount(&server, "a", error(code, kind), ok()).await;
-        // Even a later success does not save it.
         let script = post(dir.path(), "1", "a") + &post(dir.path(), "2", "a");
         let (out, err) = run(&mut retake(&takes, &server.uri(), &script));
         assert_eq!(status(dir.path(), "1"), code.to_string());
@@ -346,8 +329,6 @@ async fn body_error_types_make_the_class_stricter_never_milder() {
     }
 }
 
-/// A `400` whose body says `overloaded_error` is transient: dropped when retried
-/// successfully, refusing the recording otherwise.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_transient_body_error_type_is_transient_whatever_the_status() {
     let (dir, takes) = setup();
@@ -387,7 +368,6 @@ async fn a_transient_body_error_type_is_transient_whatever_the_status() {
     );
 }
 
-/// A body that is not JSON, or has no `error.type`, is classified by its status alone.
 #[tokio::test(flavor = "multi_thread")]
 async fn without_an_error_type_the_status_decides() {
     let (dir, takes) = setup();
@@ -402,10 +382,8 @@ async fn without_an_error_type_the_status_decides() {
             .insert_header("content-type", "application/json")
             .set_body_json(json!({"type": "error", "error": {"message": "billing_error"}}))
     };
-    // Request errors: kept.
     mount(&server, "a", text(400), ok()).await;
     mount(&server, "b", untyped(400), ok()).await;
-    // Transient by status: dropped once retried.
     mount(&server, "c", text(529), ok()).await;
     mount(&server, "d", untyped(503), ok()).await;
     let d = dir.path();
@@ -430,7 +408,6 @@ async fn without_an_error_type_the_status_decides() {
         .count();
     assert_eq!(dropped, 2, "the 400s are kept");
 
-    // A 401 with a body that is not JSON is still an account error.
     let (dir, takes) = setup();
     let server = MockServer::start().await;
     mount(&server, "a", text(401), ok()).await;
@@ -447,7 +424,6 @@ async fn without_an_error_type_the_status_decides() {
     );
 }
 
-/// A port with nothing listening on it: every connection is refused.
 async fn unreachable() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let uri = format!("http://{}", listener.local_addr().unwrap());
@@ -455,8 +431,6 @@ async fn unreachable() -> String {
     uri
 }
 
-/// An upstream that closes its first connection after reading the request, before
-/// sending any response headers, and answers later ones with `ok()`'s body.
 async fn drops_first_connection() -> (String, tokio::task::JoinHandle<()>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -464,7 +438,6 @@ async fn drops_first_connection() -> (String, tokio::task::JoinHandle<()>) {
     let task = tokio::spawn(async move {
         let mut first = true;
         while let Ok((mut socket, _)) = listener.accept().await {
-            // Read the head and body of the request.
             let mut buf = Vec::new();
             let mut chunk = [0u8; 4096];
             loop {
@@ -483,7 +456,7 @@ async fn drops_first_connection() -> (String, tokio::task::JoinHandle<()>) {
                 }
             }
             if std::mem::take(&mut first) {
-                continue; // dropping the socket closes the connection
+                continue;
             }
             let body = r#"{"id":"msg_ok","content":[]}"#;
             let response = format!(
@@ -503,7 +476,6 @@ async fn unreachable_provider_refuses_and_keeps_the_previous_take() {
     let (dir, takes) = setup();
     let upstream = unreachable().await;
     let script = post(dir.path(), "a1", "a") + &post(dir.path(), "a2", "a");
-    // `retake` passes `--yes`: the previous take is still kept.
     let (out, err) = run(&mut retake(&takes, &upstream, &script));
     assert_eq!(status(dir.path(), "a1"), "502");
     assert_refused(

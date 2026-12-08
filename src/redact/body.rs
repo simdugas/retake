@@ -164,7 +164,6 @@ pub fn is_text_like(media_type: &str) -> bool {
         || (!sub.is_empty() && (sub.ends_with("+json") || sub.ends_with("+xml")))
 }
 
-/// Decodes standard base64, tolerating line breaks.
 fn decode_base64(data: &str) -> Option<Vec<u8>> {
     BASE64.decode(data).ok().or_else(|| {
         let compact: String = data.chars().filter(|c| !c.is_ascii_whitespace()).collect();
@@ -207,8 +206,6 @@ fn compressed(headers: &Headers) -> bool {
         .is_some_and(|e| !e.trim().is_empty() && !e.trim().eq_ignore_ascii_case("identity"))
 }
 
-/// Why a body cannot be scanned as a whole, if it cannot. A well-formed
-/// `multipart/form-data` request never gets here: it is parsed instead.
 fn unscannable(body: &[u8], headers: &Headers, media: Option<&str>) -> Option<&'static str> {
     if compressed(headers) {
         return Some("compressed");
@@ -261,8 +258,6 @@ pub fn store(
     }
     if let Some(reason) = unscannable(body, headers, media.as_deref()) {
         let media = media.unwrap_or_else(|| "application/octet-stream".to_owned());
-        // Content still compressed could not be replayed faithfully (its encoding header
-        // is not served), so it is always withheld.
         if reason != "compressed" && allowed(allow, &media) {
             let blob = BlobRef::of(body, &media);
             unscanned.push(UnscannedPart {
@@ -282,7 +277,6 @@ pub fn store(
             let mut withheld = 0;
             base64_blocks(&mut value, "", allow, side, &mut parts, &mut withheld);
             if side == Side::Response && withheld > 0 {
-                // A response cannot be served with a part missing: withhold all of it.
                 let media = media.unwrap_or_else(|| "application/json".to_owned());
                 return BodyForm::Withheld(Withheld::of(body, &media));
             }
@@ -298,11 +292,6 @@ pub fn store(
     }
 }
 
-/// Handles base64 blocks (ADR 0009 items 6–8): text-like ones are decoded (`data` becomes
-/// `text`, redacted later with the rest of the body); allowed ones go to blobs (`data`
-/// becomes `blob` and `bytes`) and are listed; the rest are withheld (`data` becomes
-/// `withheld` and `bytes`) and counted in `withheld`. In a response nothing is replaced
-/// for a withheld block: the caller withholds the whole body.
 fn base64_blocks(
     value: &mut Value,
     pointer: &str,
@@ -336,7 +325,6 @@ fn base64_blocks(
                         });
                     }
                     decoded => {
-                        // Content that is not valid base64 is hashed as it is.
                         let content = decoded.unwrap_or_else(|| data.clone().into_bytes());
                         *withheld += 1;
                         if side != Side::Response {
@@ -362,7 +350,6 @@ fn base64_blocks(
     }
 }
 
-/// `(media_type, data)` if `map` is a base64 source block.
 fn base64_block(map: &Map<String, Value>) -> Option<(String, String)> {
     if map.get("type")?.as_str()? != "base64" {
         return None;
@@ -527,7 +514,6 @@ mod tests {
         assert_eq!(form, BodyForm::Blob(BlobRef::of(png, "image/png")));
         assert_eq!(parts[0].pointer, "");
         assert_eq!(&parts[0].data[..], png);
-        // Text in a binary media type, multipart, bad UTF-8, compression.
         let (form, _) = run(
             Side::Request,
             b"a=b",
@@ -552,7 +538,6 @@ mod tests {
 
     #[test]
     fn base64_blocks_in_requests_are_hashed_or_listed() {
-        // `iVBORw0KGgo=` is the PNG signature.
         let png = BASE64.decode("iVBORw0KGgo=").unwrap();
         let body = json!({"messages": [{"role": "user", "content": [
             {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}},
@@ -567,7 +552,6 @@ mod tests {
         );
         let BodyForm::Json(v) = form else { panic!() };
         let source = &v["messages"][0]["content"][0]["source"];
-        // The hash and size are those of the decoded image.
         assert_eq!(
             source,
             &json!({"type": "base64", "media_type": "image/png", "bytes": 8,
@@ -594,7 +578,6 @@ mod tests {
         assert_eq!(parts[0].pointer, "/messages/0/content/0/source");
         assert_eq!(parts[0].data, png);
 
-        // In a response, an unscannable part withholds the whole body.
         let (form, _) = run(
             Side::Response,
             body.as_bytes(),
@@ -636,7 +619,6 @@ mod tests {
                 )
             );
         }
-        // Not UTF-8: unscannable. PDFs are never decoded.
         for b in [
             block("text/plain", &BASE64.encode(b"\xff\xfe")),
             block("application/pdf", &BASE64.encode(GH)),

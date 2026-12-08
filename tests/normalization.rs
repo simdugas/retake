@@ -1,6 +1,3 @@
-//! End-to-end tests of matcher normalization rules (ADR 0008) through the real `retake`
-//! binary: record against a local mock upstream, then replay requests that differ in
-//! ways the rules should (or should not) hide. Nothing here contacts the internet.
 #![cfg(unix)]
 
 use serde_json::{Value, json};
@@ -32,7 +29,6 @@ fn run(cmd: &mut Command) -> (Output, String) {
     (out, err)
 }
 
-/// Answers every request with a new message ID.
 struct Counter(AtomicU32);
 
 impl Respond for Counter {
@@ -48,8 +44,6 @@ impl Respond for Counter {
     }
 }
 
-/// A shell script POSTing each body (written to files in `dir`) through the proxy; the
-/// responses go to `<dir>/<prefix><i>.out`.
 fn script(dir: &Path, prefix: &str, bodies: &[Value]) -> String {
     let mut s = String::from("set -e\n");
     for (i, body) in bodies.iter().enumerate() {
@@ -125,25 +119,16 @@ async fn built_ins_hide_run_to_run_noise_and_the_summary_counts_them() {
         agent_turn(system, result, tools, text)
     };
     let recorded = [
-        // A timestamp in the system prompt.
         base("Now: 2026-12-01T09:00:00Z", "ok", TOOLS_AB, "one"),
-        // A UUID generated per run, in a JSON tool result serialized differently.
         base(
             "s",
             r#"{"job": "123e4567-e89b-12d3-a456-426614174000", "state": "done"}"#,
             TOOLS_AB,
             "two",
         ),
-        // Windows line endings.
         base("line 1\r\nline 2", "ok", TOOLS_AB, "three"),
-        // Tool definitions in another order.
         base("s", "ok", TOOLS_AB, "four"),
-        // Exactly the same.
         base("s", "ok", TOOLS_AB, "five"),
-        // Secrets: recorded as <redacted:github-token:1> and :2 (numbered per take),
-        // compared as :1 in each request (numbered per request). The two are identical
-        // requests, served in recorded order, and only redaction differs, so both count
-        // as exact; redaction never triggers the guard.
         base("s", "ok", TOOLS_AB, KEY1),
         base("s", "ok", TOOLS_AB, KEY2),
     ];
@@ -176,7 +161,6 @@ async fn built_ins_hide_run_to_run_noise_and_the_summary_counts_them() {
         ),
         "{err}"
     );
-    // --verbose shows each raw difference a rule hid.
     assert!(
         err.contains("matched recorded exchange #0 with rule(s) iso-timestamp"),
         "{err}"
@@ -187,11 +171,9 @@ async fn built_ins_hide_run_to_run_noise_and_the_summary_counts_them() {
         ),
         "{err}"
     );
-    // Rules that never fired are not mentioned, nor is redaction.
     assert!(!err.contains("temp-path"), "{err}");
     assert!(!err.contains("redaction"), "{err}");
 
-    // Without --verbose the hidden differences are not printed.
     let (out, err) = replay(d, &sent, &[]);
     assert!(out.status.success());
     assert!(!err.contains("differences hidden"), "{err}");
@@ -215,10 +197,8 @@ async fn reusing_an_id_where_the_recording_generated_one_still_mismatches() {
         )
     };
     record(d, &[turn(u1, u2)]).await;
-    // Fresh but distinct IDs match.
     let (out, err) = replay(d, &[turn(u3, u1)], &[]);
     assert!(out.status.success(), "{err}");
-    // The same ID twice, where two different ones were recorded, does not.
     let (out, err) = replay(d, &[turn(u3, u3)], &[]);
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(
@@ -264,7 +244,6 @@ tolerance = 0.01
     .await;
     let cfg = config.to_str().unwrap();
 
-    // The timestamp is one match for iso-timestamp, not a date plus a leftover time.
     let (out, err) = replay(
         d,
         &[turn("Booked 2026-12-24 at 2026-12-24T18:30:00Z", "19.995")],
@@ -278,7 +257,6 @@ tolerance = 0.01
         "{err}"
     );
 
-    // Outside the tolerance: mismatch, shown as plain numbers.
     let (out, err) = replay(
         d,
         &[turn("Booked 2026-12-01 at 2026-12-01T09:00:00Z", "21.5")],

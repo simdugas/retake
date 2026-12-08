@@ -212,7 +212,6 @@ pub struct RecordArgs {
     )]
     pub yes: bool,
 
-    /// Record destination for Anthropic requests (see the help text).
     #[arg(
         long,
         env = "RETAKE_RECORD_ANTHROPIC_URL",
@@ -372,7 +371,6 @@ mod tests {
 
     #[test]
     fn assume_yes_env_accepts_one() {
-        // SAFETY: no other test in this binary reads or writes this variable.
         unsafe { std::env::set_var("RETAKE_ASSUME_YES", "1") };
         let cli = Cli::try_parse_from(["retake", "record", "--", "true"]).unwrap();
         unsafe { std::env::remove_var("RETAKE_ASSUME_YES") };

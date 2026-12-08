@@ -33,9 +33,7 @@ fn key(r: &ResourceRecord) -> Key {
 pub struct Plan {
     /// Outstanding resources, in order of first creation.
     pub outstanding: Vec<Entry>,
-    /// `_resource.take` as read.
     worklist: Vec<ResourceRecord>,
-    /// Resources a committed take created.
     committed: BTreeSet<Key>,
     /// Takes whose resource records could not be read.
     pub warnings: Vec<String>,
@@ -95,7 +93,6 @@ pub fn plan(dir: &Path) -> anyhow::Result<Plan> {
         .filter(|r| r.action == Action::Created)
         .map(key)
         .collect();
-    // Committed takes come first, so a resource both name is listed from its take.
     plan.outstanding = resource::outstanding(committed.iter().chain(&plan.worklist))
         .into_iter()
         .map(|record| Entry {
@@ -162,8 +159,7 @@ pub struct Client {
 
 impl Client {
     pub fn new(anthropic: String, credential: Option<Credential>) -> anyhow::Result<Client> {
-        // Never follow a redirect: it would send `x-api-key` to another origin. A 3xx
-        // fails the reap like any other unexpected status.
+        // Never follow a redirect: it would send `x-api-key` to another origin.
         let http = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -194,8 +190,6 @@ impl Client {
             Some(Credential::AuthToken(token)) => request.bearer_auth(token),
             None => request,
         };
-        // Without the URL, which can hold a key in its userinfo; the destination is shown
-        // before anything is deleted.
         let resp = request
             .send()
             .await
@@ -235,7 +229,6 @@ impl Client {
     }
 }
 
-/// An ID reap is willing to put in a URL path.
 fn safe_id(id: &str) -> bool {
     !id.is_empty()
         && id
@@ -349,9 +342,6 @@ pub async fn run(
     Ok(i32::from(failed + pending > 0))
 }
 
-/// Rewrites `_resource.take`: what is still outstanding, deletions that settle a
-/// committed take's resource, and `reaped` marks for the resources of committed takes
-/// deleted now.
 fn compact(dir: &Path, plan: &Plan, settled: &BTreeSet<Key>) -> anyhow::Result<()> {
     let file = dir.join(resource::RESOURCE_TAKE);
     if plan.worklist.is_empty() && settled.iter().all(|k| !plan.committed.contains(k)) {

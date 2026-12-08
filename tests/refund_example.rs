@@ -1,8 +1,3 @@
-//! Replays the committed take of `examples/refund/main.rs` with the real `retake` binary.
-//!
-//! No API key and no network: every response comes from
-//! `examples/refund/_main.take`, recorded with `claude-haiku-5-5`.
-
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -57,8 +52,6 @@ fn refund_example_replays_from_committed_take() {
     eprintln!("--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}");
 
     assert_eq!(out.status.code(), Some(0), "retake replay exit status");
-    // The exchange count and the model's wording depend on the recording; a re-recorded
-    // take still replays every exchange and refunds the same amount.
     let summary_line = stderr
         .lines()
         .find(|l| l.starts_with("retake: replayed "))

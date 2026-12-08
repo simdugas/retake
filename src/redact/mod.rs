@@ -158,8 +158,6 @@ impl Placeholders {
             Value::Array(items) => items
                 .iter_mut()
                 .fold(false, |acc, v| self.redact_json(set, v) | acc),
-            // A base64 block left in place was allowed by `--allow-unscanned`: stored
-            // as-is, never rewritten (a placeholder would corrupt the data).
             Value::Object(map) if is_base64_block(map) => false,
             Value::Object(map) => {
                 let mut changed = false;
@@ -315,7 +313,6 @@ mod tests {
             normalize_json(&set, real.clone()),
             normalize_json(&set, recorded.clone())
         );
-        // A different GitHub token after the same Slack token is a different secret.
         let other = json!({"h": format!("Bearer {KEY}"), "t": format!("{SLACK}-{GH}"),
                            "u": format!("{SLACK}-{GH2}")});
         assert_ne!(normalize_json(&set, other), normalize_json(&set, recorded));
@@ -325,8 +322,6 @@ mod tests {
     fn recorded_placeholders_and_real_values_normalize_alike() {
         let set = set();
         let incoming = json!({"m": [GH, "EMP-000001", GH2, GH], "z": GH2});
-        // What the take holds, numbered in the order the recording met the values
-        // (here the opposite of canonical order).
         let recorded = json!({"m": ["<redacted:github-token:7>", "<redacted:emp:2>",
                                     "<redacted:github-token:4>", "<redacted:github-token:7>"],
                               "z": "<redacted:github-token:4>"});
@@ -334,7 +329,6 @@ mod tests {
             normalize_json(&set, incoming.clone()),
             normalize_json(&set, recorded)
         );
-        // Which values are equal still counts.
         let wrong = json!({"m": ["<redacted:github-token:7>", "<redacted:emp:2>",
                                  "<redacted:github-token:7>", "<redacted:github-token:7>"],
                            "z": "<redacted:github-token:4>"});

@@ -106,14 +106,11 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for BreakableIo<T> {
         self.io.is_write_vectored()
     }
 
-    /// Hyper calls this only once its write buffer is empty, so when a break was asked
-    /// for, every byte of the response so far has been handed to the IO.
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         ready!(Pin::new(&mut self.io).poll_flush(cx))?;
         if !self.breaker.requested() {
             return Poll::Ready(Ok(()));
         }
-        // The client reads everything written, then the end of the connection.
         ready!(Pin::new(&mut self.io).poll_shutdown(cx))?;
         Poll::Ready(Err(io::Error::other(
             "the recorded stream was interrupted here",
@@ -140,10 +137,8 @@ pub async fn interrupt(breaker: Option<&Breaker>, error: io::Error) -> io::Error
     error
 }
 
-/// An in-memory connection for tests, and reading what a client got on it.
 #[cfg(test)]
 pub(crate) mod testing {
-    /// A listener that hands axum one in-memory connection, then none.
     pub struct OneConnection(pub Option<tokio::io::DuplexStream>);
 
     impl axum::serve::Listener for OneConnection {
@@ -162,8 +157,6 @@ pub(crate) mod testing {
         }
     }
 
-    /// Splits a chunked HTTP/1.1 response into its body and whether the body ended
-    /// normally (with the zero-length chunk) rather than being cut off.
     pub fn dechunk(raw: &[u8]) -> (Vec<u8>, bool) {
         let head_end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
         assert!(raw.starts_with(b"HTTP/1.1 200"));
@@ -196,10 +189,6 @@ mod tests {
     use futures_util::StreamExt;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    /// Serves one request on a connection that holds only 1 KiB: the body is `chunks`,
-    /// then [`interrupt`]. The client starts reading after 50 ms, when the server has
-    /// long been blocked on the full connection. Returns the client's body and whether
-    /// it ended normally.
     async fn interrupted_response(chunks: Vec<String>) -> (Vec<u8>, bool) {
         let app =
             axum::Router::new().fallback(move |ConnectInfo(breaker): ConnectInfo<Breaker>| {

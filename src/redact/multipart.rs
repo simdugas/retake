@@ -242,7 +242,6 @@ pub fn build(
     Ok((format!("multipart/form-data; boundary={boundary}"), body))
 }
 
-/// Some bytes that differ between calls, for boundaries (not for secrets).
 fn rand_bytes() -> Vec<u8> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -333,7 +332,6 @@ mod tests {
         assert_eq!(unscanned[0].pointer, "/1");
         assert_eq!(&unscanned[0].data[..], &png[..]);
 
-        // Rebuilt with a fresh boundary, it parses back to the same parts.
         let data = png.clone();
         let (ct, rebuilt) = build(&parts, |_| Ok(data.clone())).unwrap();
         let again = parse(&rebuilt, &boundary(&ct).unwrap()).unwrap();

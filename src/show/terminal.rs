@@ -100,14 +100,11 @@ impl Out {
         self.text.push('\n');
     }
 
-    /// A labelled line: `label` padded to a column, then `value`.
     fn field(&mut self, indent: usize, label: &str, value: &str) {
         let label = self.paint(Style::Dim, &format!("{label:<9}"));
         self.line(indent, &format!("{label} {value}"));
     }
 
-    /// `text`'s lines, at most `limit` of them unless `full`, then how many were left
-    /// out.
     fn text(&mut self, indent: usize, text: &str, limit: usize) {
         let lines: Vec<&str> = text.lines().collect();
         let shown = if self.options.full {
@@ -131,8 +128,6 @@ impl Out {
         }
     }
 
-    /// `value` as one line of JSON, cut at [`JSON_CHARS`] unless `full`. JSON escapes C0
-    /// controls in strings; [`escape::text`] takes care of DEL and C1.
     fn json(&self, value: &Value) -> String {
         let text = escape::text(&value.to_string());
         if self.options.full {
@@ -142,9 +137,6 @@ impl Out {
     }
 }
 
-/// `view` with every string from the take passed through [`escape::text`]; JSON values are
-/// escaped as they are rendered ([`Out::json`]). The patterns name every field, so a new
-/// one cannot be missed.
 fn escaped(view: &TakeView) -> TakeView {
     fn one(s: &mut String) {
         if s.contains(|c: char| c.is_control() && c != '\n' && c != '\t') {
@@ -363,7 +355,6 @@ fn escaped(view: &TakeView) -> TakeView {
     view
 }
 
-/// `text` cut to `max` characters, marked with `…` when cut.
 fn cut(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((at, _)) => format!("{}…", &text[..at]),
@@ -549,8 +540,6 @@ fn render_exchange(out: &mut Out, e: &ExchangeView) {
     }
 }
 
-/// A non-streamed error response, with how recording classifies it (ADR 0003 item 4):
-/// by its status and its error type, the stricter winning.
 fn body_error(out: &mut Out, status: u16, e: &ApiError) {
     use crate::errors::{ErrorClass, classify};
     let kind = (status >= 400 && !e.kind.is_empty()).then_some(e.kind.as_str());
@@ -745,7 +734,6 @@ fn block(out: &mut Out, indent: usize, b: &Block, limit: usize) {
     }
 }
 
-/// A blob or withheld part: media type, size and where it is (never its content).
 fn stored(out: &Out, s: &Stored, how: &str) -> String {
     let mut text = format!("{}, {}, {how}", s.media_type, size(s.bytes));
     match &s.file {
@@ -827,8 +815,6 @@ fn stream(out: &mut Out, s: &StreamView) {
     if let Some(m) = &s.message {
         message(out, m);
     }
-    // ADR 0003 item 4: an `error` event in a stream is classified by its type; say how,
-    // since recording now refuses or drops the transient and account ones.
     for e in &s.errors {
         let class = match crate::errors::error_type_class(&e.kind) {
             crate::errors::ErrorClass::Account => "an account error",

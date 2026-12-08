@@ -1,7 +1,3 @@
-//! An upstream redirect while recording (review finding M1): the proxy relays the 3xx to
-//! the client and records it, and never follows it, so the API key and the body are not
-//! sent to another origin. Through the real `retake` binary against two local
-//! `wiremock` servers.
 #![cfg(unix)]
 
 use serde_json::{Value, json};

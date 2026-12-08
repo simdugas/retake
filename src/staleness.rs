@@ -26,7 +26,6 @@ pub fn by_version_against(recorded: &str, current: &str) -> Option<String> {
     older.then(|| format!("recorded by Retake {recorded}; this is Retake {current}"))
 }
 
-/// `(major, minor)` of a `major.minor.patch[-pre][+build]` version.
 fn release(version: &str) -> Option<(u64, u64)> {
     let core = version.split(['-', '+']).next()?;
     let mut parts = core.split('.');

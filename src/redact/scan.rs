@@ -17,7 +17,6 @@ use std::io::BufRead;
 pub fn scan(set: &PatternSet, reader: impl BufRead) -> anyhow::Result<Vec<String>> {
     let mut findings = BTreeSet::new();
     let window = set.window() + 8;
-    // (exchange, block index, field) → the tail of the block's text so far.
     let mut blocks: HashMap<(u64, u64, String), String> = HashMap::new();
     for (n, line) in reader.lines().enumerate() {
         let line = line?;
@@ -73,7 +72,6 @@ fn strings(set: &PatternSet, value: &Value, found: &mut Vec<String>) {
     }
 }
 
-/// The streamed text of an `event` record holding a content-block delta.
 fn delta(record: &Value) -> Option<((u64, u64, String), &str)> {
     if record.get("type")?.as_str()? != "event" {
         return None;

@@ -1,6 +1,3 @@
-//! Secrets in the upstream URL are never printed (review finding L1): not the userinfo of
-//! `--record-anthropic-url`, nor a key in a request's query, on stderr or in the 502 body
-//! the client gets when the provider cannot be reached.
 #![cfg(unix)]
 
 use std::process::{Command, Stdio};
@@ -10,7 +7,6 @@ const GOOGLE: &str = "AIzaSyA1234567890abcdefghijklmnopqrstuv";
 
 #[test]
 fn upstream_url_secrets_stay_off_stderr_and_error_bodies() {
-    // A loopback port with nothing listening: every connection is refused.
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -49,7 +45,6 @@ fn upstream_url_secrets_stay_off_stderr_and_error_bodies() {
             assert!(!text.contains(secret), "{what} shows {secret:?}:\n{text}");
         }
     }
-    // The destination is still shown, without its userinfo.
     assert!(
         err.contains(&format!("via http://127.0.0.1:{port}")),
         "{err}"

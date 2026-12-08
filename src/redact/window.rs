@@ -32,17 +32,13 @@ use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-/// Bytes of released text kept before a delta, so `\b` and similar see what precedes it.
 const CONTEXT: usize = 16;
-/// Extra bytes beyond the window, for `\b` after a match and escape widening.
 const MARGIN: usize = 8;
 
-/// The streamed string of a delta.
 #[derive(Debug)]
 struct Slot {
     index: u64,
     field: &'static str,
-    /// JSON fragment rather than decoded text.
     raw_json: bool,
     data: Value,
     text: String,
@@ -52,7 +48,6 @@ struct Slot {
 struct Held {
     event: StreamEvent,
     slot: Option<Slot>,
-    /// `content_block_stop` of this block index.
     stops: Option<u64>,
 }
 
@@ -62,21 +57,14 @@ pub struct RedactingStage {
     placeholders: Arc<Mutex<Placeholders>>,
     window: usize,
     queue: VecDeque<Held>,
-    /// Per block: bytes of delta text in the queue.
     pending: HashMap<u64, usize>,
-    /// Per block: how many of its stop events are in the queue.
     stopping: HashMap<u64, usize>,
-    /// Per block: the text already released, as context for the next delta.
     context: HashMap<u64, Context>,
 }
 
-/// What precedes a block's next delta.
 #[derive(Debug, Default)]
 struct Context {
     text: String,
-    /// `text` is the original text up to the end of a redacted span that was cut where
-    /// the visible text ended, not the released (redacted) tail. A match in it that runs
-    /// into the next delta continues that span, and its rest is redacted there too.
     carried: bool,
 }
 
@@ -116,8 +104,6 @@ impl RedactingStage {
         out.push(held.event);
     }
 
-    /// Redacts every match that starts in `head` (popped from the queue's front),
-    /// trimming the rest of a secret from the deltas of its block still queued.
     fn redact_head(&mut self, mut head: Slot) -> Slot {
         let index = head.index;
         *self.pending.entry(index).or_default() -= head.text.len();
@@ -147,10 +133,8 @@ impl RedactingStage {
                     continue;
                 };
                 if range.end <= start {
-                    // Redacted with the delta before.
                     continue;
                 }
-                // A span carried over from the delta before is redacted from here on.
                 let s = range.start.max(start);
                 let (s, e) = if head.raw_json {
                     widen_escapes(&hay, s, range.end, start)
@@ -176,9 +160,6 @@ impl RedactingStage {
         }
         text.push_str(&hay[copied..end]);
         if overflow > 0 {
-            // The span may go on past what is visible here, through a chain of
-            // overlapping matches. Keep the original text before the cut, a window's
-            // worth, so the next delta's scan sees any match running on from it.
             let cut = end + overflow;
             let from = ceil_char(&hay, cut.saturating_sub(self.window));
             let carry = Context {
@@ -194,7 +175,6 @@ impl RedactingStage {
         head
     }
 
-    /// Removes the first `bytes` of block `index`'s queued delta text.
     fn trim(&mut self, index: u64, mut bytes: usize) {
         for held in &mut self.queue {
             if bytes == 0 {
@@ -234,7 +214,6 @@ impl EventStage for RedactingStage {
     }
 }
 
-/// The streamed string of a content-block delta, and the block a stop event ends.
 fn classify(event: &StreamEvent) -> (Option<Slot>, Option<u64>) {
     let Some(data) = event.data.as_deref() else {
         return (None, None);
@@ -282,7 +261,6 @@ fn slot_data(mut slot: Slot) -> String {
     serde_json::to_string(&slot.data).unwrap_or_default()
 }
 
-/// The last [`CONTEXT`] bytes of `before` followed by the released `text`.
 fn released(text: &str, before: &str) -> Context {
     let mut all = String::with_capacity(before.len() + text.len());
     all.push_str(before);
@@ -308,8 +286,6 @@ fn ceil_char(s: &str, mut i: usize) -> usize {
     i
 }
 
-/// In a raw JSON fragment, widens `start..end` so it neither starts nor ends inside an
-/// escape sequence (`\n`, `\"`, `\uXXXX`). `start` never moves before `floor`.
 fn widen_escapes(hay: &str, mut start: usize, mut end: usize, floor: usize) -> (usize, usize) {
     let bytes = hay.as_bytes();
     let backslashes_before =
@@ -317,11 +293,9 @@ fn widen_escapes(hay: &str, mut start: usize, mut end: usize, floor: usize) -> (
     if start > floor && backslashes_before(start) % 2 == 1 {
         start -= 1;
     }
-    // Ends right after an escaping backslash: take the escaped character too.
     if backslashes_before(end) % 2 == 1 && end < bytes.len() {
         end += if bytes[end] == b'u' { 5 } else { 1 };
     } else {
-        // Ends inside `\uXXXX`.
         for back in 1..=4 {
             if end > back
                 && bytes[end - back] == b'u'

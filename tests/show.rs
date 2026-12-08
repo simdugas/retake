@@ -1,10 +1,3 @@
-//! `retake show`: the committed example takes and edge cases rendered to text and
-//! compared with snapshots in `tests/snapshots/show/`, plus the command's exit codes
-//! through the real binary.
-//!
-//! After an intended change in the output, regenerate the snapshots with
-//! `RETAKE_UPDATE_SNAPSHOTS=1 cargo test --test show` and review the diff.
-
 use retake::show::terminal::{Options, render};
 use retake::show::{Target, load, resolve};
 use serde_json::json;
@@ -16,12 +9,10 @@ fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// 2026-12-07T00:00:00Z, so ages in snapshots do not change.
 fn now() -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(1_796_601_600)
 }
 
-/// Every take under `dir` (or those `args` name), rendered as `retake show` prints them.
 fn show(dir: &Path, args: &[&str], options: Options) -> String {
     let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
     resolve(dir, &args)
@@ -144,8 +135,6 @@ fn write_take(dir: &Path, name: &str, records: &[serde_json::Value]) -> Target {
     }
 }
 
-/// Streams cut off by the provider (with its `error` event), closed by the client and
-/// never ended; an error superseded by a retry; and no footer.
 #[test]
 fn interrupted_streams_and_retries() {
     let dir = tempfile::tempdir().unwrap();
@@ -183,8 +172,6 @@ fn interrupted_streams_and_retries() {
     );
 }
 
-/// Non-streamed error responses, each with how recording classifies it: by its status
-/// and its body's error type, the stricter winning.
 #[test]
 fn error_bodies_are_classified() {
     let dir = tempfile::tempdir().unwrap();
@@ -208,8 +195,6 @@ fn error_bodies_are_classified() {
     );
 }
 
-/// Blob and withheld content (as references, a missing blob marked), decoded text
-/// documents, text and multipart bodies, long text and thinking, and an earlier history.
 #[test]
 fn stored_content_and_truncation() {
     let dir = tempfile::tempdir().unwrap();
@@ -272,10 +257,6 @@ fn stored_content_and_truncation() {
     snapshot("stored_full", &render(&view, &full));
 }
 
-/// Terminal control sequences in a take (model output, or a take edited by hand) are
-/// shown escaped, never written to the terminal: OSC (window title, hyperlinks,
-/// clipboard), CSI (clear screen, cursor moves), C1 controls, BEL and CR, in the header,
-/// text, tool names, error messages and JSON alike.
 #[test]
 fn control_characters_are_escaped() {
     let dir = tempfile::tempdir().unwrap();
@@ -318,7 +299,6 @@ fn control_characters_are_escaped() {
     let control = |c: char| c.is_control() && c != '\n' && c != '\t';
     assert!(!plain.contains(control), "{plain:?}");
     snapshot("controls", &plain);
-    // With colours, the only escapes are Retake's own SGR sequences.
     let colored = render(
         &view,
         &Options {
@@ -393,9 +373,6 @@ fn takes_are_named_by_path_or_test_id() {
     assert!(!text.contains('\x1b'), "no colour when not on a terminal");
 }
 
-/// A take that does not parse is reported with the line and the reason, the others are
-/// still shown, and the command exits 1; so does a name that matches no take, or an
-/// exchange the take does not have.
 #[test]
 fn failures_exit_1() {
     let dir = tempfile::tempdir().unwrap();

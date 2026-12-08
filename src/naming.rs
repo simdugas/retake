@@ -83,7 +83,6 @@ pub fn explicit(name: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// `name[params]` → `(name, params)`.
 fn split_params(last: &str) -> Option<(&str, &str)> {
     let inner = last.strip_suffix(']')?;
     let open = inner.find('[')?;
@@ -94,7 +93,6 @@ fn dir_component(raw: &str, top: bool) -> String {
     file_component(raw, raw, top)
 }
 
-/// `raw` made safe; the hash, when needed, is taken over `hash_of`.
 fn file_component(raw: &str, hash_of: &str, top: bool) -> String {
     let (slug, changed) = slugify(raw);
     if !changed && !slug.is_empty() && !reserved(&slug) && !(top && slug.starts_with('_')) {
@@ -108,7 +106,6 @@ fn file_component(raw: &str, hash_of: &str, top: bool) -> String {
     }
 }
 
-/// The safe form of `raw`, and whether it differs from `raw`.
 fn slugify(raw: &str) -> (String, bool) {
     let mut slug = String::with_capacity(raw.len());
     for c in raw.chars() {
@@ -184,9 +181,7 @@ mod tests {
                 short_hash(id)
             )
         );
-        // A different ID with the same slug gets a different name.
         assert_ne!(path, d("test_refund.py::test_partial[a/b]"));
-        // Unicode, empty and dot-only components.
         assert!(d("t.py::test[é]").starts_with("t.py/test/case-"));
         assert_eq!(
             d("t.py::test[]"),

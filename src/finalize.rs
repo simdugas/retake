@@ -188,7 +188,6 @@ pub fn from_disk(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Outcome> {
         }
         return Ok(out);
     }
-    // Decision D4: a refused recording is kept for debugging, never finalized.
     if let Ok(Take {
         refused: Some(why), ..
     }) = store.load(&session_partial)
@@ -373,7 +372,6 @@ mod tests {
             "old _session.take"
         );
 
-        // Without the session, nothing either.
         let only_tests = [sealed(d, "t.py/test_a.take"), sealed(d, "t.py/test_b.take")];
         let out = end_of_run(&deps, &only_tests, None, |_| "refused".into());
         assert!(out.failed);
@@ -400,8 +398,6 @@ mod tests {
         assert!(leftovers::partials(d).unwrap().is_empty());
     }
 
-    /// Decision D4: `retake finalize` completes a crashed `_session.take.partial`, but
-    /// never a refused one, and tells the refused leftovers apart from unfinished ones.
     #[test]
     fn from_disk_completes_crashed_partials_and_refuses_refused_ones() {
         use crate::take::TakeHeader;
@@ -415,7 +411,6 @@ mod tests {
             let header = TakeHeader::new(SystemTime::now(), Some(name.to_owned()));
             store.create(&d.join(name), &header).unwrap()
         };
-        // A crash: writers dropped without a footer.
         let mut session = open(SESSION_TAKE);
         session.append(&exchange()).unwrap();
         drop(session);
@@ -441,7 +436,6 @@ mod tests {
             "the crashed one is finalized"
         );
 
-        // The same with a refused `_session.take.partial`: nothing is finalized.
         std::fs::remove_file(d.join(SESSION_TAKE)).unwrap();
         open(SESSION_TAKE).keep("account error: #0 (401)").unwrap();
         let out = from_disk(&store, d).unwrap();

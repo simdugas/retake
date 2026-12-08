@@ -1,7 +1,3 @@
-//! Replays the committed take of `examples/curl/ask.sh`, a shell script that calls the
-//! Messages API with `curl`, with the real `retake` binary. No API key and no network.
-//! Skipped until a maintainer records and commits that take.
-
 use std::path::Path;
 use std::process::{Command, Stdio};
 

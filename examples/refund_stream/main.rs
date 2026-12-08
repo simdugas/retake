@@ -1,21 +1,8 @@
-//! The refund agent from `examples/refund`, with `"stream": true` on every request.
-//!
-//! The response arrives as server-sent events (SSE). The agent prints text as it
-//! arrives, rebuilds the assistant message from the events, and runs the same tool
-//! loop as the non-streaming example.
-//!
-//! Reading order: the order database and tools, the message types, the SSE reader,
-//! the `StreamedMessage` that rebuilds a message from events, and the agent loop.
-
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::{collections::HashMap, env, time::Duration};
-
-// ---------------------------------------------------------------------------
-// The orders and the tools that act on them (same as examples/refund)
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 enum Status {
@@ -28,9 +15,7 @@ enum Status {
 struct Order {
     id: u64,
     status: Status,
-    /// Order total in cents
     total: i64,
-    /// Total refunded in cents
     refund: i64,
 }
 
@@ -65,8 +50,6 @@ impl Database {
         Ok(())
     }
 
-    /// Runs one tool call. `Ok` is the result for the model, `Err` is an
-    /// error message for the model; neither stops the agent.
     fn call(&mut self, call: &ToolCall) -> Result<String, String> {
         match call {
             ToolCall::GetOrder(p) => match self.orders.get(&p.id) {
@@ -133,14 +116,8 @@ fn tools() -> Value {
     }])
 }
 
-// ---------------------------------------------------------------------------
-// Messages, as sent to and received from the API (same as examples/refund)
-// ---------------------------------------------------------------------------
-
 const MAX_TOKENS: u32 = 1024;
 
-/// Upper bound on API requests per run, so a model stuck retrying tools
-/// can't keep making paid calls forever.
 const MAX_TURNS: usize = 10;
 
 struct ProviderOptions {
@@ -172,24 +149,16 @@ enum Role {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct TextContent {
     text: String,
-    /// Fields this example doesn't use (e.g. citations), kept so the block
-    /// is sent back in the history. Null values are dropped, as the API
-    /// omits unset fields.
     #[serde(flatten, serialize_with = "without_nulls")]
     extra: Map<String, Value>,
 }
 
-/// A tool_use block, kept as the model sent it. The call is parsed into a
-/// `ToolCall` only when it runs, so a bad call (unknown tool, wrong input)
-/// becomes an error result the model can fix.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ToolUseContent {
     id: String,
     name: String,
     #[serde(default = "empty_object")]
     input: Value,
-    /// Any other fields (e.g. caller), kept so the block is sent back in the
-    /// history. Null values are dropped, as the API omits unset fields.
     #[serde(flatten, serialize_with = "without_nulls")]
     extra: Map<String, Value>,
 }
@@ -198,7 +167,6 @@ fn empty_object() -> Value {
     Value::Object(Map::new())
 }
 
-/// Serializes a map of extra fields, leaving out the ones that are null.
 fn without_nulls<S: serde::Serializer>(map: &Map<String, Value>, s: S) -> Result<S::Ok, S::Error> {
     s.collect_map(map.iter().filter(|(_, v)| !v.is_null()))
 }
@@ -250,20 +218,16 @@ enum StopReason {
     ToolUse,
     /// A server-side tool paused a long turn; send the history again to resume.
     PauseTurn,
-    /// Any other reason (max_tokens, refusal, ...), kept for the error message.
     #[serde(untagged)]
     Other(String),
 }
 
-/// A message in the conversation history, as sent to the API.
 #[derive(Debug, Serialize)]
 struct Message {
     role: Role,
     content: Vec<Content>,
 }
 
-/// The request body for POST /v1/messages. The only difference from
-/// examples/refund is `stream: true`.
 #[derive(Serialize)]
 struct Request<'a> {
     model: &'a str,
@@ -273,8 +237,6 @@ struct Request<'a> {
     stream: bool,
 }
 
-/// Prints the blocks of a message we send (the prompt, tool results). The
-/// model's own blocks are printed while they stream, by `StreamedMessage`.
 fn print_blocks(message: &Message) {
     for block in &message.content {
         match block {
@@ -287,10 +249,6 @@ fn print_blocks(message: &Message) {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Reading server-sent events
-// ---------------------------------------------------------------------------
 
 /// One server-sent event. An Anthropic stream sends, for example:
 ///
@@ -307,9 +265,6 @@ struct SseEvent {
     data: String,
 }
 
-/// Reads events from a response body, line by line. Each call to `next`
-/// blocks until a whole event has arrived, so events are handled as soon as
-/// the server sends them.
 struct SseReader<R> {
     lines: std::io::Lines<BufReader<R>>,
 }
@@ -325,7 +280,6 @@ impl<R: Read> SseReader<R> {
 impl<R: Read> Iterator for SseReader<R> {
     type Item = Result<SseEvent>;
 
-    /// Returns the next event, or `None` when the body ends.
     fn next(&mut self) -> Option<Result<SseEvent>> {
         let mut name = String::new();
         let mut data: Vec<String> = Vec::new();
@@ -339,7 +293,7 @@ impl<R: Read> Iterator for SseReader<R> {
             let line = line.strip_suffix('\r').unwrap_or(&line);
             if line.is_empty() {
                 if name.is_empty() && data.is_empty() {
-                    continue; // a stray blank line, not the end of an event
+                    continue;
                 }
                 return Some(Ok(SseEvent {
                     name,
@@ -353,19 +307,12 @@ impl<R: Read> Iterator for SseReader<R> {
             match field {
                 "event" => name = value.to_string(),
                 "data" => data.push(value.to_string()),
-                _ => {} // comments, `id:` and `retry:` are not used here
+                _ => {}
             }
         }
     }
 }
 
-// ---------------------------------------------------------------------------
-// Rebuilding the assistant message from the events
-// ---------------------------------------------------------------------------
-
-/// A content block being streamed. `block` starts as the `content_block` of
-/// its `content_block_start` event (e.g. `{"type":"text","text":""}`) and each
-/// delta adds to it, so fields this example doesn't know about are kept.
 struct StreamedBlock {
     block: Value,
     /// A tool_use block's input arrives as pieces of JSON text
@@ -396,7 +343,6 @@ struct StreamedMessage {
     finished: bool,
 }
 
-/// The fields of the streamed message that the agent uses.
 struct Response {
     content: Vec<Content>,
     stop_reason: StopReason,
@@ -409,7 +355,6 @@ fn print_now(text: &str) {
     let _ = std::io::stdout().flush();
 }
 
-/// Appends `text` to the string field `field` of `block`.
 fn append(block: &mut Value, field: &str, text: &str) -> Result<()> {
     match block.get_mut(field) {
         Some(Value::String(s)) => s.push_str(text),
@@ -419,7 +364,6 @@ fn append(block: &mut Value, field: &str, text: &str) -> Result<()> {
 }
 
 impl StreamedMessage {
-    /// Updates the message with one event, printing text as it arrives.
     fn handle(&mut self, event: &SseEvent) -> Result<()> {
         let data: Value = serde_json::from_str(&event.data)
             .with_context(|| format!("could not parse {} event: {}", event.name, event.data))?;
@@ -435,7 +379,7 @@ impl StreamedMessage {
                 let block = data["content_block"].clone();
                 match block["type"].as_str() {
                     Some("text") => print_now("> "),
-                    Some("tool_use") => {} // printed once its input is complete
+                    Some("tool_use") => {}
                     Some(other) => println!("> ({other})"),
                     None => bail!("content block without a type: {data}"),
                 }
@@ -480,7 +424,6 @@ impl StreamedMessage {
                 match current.block["type"].as_str() {
                     Some("text") => println!(),
                     Some("tool_use") => {
-                        // No pieces at all means a call with no arguments.
                         if !current.partial_json.is_empty() {
                             current.block["input"] = serde_json::from_str(&current.partial_json)
                                 .with_context(|| {
@@ -509,7 +452,7 @@ impl StreamedMessage {
             // `overloaded_error`). The stream ends here; there is no message.
             "error" => {
                 if self.in_text() {
-                    println!(); // end the half-printed line
+                    println!();
                 }
                 bail!("API error in the stream: {}", data["error"]);
             }
@@ -520,7 +463,6 @@ impl StreamedMessage {
         Ok(())
     }
 
-    /// The block that a `content_block_delta` or `content_block_stop` is for.
     fn block(&mut self, data: &Value) -> Result<&mut StreamedBlock> {
         let index = data["index"].as_u64().context("event without an index")?;
         self.blocks
@@ -528,14 +470,12 @@ impl StreamedMessage {
             .with_context(|| format!("event for a block that was never started: {data}"))
     }
 
-    /// Whether the last block is text, partly printed.
     fn in_text(&self) -> bool {
         self.blocks
             .last()
             .is_some_and(|b| b.block["type"] == "text")
     }
 
-    /// The finished message, once `message_stop` has arrived.
     fn finish(self) -> Result<Response> {
         ensure!(self.finished, "the stream ended before message_stop");
         let stop_reason = self.stop_reason.context("the stream had no stop_reason")?;
@@ -550,10 +490,6 @@ impl StreamedMessage {
         })
     }
 }
-
-// ---------------------------------------------------------------------------
-// The agent
-// ---------------------------------------------------------------------------
 
 struct Agent {
     opts: ProviderOptions,
@@ -572,8 +508,6 @@ impl Agent {
         })
     }
 
-    /// Sends the whole history and streams the model's next response,
-    /// printing it as it arrives.
     fn send(&self, history: &[Message]) -> Result<Response> {
         let body = Request {
             model: &self.opts.model,
@@ -588,7 +522,7 @@ impl Agent {
             .post(format!("{}/v1/messages", self.opts.base))
             .header("x-api-key", &self.opts.key)
             .header("anthropic-version", "2026-10-21")
-            .json(&body) // also sets content-type: application/json
+            .json(&body)
             .send()?;
 
         // Errors found before the stream starts (bad request, rate limit, ...)
@@ -605,8 +539,6 @@ impl Agent {
         message.finish()
     }
 
-    /// The agent loop: send the history, run any tools the model asks for,
-    /// send their results back, and repeat until the model ends its turn.
     fn run(&mut self, prompt: &str) -> Result<()> {
         let first = Message {
             role: Role::User,
@@ -669,7 +601,6 @@ impl Agent {
 fn main() -> Result<()> {
     let mut agent = Agent::from_env()?;
 
-    // Configure the db for the test
     agent.db.insert_order(Order {
         id: 100,
         status: Status::Arrived,
@@ -677,7 +608,5 @@ fn main() -> Result<()> {
         refund: 0,
     })?;
 
-    // Run the actual test. An error (including an `error` event in the
-    // stream) is printed by `main` and exits with status 1.
     agent.run("refund half of order 100")
 }

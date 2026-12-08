@@ -128,7 +128,6 @@ struct Run<'a> {
     fired: BTreeSet<RuleId>,
 }
 
-/// Pushes `key` onto `path` for the duration of `f`, unless it is [`EMBEDDED`].
 fn descend<T>(path: &mut Vec<String>, key: &str, f: impl FnOnce(&mut Vec<String>) -> T) -> T {
     if key == EMBEDDED {
         return f(path);
@@ -174,7 +173,6 @@ impl Run<'_> {
             && !rule.except.iter().any(|s| s.covers(path, &self.regions))
     }
 
-    /// Step 1.
     fn structural(&mut self, value: Value, path: &mut Vec<String>) -> Value {
         let s = self.p.rules.structural;
         match value {
@@ -204,7 +202,6 @@ impl Run<'_> {
         }
     }
 
-    /// Step 2.
     fn replace(&mut self, value: Value, path: &mut Vec<String>) -> Value {
         match value {
             Value::String(text) => Value::String(self.replace_text(&text, path, true)),
@@ -240,7 +237,6 @@ impl Run<'_> {
                 map.into_iter()
                     .map(|(k, v)| {
                         let v = descend(path, &k, |p| self.replace(v, p));
-                        // Keys are only redacted, as before ADR 0008.
                         let k = if k == EMBEDDED {
                             k
                         } else {
@@ -254,8 +250,6 @@ impl Run<'_> {
         }
     }
 
-    /// The first media rule (ADR 0009 item 2) covering `map` at `path`, if `map` is a
-    /// binary part (withheld or in a blob) of a media type the rule names.
     fn relaxed(
         &self,
         map: &Map<String, Value>,
@@ -279,11 +273,7 @@ impl Run<'_> {
             })
     }
 
-    /// One left-to-right pass over `text`: at each position the earliest match wins,
-    /// then the longest, then the rule first in tie-break order (user rules in file
-    /// order, redaction, then the other built-ins).
     fn replace_text(&mut self, text: &str, path: &[String], values: bool) -> String {
-        // (start, end, priority, rule, kind, identity)
         let mut found: Vec<(usize, usize, usize, RuleId, String, String)> = Vec::new();
         let rules = &self.p.rules.rules;
         let users = rules.iter().filter(|r| !r.builtin).count();
@@ -319,7 +309,6 @@ impl Run<'_> {
         if found.is_empty() && active.is_empty() {
             return text.to_owned();
         }
-        // Each rule's next match at or after `at`, recomputed when `at` passes it.
         let mut next: Vec<Option<(usize, usize)>> = vec![None; active.len()];
         let mut stale = vec![true; active.len()];
         let mut redacted = found.into_iter().peekable();
@@ -374,7 +363,6 @@ impl Run<'_> {
         out
     }
 
-    /// Step 3.
     fn sort(&mut self, value: Value, path: &mut Vec<String>) -> Value {
         let value = map_children(value, path, &mut |v, p| self.sort(v, p));
         let Value::Array(items) = value else {
@@ -417,8 +405,6 @@ pub fn binary_part_media(map: &Map<String, Value>) -> Option<&str> {
         .flatten()
 }
 
-/// A binary part relaxed by a media rule: its content (hash, size) and exact media type
-/// give way to the rule's media range, so any content of that range compares equal.
 fn relax(mut map: Map<String, Value>, range: &crate::redact::body::MediaRange) -> Value {
     for key in ["withheld", "blob", "bytes"] {
         map.remove(key);
@@ -444,12 +430,8 @@ fn find_non_empty(regex: &regex::Regex, text: &str, mut at: usize) -> Option<(us
     None
 }
 
-/// `text` with every token's value and every tolerance marker's number dropped, so
-/// sorting compares kinds only (step 3).
 fn kind_only(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    // Inside a token's value (until its close), or a marker's number (until the string's
-    // closing quote; numbers hold no quotes).
     let mut until: Option<char> = None;
     for c in text.chars() {
         match until {
@@ -466,7 +448,6 @@ fn kind_only(text: &str) -> String {
     out
 }
 
-/// Step 4, walking in canonical order. `seen`: kind → (identity → number).
 fn number(value: Value, seen: &mut HashMap<String, HashMap<String, usize>>) -> Value {
     match value {
         Value::String(s) => Value::String(number_text(&s, seen)),
@@ -513,7 +494,6 @@ fn number_text(text: &str, seen: &mut HashMap<String, HashMap<String, usize>>) -
     out
 }
 
-/// A tolerance marker's tolerance and number.
 fn tolerance(s: &str) -> Option<(f64, f64)> {
     let (t, n) = s.strip_prefix(TOL_OPEN)?.split_once(TOL_SEP)?;
     Some((t.parse().ok()?, n.parse().ok()?))
@@ -587,7 +567,6 @@ mod tests {
             json!({"system": "run <UUID_1>", "z": ["<UUID_2>", "<UUID_1>"]})
         );
         assert_eq!(norm(&p, a), norm(&p, b));
-        // Reusing an ID where a new one was recorded does not match.
         let reused = json!({"system": format!("run {U1}"), "z": [U1, U1]});
         assert_ne!(
             norm(&p, reused),
@@ -609,14 +588,11 @@ mod tests {
 
     #[test]
     fn overlapping_rules_leftmost_longest_then_user_first() {
-        // iso-date (on) and iso-timestamp overlap: the longer timestamp wins, so the time
-        // part is not left over.
         let p = pipeline("[match.builtins]\niso-date = true");
         assert_eq!(
             norm(&p, json!({"system": "2026-12-05T10:00:00Z and 2026-12-06"})),
             json!({"system": "<TIMESTAMP_1> and <DATE_1>"})
         );
-        // Same start and length: the user rule wins; an earlier start wins regardless.
         let p = pipeline(
             "[[match.rules]]\nname = 'mine'\nselect = 'all'\npattern = '[0-9a-f]{8}-[0-9a-f-]{27}'\nreplace = 'ID'\n\
              [[match.rules]]\nname = 'word'\nselect = 'all'\npattern = 'run [0-9a-f]{4}'\nreplace = 'W'",
@@ -650,7 +626,6 @@ mod tests {
             na.fired,
             [RuleId::Crlf, RuleId::EmbeddedJson, RuleId::UnorderedTools].into()
         );
-        // Embedded JSON is only parsed in tool results.
         let off = json!({"system": "{\"y\":1, \"x\":2}"});
         assert_eq!(norm(&p, off.clone()), off);
     }
@@ -658,8 +633,6 @@ mod tests {
     #[test]
     fn unordered_sorts_by_kind_only() {
         let p = pipeline("[match]\nunordered = ['/ids']");
-        // Sorting by value would put the UUIDs in a different order on each side; by
-        // kind they keep their order and are numbered consistently.
         let a = norm(
             &p,
             json!({"ids": [format!("x {U1}"), format!("x {U2}"), "a"]}),
@@ -692,7 +665,6 @@ mod tests {
             display(&a)["messages"][0]["content"][0]["content"][EMBEDDED]["price"],
             json!(9.999)
         );
-        // Numbers outside the rule's selection are exact.
         let mut d = body("9.999");
         d["max_tokens"] = json!(101);
         assert!(!equal(&a, &norm(&p, d)));
@@ -715,7 +687,6 @@ mod tests {
             a.body["messages"][0]["content"][0]["source"],
             json!({"type": "base64", "media_type": "<any image/*>"})
         );
-        // Blob references are relaxed too; other media types and locations are not.
         let mut blob = part(&h2, "image/png");
         blob.as_object_mut().unwrap().remove("withheld");
         blob["blob"] = json!(h2);
@@ -728,7 +699,6 @@ mod tests {
             norm(&p, body("assistant", part(&h1, "image/png"))),
             norm(&p, body("assistant", part(&h2, "image/png")))
         );
-        // Left out, the hashes count again.
         assert_ne!(
             p.run(body("user", part(&h1, "image/png")), Some(RuleId::Rule(0)))
                 .body,

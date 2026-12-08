@@ -68,22 +68,17 @@ pub fn classify(
     stream: Option<StreamOutcome>,
     error_type: Option<&str>,
 ) -> ErrorClass {
-    // The error type decides over how a stream ended, also when the client then closed
-    // it: the error is what the provider answered. It only combines with the status,
-    // the more severe winning, so a body can make the class stricter, never milder.
     if let Some(kind) = error_type {
         return status_class(status, None).max(error_type_class(kind));
     }
     status_class(status, stream)
 }
 
-/// The class of a status and, for a stream, how it ended, without any error type.
 fn status_class(status: u16, stream: Option<StreamOutcome>) -> ErrorClass {
     match (status, stream) {
         (_, Some(StreamOutcome::UpstreamError)) => ErrorClass::Transient,
         (401..=403, _) => ErrorClass::Account,
         (429 | 500..=599, _) => ErrorClass::Transient,
-        // A stream the client gave up on is kept, but is no proof of a good retry.
         (_, Some(StreamOutcome::ClientClosed)) => ErrorClass::Kept,
         (0..=399, _) => ErrorClass::Success,
         _ => ErrorClass::Kept,
@@ -191,7 +186,6 @@ pub struct Observed {
 
 #[derive(Debug)]
 struct Pending {
-    /// `None` for a request that never reached the provider and so is not in the take.
     id: Option<ExchangeId>,
     key: RetryKey,
     what: String,
@@ -203,7 +197,6 @@ pub struct ErrorTracker {
     pending: Vec<Pending>,
     account: Vec<String>,
     dropped: Vec<String>,
-    /// Errors kept as recorded (`expect_errors` in `test/begin`, ADR 0006 item 7).
     expected: Vec<ExpectedError>,
 }
 
@@ -230,9 +223,6 @@ impl ErrorTracker {
         }
     }
 
-    /// Whether the test expects `exchange`'s error: by its error type, however it
-    /// arrived, or by its status, except for an `error` event in a stream, which is named
-    /// by its type only.
     fn expects(&self, exchange: &Observed) -> bool {
         let in_stream = exchange.streamed && exchange.error_type.is_some();
         self.expected.iter().any(|e| match e {

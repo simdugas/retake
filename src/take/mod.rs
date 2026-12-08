@@ -82,9 +82,6 @@ impl TestOutcome {
 ///
 /// Shared takes (`_main.take`, `_session.take`) carry `run_exit`; per-test takes carry
 /// the test's `outcome` instead, since the command is still running when a test ends.
-/// ADR 0003 item 3 places `outcome: failed` in the header, but the header is written when
-/// the test begins, before its outcome is known; like `run_exit` (decision W1) it lives in
-/// the footer so no rewrite is needed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TakeFooter {
     /// Exit code of the wrapped command (ADR 0002 item 6). A command killed by a signal

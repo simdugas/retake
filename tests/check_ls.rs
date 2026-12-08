@@ -1,7 +1,3 @@
-//! `retake check` and `retake ls` (ADR 0010 items 6–7) on the committed examples and on
-//! deliberately broken takes, through the real binary. Every `--json` output is
-//! validated against its schema (ADR 0012 item 2).
-
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -29,7 +25,6 @@ fn stdout(out: &Output) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// Parses `--json` output and validates it against `validator`.
 fn json_output(out: &Output, validator: &jsonschema::Validator) -> Value {
     let value: Value = serde_json::from_slice(&out.stdout).expect("JSON on stdout");
     let found = retake::schema::violations(validator, &value);
@@ -65,7 +60,6 @@ fn current() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// The `.take` files under `dir`, recursively, as `retake check` counts them.
 fn takes_under(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -79,11 +73,6 @@ fn takes_under(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Each example's takes directory (`examples/<name>/takes`, else `examples/<name>`) with
-/// the example's own directory, which `retake` runs from so that the example's
-/// `retake.toml`, if any, applies. Examples with no take on disk yet (recorded later by
-/// a maintainer) are left out. A takes directory keeps its blobs in its own `_blobs/`,
-/// so a check of `examples` as a whole would not find them.
 fn example_takes_dirs() -> Vec<(PathBuf, &'static str)> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(root().join("examples")).unwrap() {
@@ -112,7 +101,6 @@ fn check_passes_on_the_committed_examples() {
         assert!(names.iter().any(|n| *n == expected), "{names:?}");
     }
     for (example, takes) in &dirs {
-        // `_resource.take` (a local, ignored file) is checked but not counted.
         let count = takes_under(&example.join(takes))
             .iter()
             .filter(|p| !p.ends_with("_resource.take"))
@@ -145,12 +133,10 @@ fn check_reports_broken_takes() {
         header("_main", current()),
         exchange(0, "hi", "yo")
     );
-    // A status that is not a number, an unknown record type, no footer.
     let broken = good.replace("\"status\":200", "\"status\":\"200\"")
         + "{\"type\":\"lease\",\"exchange\":0}\n";
     write(&takes, "a/broken.take", &broken);
     write(&takes, "a/broken.take.partial", "");
-    // A secret the current patterns catch, in an otherwise fine take.
     let key = format!("sk-ant-api03-{}", "A".repeat(90));
     let leak = format!("{good}{{\"type\":\"footer\",\"run_exit\":0}}\n")
         .replace("\"yo\"", &format!("\"{key}\""));
@@ -333,7 +319,6 @@ fn ls_lists_the_committed_examples() {
     assert_eq!(out.status.code(), Some(0));
     let listing = json_output(&out, retake::schema::ls_v1());
     let takes = listing["takes"].as_array().unwrap();
-    // `retake ls` leaves out `_resource.take`, the local worklist of `retake reap`.
     let on_disk = takes_under(&root().join("examples"))
         .iter()
         .filter(|p| !p.ends_with("_resource.take"))
@@ -344,7 +329,6 @@ fn ls_lists_the_committed_examples() {
         .find(|t| t["path"] == "refund_stream/_main.take")
         .unwrap();
     assert_eq!(streamed["run_exit"], 0);
-    // Null for takes recorded before Retake wrote its version.
     assert!(
         streamed["retake_version"].is_null() || streamed["retake_version"].is_string(),
         "{streamed}"
@@ -385,7 +369,6 @@ fn ls_shows_outcomes_staleness_and_unreadable_takes() {
         "{\"type\":\"header\",\"format\":7}\n",
     );
 
-    // Everything readable is listed; the unreadable take makes it exit 1.
     let out = run(retake(dir.path()).args(["ls", "--takes-dir", "takes"]));
     assert_eq!(out.status.code(), Some(1));
     assert!(
@@ -455,7 +438,6 @@ fn check_enforces_exchange_ordering_and_dropped_references() {
     let head = header("_main", current());
     let ex = exchange(0, "hi", "yo");
     let (request, response) = ex.trim_end().split_once('\n').unwrap();
-    // Response before its request: the reader accepts it, check does not.
     write(
         &takes,
         "a/swapped.take",
@@ -503,7 +485,6 @@ fn check_enforces_exchange_ordering_and_dropped_references() {
     );
 }
 
-/// A stream exchange whose events end with an `error` event of `kind`.
 fn error_stream(n: usize, kind: &str) -> String {
     let request = json!({"type": "request", "exchange": n, "provider": "anthropic",
         "method": "POST", "path": "/v1/messages", "headers": [],
@@ -518,9 +499,6 @@ fn error_stream(n: usize, kind: &str) -> String {
     format!("{request}\n{response}\n{start}\n{error}\n{end}\n")
 }
 
-/// ADR 0003 item 4 (decision IE5): takes recorded before in-band errors were classified
-/// may hold a transient or account `error` event; `retake check` warns about them, never
-/// fails, and stays quiet about kept request errors and dropped exchanges.
 #[test]
 fn check_warns_about_error_events_that_recording_now_refuses() {
     let dir = tempfile::tempdir().unwrap();
@@ -568,7 +546,6 @@ fn check_warns_about_error_events_that_recording_now_refuses() {
     assert_eq!(report["warnings"], 2);
 }
 
-/// A non-streamed exchange answered with `status` and an error body of `kind`.
 fn error_body(n: usize, status: u16, kind: &str) -> String {
     let request = json!({"type": "request", "exchange": n, "provider": "anthropic",
         "method": "POST", "path": "/v1/messages", "headers": [],
@@ -578,11 +555,6 @@ fn error_body(n: usize, status: u16, kind: &str) -> String {
     format!("{request}\n{response}\n")
 }
 
-/// ADR 0003 item 4: takes recorded before non-streamed error bodies were classified by
-/// their `error.type` may hold one that makes the exchange transient or account where its
-/// status alone did not; `retake check` warns about them, never fails, and stays quiet
-/// when the status already decided, about kept request errors, and about dropped
-/// exchanges.
 #[test]
 fn check_warns_about_error_bodies_that_recording_now_refuses() {
     let dir = tempfile::tempdir().unwrap();

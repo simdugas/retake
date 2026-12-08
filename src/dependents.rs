@@ -84,7 +84,6 @@ pub fn session_ids(take: &Take) -> BTreeSet<String> {
             ResponseBody::Withheld(_) => {}
         }
     }
-    // ADR 0007 item 12: resource IDs count whatever their shape.
     ids.extend(take.resources.iter().map(|r| r.id.clone()));
     ids
 }
@@ -188,7 +187,6 @@ pub fn find(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Found> {
     Ok(found)
 }
 
-/// Every `*.take` under `dir`, at any depth.
 fn takes(dir: &Path, out: &mut Vec<PathBuf>) -> anyhow::Result<()> {
     let entries = std::fs::read_dir(dir)
         .map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))?;

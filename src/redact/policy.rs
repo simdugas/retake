@@ -106,7 +106,6 @@ impl Policy {
         placeholders: &mut Placeholders,
         unscanned: &mut Vec<UnscannedPart>,
     ) -> StoredRequest {
-        // Redacted in this order, so placeholders are numbered path first.
         let path = self.text(&request.path, placeholders);
         let query = request.query.as_ref().map(|q| self.text(q, placeholders));
         let mut headers = self.headers(&request.headers, placeholders);
@@ -155,8 +154,6 @@ impl Policy {
     }
 }
 
-/// `scheme://user:password@` in a URL: the userinfo runs to the last `@` before the
-/// path, query, fragment or the end of the URL.
 static USERINFO: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/?#]*@").expect("valid regex"));
 

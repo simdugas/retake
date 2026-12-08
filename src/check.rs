@@ -34,7 +34,6 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
-/// Schema violations reported per take before the rest are counted.
 const MAX_SCHEMA_FINDINGS: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -116,7 +115,6 @@ pub fn run(dir: &Path, policy: &Arc<Policy>, fail_on_stale: bool) -> anyhow::Res
         check_take(take, policy, &BlobDir::within(dir, take), &mut findings);
     }
     for partial in &partials {
-        // Decision D4: a refused recording says so in its header.
         let message = match crate::take::jsonl::refused(partial) {
             Ok(Some(why)) => format!(
                 "leftover .partial file of a refused recording ({why}), kept for debugging; \
@@ -152,8 +150,6 @@ pub fn run(dir: &Path, policy: &Arc<Policy>, fail_on_stale: bool) -> anyhow::Res
     Ok(Report {
         version: 1,
         takes_dir: display(dir),
-        // `_resource.take` (the reap worklist) is validated like a take but, as in
-        // `retake ls`, not counted as one.
         takes: takes.iter().filter(|t| !is_resource_take(t)).count(),
         partials: partials.len(),
         errors,
@@ -170,7 +166,6 @@ fn is_resource_take(path: &Path) -> bool {
         .is_some_and(|n| n == crate::resource::RESOURCE_TAKE)
 }
 
-/// Collects the findings for one take.
 fn check_take(path: &Path, policy: &Arc<Policy>, blobs: &BlobDir, findings: &mut Vec<Finding>) {
     let mut add = |line, severity, kind, message: String| {
         findings.push(Finding {
@@ -190,11 +185,9 @@ fn check_take(path: &Path, policy: &Arc<Policy>, blobs: &BlobDir, findings: &mut
         return add(None, Severity::Error, "unreadable", msg);
     }
 
-    // ADR 0005: the current patterns, over the raw bytes, whatever else is wrong.
     match crate::redact::scan::scan(&policy.patterns, bytes.as_slice()) {
         Ok(found) => {
             for secret in found {
-                // `line 3: anthropic-api-key`
                 let (line, name) = match secret.split_once(": ") {
                     Some((at, name)) => match at.strip_prefix("line ").map(str::parse) {
                         Some(Ok(n)) => (Some(n), name.to_owned()),
@@ -227,7 +220,6 @@ fn check_take(path: &Path, policy: &Arc<Policy>, blobs: &BlobDir, findings: &mut
         }
         return;
     }
-    // Blobs are checked below, each reported on its own.
     let take = match jsonl::parse_bytes(&bytes, None) {
         Ok(t) => t,
         Err(e) => return add(None, Severity::Error, "structure", format!("{e:#}")),
@@ -261,7 +253,6 @@ fn check_take(path: &Path, policy: &Arc<Policy>, blobs: &BlobDir, findings: &mut
         );
         add(None, warn, "unfinished_stream", msg);
     }
-    // ADR 0003 item 4 (decision IE5): recorded before in-band errors were classified.
     for (line, exchange, kind, class) in error_events(&bytes) {
         let article = if kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
             "an"
@@ -275,7 +266,6 @@ fn check_take(path: &Path, policy: &Arc<Policy>, blobs: &BlobDir, findings: &mut
         );
         add(Some(line), warn, "error_event", msg);
     }
-    // ADR 0003 item 4: recorded before non-streamed error bodies were classified.
     for (line, exchange, status, kind, class, by_status) in error_bodies(&bytes) {
         let msg = format!(
             "exchange {exchange} has a {status} response with error type {kind}, {} (by its \
@@ -303,8 +293,6 @@ fn check_take(path: &Path, policy: &Arc<Policy>, blobs: &BlobDir, findings: &mut
     }
 }
 
-/// Checks every line on its own: JSON, the format, the schema. Returns whether the take
-/// can be read as a whole.
 fn lines_ok(
     bytes: &[u8],
     add: &mut impl FnMut(Option<usize>, Severity, &'static str, String),
@@ -327,7 +315,6 @@ fn lines_ok(
             }
         };
         if validator.is_none() {
-            // The first record decides the format, and with it the schema (ADR 0012).
             let found = value.get("format").and_then(Value::as_u64);
             let by = value.get("retake_version").and_then(Value::as_str);
             let format = found.map_or(format::CURRENT, |f| u32::try_from(f).unwrap_or(u32::MAX));
@@ -363,8 +350,6 @@ fn lines_ok(
     ok
 }
 
-/// The records of a take that `exchange` names and that are not dropped, as (line,
-/// exchange, record). Lines are already known to be valid records.
 fn kept_records(bytes: &[u8]) -> Vec<(usize, u64, Value)> {
     let records: Vec<(usize, Value)> = bytes
         .split(|b| *b == b'\n')
@@ -387,9 +372,6 @@ fn kept_records(bytes: &[u8]) -> Vec<(usize, u64, Value)> {
         .collect()
 }
 
-/// The non-streamed error responses of exchanges not dropped whose body's error type
-/// makes recording refuse or drop them (account and transient errors) where their status
-/// alone did not, as (line, exchange, status, error type, class, class by status).
 fn error_bodies(bytes: &[u8]) -> Vec<(usize, u64, u16, String, ErrorClass, ErrorClass)> {
     use crate::errors::{body_error, classify};
     let mut found = Vec::new();
@@ -418,8 +400,6 @@ fn error_bodies(bytes: &[u8]) -> Vec<(usize, u64, u16, String, ErrorClass, Error
     found
 }
 
-/// The `error` events of exchanges not dropped whose type recording refuses or drops
-/// (account and transient errors), as (line, exchange, error type, class).
 fn error_events(bytes: &[u8]) -> Vec<(usize, u64, String, &'static str)> {
     use crate::errors::{error_type_class, stream_error};
     let mut found = Vec::new();
@@ -445,10 +425,6 @@ fn error_events(bytes: &[u8]) -> Vec<(usize, u64, String, &'static str)> {
     found
 }
 
-/// ADR 0012 item 5: a `response` follows its exchange's `request`, and a `dropped`
-/// record's `exchange` and `retried_by` name exchanges that exist (have a request
-/// somewhere in the take). The reader tolerates other orders; `retake check` does not.
-/// Returns (line, problem) pairs. Lines are already known to be valid records.
 fn exchange_references(bytes: &[u8]) -> Vec<(usize, String)> {
     let records: Vec<(usize, Value)> = bytes
         .split(|b| *b == b'\n')
@@ -502,8 +478,6 @@ fn exchange_references(bytes: &[u8]) -> Vec<(usize, String)> {
     problems
 }
 
-/// ADR 0009 item 5: every blob a take refers to exists under `_blobs/` and matches its
-/// hash. Dropped exchanges are not checked: replay never reads them.
 fn check_blobs(blobs: &BlobDir, take: &Take) -> Vec<String> {
     let mut refs = BTreeSet::new();
     for exchange in &take.exchanges {

@@ -86,7 +86,6 @@ impl RecordContext {
         self.report_drop_error(result);
     }
 
-    /// [`RecordContext::track`] for synchronous callers.
     fn track_sync(&self, observed: Observed) {
         let retry = observed.id;
         let drops = self.observe(observed);
@@ -158,18 +157,13 @@ pub struct StreamRecorder {
     started: Instant,
     parser: SseParser,
     stage: Box<dyn EventStage>,
-    /// `stream_end` was written, or writing failed: nothing more to do.
     done: bool,
     writes: Arc<Writes>,
-    /// The write in progress ends the stream with this outcome.
     ending: Option<StreamOutcome>,
-    /// The type of the stream's `error` event, the worst if several (ADR 0003 item 4).
     error_type: Option<String>,
-    /// Dropped after `Drop` has written.
     _live: Live,
 }
 
-/// Counts a recorder in [`ProxyState::recorders`] while it exists.
 struct Live(Arc<ProxyState>);
 
 impl Live {
@@ -185,7 +179,6 @@ impl Drop for Live {
     }
 }
 
-/// The state of a recorder's write on the blocking pool.
 #[derive(Default)]
 struct Writes {
     slot: std::sync::Mutex<WriteSlot>,
@@ -195,7 +188,6 @@ struct Writes {
 #[derive(Default)]
 struct WriteSlot {
     running: bool,
-    /// The result of the last write, until someone takes it.
     result: Option<anyhow::Result<()>>,
 }
 
@@ -204,8 +196,6 @@ impl Writes {
         self.slot.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Waits until no write is running; returns the last write's result if nobody
-    /// took it yet.
     fn wait(&self) -> Option<anyhow::Result<()>> {
         let mut slot = self.slot();
         while slot.running {
@@ -215,9 +205,6 @@ impl Writes {
     }
 }
 
-/// Hands a write's result to its [`Writes`] when dropped: after the write ran, or
-/// without it if it panicked or the blocking pool dropped it unrun (runtime shutdown),
-/// so that nobody waits for it forever.
 struct Landing(Arc<Writes>, Option<anyhow::Result<()>>);
 
 impl Drop for Landing {
@@ -307,18 +294,15 @@ impl StreamRecorder {
         self.check(result);
     }
 
-    /// Runs `f` on the take writer on the blocking pool. If this future is dropped
-    /// first, `f` still runs, and `Drop` takes its result.
     async fn write(&mut self, f: impl TakeWrite) -> anyhow::Result<()> {
         self.writes.slot().running = true;
-        // Moved into the task, so it lands even if the task is dropped unrun.
         let landing = Landing(Arc::clone(&self.writes), None);
         let writer = Arc::clone(&self.ctx.writer);
         let task = tokio::task::spawn_blocking(move || {
             let mut landing = landing;
             landing.1 = Some(write_now(&writer, f));
         });
-        let _ = task.await; // a panic lands as an error
+        let _ = task.await;
         self.writes
             .wait()
             .unwrap_or_else(|| Err(anyhow::anyhow!("the write's result was lost")))
@@ -336,7 +320,6 @@ impl StreamRecorder {
         }
     }
 
-    /// The writes that end the stream, or `None` if there is nothing left to do.
     fn prepare_end(&mut self, outcome: StreamOutcome) -> Option<impl TakeWrite> {
         if self.done {
             return None;
@@ -361,8 +344,6 @@ impl StreamRecorder {
         })
     }
 
-    /// Counts the ended stream; returns what the error tracker must be told, if errors
-    /// are tracked.
     fn finish(&mut self, result: anyhow::Result<()>, outcome: StreamOutcome) -> Option<Observed> {
         if !self.check(result) {
             return None;
@@ -391,7 +372,6 @@ impl StreamRecorder {
         })
     }
 
-    /// Reports a write error once and stops recording. Returns whether `result` is `Ok`.
     fn check<T>(&mut self, result: anyhow::Result<T>) -> bool {
         match result {
             Ok(_) => true,
@@ -405,16 +385,10 @@ impl StreamRecorder {
 }
 
 impl Drop for StreamRecorder {
-    /// The response body was dropped before the stream ended: the client went away (or
-    /// the proxy is shutting down). Runs inside the async runtime, so it writes
-    /// synchronously; it is one short append.
     fn drop(&mut self) {
         if self.ctx.state.abandoned.load(Ordering::SeqCst) {
             return;
         }
-        // A write may still be queued, its future dropped with the body: it holds events
-        // (perhaps ones the client already has) or the stream's end. Wait for it, so the
-        // end is written after it; this blocks for one write at most.
         if let Some(result) = self.writes.wait() {
             match self.ending.take() {
                 Some(outcome) => {
@@ -489,7 +463,6 @@ pub async fn with_writer<T: Send + 'static>(
         .unwrap_or_else(|e| Err(anyhow::anyhow!("take writer panicked: {e}")))
 }
 
-/// Runs `f` on the take writer, on this thread.
 fn write_now<T>(
     writer: &SharedWriter,
     f: impl FnOnce(&mut dyn TakeWriter) -> anyhow::Result<T>,
@@ -506,8 +479,6 @@ fn write_now<T>(
 /// The smallest speed-up factor `--pacing` accepts: a thousand times slower than recorded.
 pub const MIN_SPEEDUP: f64 = 0.001;
 
-/// The longest [`Pacing::delay`]: a year, far beyond any test, and small enough to add to
-/// an instant.
 const MAX_DELAY: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 /// How fast replay serves a recorded stream's events (ADR 0004 item 4).
@@ -656,8 +627,6 @@ mod tests {
         assert_eq!(Pacing::Realtime.delay(d), d);
         assert_eq!(Pacing::Speedup(4.0).delay(d), Duration::from_millis(200));
         assert_eq!(Pacing::Speedup(0.5).delay(d), Duration::from_millis(1600));
-        // A take's offsets are input too: no factor or offset makes the delay panic, and
-        // it stays small enough to add to the response's start.
         let huge = Duration::from_millis(u64::MAX);
         for p in [
             Pacing::Realtime,
@@ -672,8 +641,6 @@ mod tests {
         }
     }
 
-    /// `--pacing` refuses factors so small that the delays overflow (`1e-28` panicked
-    /// replay's connection task).
     #[test]
     fn pacing_refuses_tiny_factors() {
         for tiny in ["1e-28", "0.0001x", "5e-324"] {
@@ -694,8 +661,6 @@ mod tests {
         }
     }
 
-    /// The contract a hold-back stage (e.g. redaction) relies on: what it holds comes
-    /// out, in order, by `finish`.
     #[test]
     fn stages_may_hold_events_back() {
         let ev = |n: u64| StreamEvent {
@@ -785,10 +750,6 @@ mod tests {
         assert!(result.is_err(), "interrupted streams break off");
     }
 
-    /// The client has stopped reading while the last recorded events are still on
-    /// their way (the connection holds only 4 KiB). They must all reach it when it
-    /// reads again, and only then must the connection break: the break may not
-    /// overtake the events (ADR 0004 item 6).
     #[tokio::test]
     async fn interrupted_replay_delivers_every_event_to_a_client_that_lags() {
         let events: Vec<StreamEvent> = (0..64)
@@ -833,8 +794,6 @@ mod tests {
                 .write_all(b"GET / HTTP/1.1\r\nhost: retake\r\n\r\n")
                 .await
                 .unwrap();
-            // Let the replay run ahead of the client: it reaches the end of the
-            // recorded stream while most of it is still waiting to be written.
             tokio::time::sleep(Duration::from_millis(100)).await;
             let mut raw = Vec::new();
             let _ = client.read_to_end(&mut raw).await;
@@ -850,8 +809,6 @@ mod tests {
         }
     }
 
-    /// A recorder writing a real JSONL take at `dir/_main.take` (with its redacting
-    /// stage), and the path of the file being written.
     fn jsonl_recorder_context(dir: &std::path::Path) -> (RecordContext, std::path::PathBuf) {
         use crate::control::{Kind, Sink, Takes};
         use crate::take::{TakeHeader, TakeStore, jsonl::JsonlTakeStore};
@@ -891,10 +848,6 @@ mod tests {
         (ctx, dir.join("_main.take.partial"))
     }
 
-    /// Records `first` (written at once), then queues `last(recorder)` behind a busy
-    /// one-thread blocking pool, as on a loaded machine, and drops it there: the client
-    /// went away and the body holding the recorder is dropped. Returns the event names
-    /// and `stream_end` outcomes in the take.
     fn drop_while_queued<F, Fut>(first: &'static [u8], last: F) -> (Vec<String>, Vec<String>)
     where
         F: FnOnce(StreamRecorder) -> Fut,
@@ -911,7 +864,6 @@ mod tests {
             let mut recorder = begin(ctx).await;
             recorder.chunk(first).await;
 
-            // Occupy the only blocking thread, so the next write waits in the queue.
             let (started_tx, started_rx) = std::sync::mpsc::channel();
             let (gate_tx, gate_rx) = std::sync::mpsc::channel::<()>();
             let busy = tokio::task::spawn_blocking(move || {
@@ -922,8 +874,6 @@ mod tests {
             let mut queued = Box::pin(last(recorder));
             let timeout = tokio::time::timeout(Duration::from_millis(20), &mut queued);
             assert!(timeout.await.is_err(), "the write is queued");
-            // Free the blocking thread a little later, from elsewhere: dropping the
-            // recorder may wait for its queued write.
             let opener = std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(100));
                 gate_tx.send(()).unwrap();
@@ -931,7 +881,6 @@ mod tests {
             drop(queued);
             opener.join().unwrap();
             busy.await.unwrap();
-            // Let anything still queued run.
             tokio::task::spawn_blocking(|| ()).await.unwrap();
         });
 
@@ -952,7 +901,6 @@ mod tests {
             .unwrap()
     }
 
-    /// The event names and `stream_end` outcomes in the take being written at `partial`.
     fn take_events_and_ends(partial: &std::path::Path) -> (Vec<String>, Vec<String>) {
         let text = std::fs::read_to_string(partial).unwrap();
         eprintln!("{text}");
@@ -972,14 +920,10 @@ mod tests {
 
     const START: &[u8] = b"event: message_start\ndata: {\"type\":\"message_start\"}\n\n";
 
-    /// A text delta, which the redacting stage holds back, and an error event behind it.
     const DELTA_AND_ERROR: &[u8] = b"event: content_block_delta\ndata: {\"type\":\
         \"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\
         \"text\":\"Let me\"}}\n\nevent: error\ndata: {\"type\":\"error\"}\n\n";
 
-    /// The provider ended the stream, and the client went away while that end (with the
-    /// events the redacting stage held back) waited to be written: everything is
-    /// written, and the stream ends as the provider ended it (ADR 0004 item 6).
     #[test]
     fn a_recorder_dropped_while_its_end_is_queued_still_records_every_event() {
         let (events, ends) = drop_while_queued(START, |mut recorder| async move {
@@ -990,8 +934,6 @@ mod tests {
         assert_eq!(ends, ["complete"]);
     }
 
-    /// The client went away while events were waiting to be written: they are written,
-    /// then the stream ends as closed by the client.
     #[test]
     fn a_recorder_dropped_while_events_are_queued_still_records_them() {
         let (events, ends) = drop_while_queued(START, |mut recorder| async move {
@@ -1006,10 +948,6 @@ mod tests {
         assert_eq!(ends, ["client_closed"]);
     }
 
-    /// The proxy's server can finish before a connection drops its last response body,
-    /// and the recorder in it (axum drops the connection after reporting it closed).
-    /// Stopping the proxy waits for the recorder, so its end reaches the take before
-    /// the take is closed.
     #[tokio::test(flavor = "multi_thread")]
     async fn stopping_the_proxy_waits_for_recorders_to_end_their_streams() {
         let dir = tempfile::tempdir().unwrap();
@@ -1022,7 +960,7 @@ mod tests {
         let mut stop = tokio::spawn(proxy.stop());
         let early = tokio::time::timeout(Duration::from_millis(100), &mut stop).await;
         assert!(early.is_err(), "stopping waits for the recorder");
-        drop(recorder); // the client went away; the body is dropped late
+        drop(recorder);
         tokio::time::timeout(Duration::from_secs(5), stop)
             .await
             .unwrap()

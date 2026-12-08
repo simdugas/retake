@@ -151,7 +151,6 @@ fn stash_creates_a_take_and_skips_what_it_has() {
     assert_eq!(lines[0]["test_id"], RESOURCE_TEST_ID);
     assert_eq!(lines[1]["type"], "resource");
     assert_eq!(lines[1]["take"], "t.py/test_a.take");
-    // A normal take as far as the reader goes: header, records, no footer.
     let take = crate::take::jsonl::parse_bytes(text.as_bytes(), None).unwrap();
     assert_eq!(take.resources, [r.clone()]);
     assert!(take.footer.is_none());
@@ -201,7 +200,6 @@ fn superseded_takes_hand_over_what_the_new_take_does_not_name() {
         0
     );
 
-    // A refused `.partial`: what is worth keeping, labelled with its take.
     assert_eq!(stash_take(&new, &file).unwrap(), 1);
     let (_, stashed) = read(&file).unwrap();
     assert_eq!(stashed[1].action, Action::Deleted);

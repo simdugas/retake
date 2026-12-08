@@ -46,7 +46,6 @@ pub fn resolve(takes_dir: &Path, args: &[String]) -> anyhow::Result<Vec<Result<T
             .map(|p| Ok(under(p)))
             .collect());
     }
-    // Test IDs are looked up in the headers, read once and only if needed.
     let mut ids: Option<Vec<(PathBuf, String)>> = None;
     let mut targets = Vec::new();
     for arg in args {
@@ -84,7 +83,6 @@ pub fn resolve(takes_dir: &Path, args: &[String]) -> anyhow::Result<Vec<Result<T
     Ok(targets)
 }
 
-/// Every take under `dir` with the test ID in its header; unreadable headers are skipped.
 fn test_ids(dir: &Path) -> anyhow::Result<Vec<(PathBuf, String)>> {
     Ok(crate::ls::paths(dir)?
         .into_iter()
@@ -102,14 +100,11 @@ fn test_ids(dir: &Path) -> anyhow::Result<Vec<(PathBuf, String)>> {
 /// reason, when the take cannot be read or does not parse.
 pub fn load(target: &Target, now: SystemTime) -> anyhow::Result<TakeView> {
     let bytes = std::fs::read(&target.path)?;
-    // Blobs are not read: the view shows references only (ADR 0009 item 5's check is
-    // `retake check`'s).
     let take = jsonl::parse_bytes(&bytes, None)?;
     let records: Vec<Value> = bytes
         .split(|&b| b == b'\n')
         .map(<[u8]>::trim_ascii)
         .filter(|l| !l.is_empty())
-        // A cut-off last line of an incomplete take, which the parser dropped too.
         .filter_map(|l| serde_json::from_slice(l).ok())
         .collect();
     let summary = crate::ls::entry(target.label.clone(), &take, now);
@@ -123,8 +118,6 @@ pub fn load(target: &Target, now: SystemTime) -> anyhow::Result<TakeView> {
     ))
 }
 
-/// How the take at `path` relates to the `_session.take` of its takes directory: the
-/// nearest ancestor of its directory holding one, as for `_blobs/`.
 fn session(path: &Path, take: &Take) -> Option<Session> {
     let parent = path.parent()?;
     let read = |p: &Path| {
@@ -159,8 +152,6 @@ fn session(path: &Path, take: &Take) -> Option<Session> {
     (!used.is_empty()).then(|| Session::Uses(used.into_iter().collect()))
 }
 
-/// The exchange numbers of `view`, for messages: `exchanges 0-3`, `exchange 0`, `no
-/// exchanges`.
 pub fn exchange_numbers(view: &TakeView) -> String {
     let numbers: Vec<usize> = view.exchanges.iter().map(|e| e.index).collect();
     match numbers.as_slice() {

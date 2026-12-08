@@ -1,7 +1,3 @@
-//! End-to-end tests of redaction (ADR 0005) through the real `retake` binary.
-//!
-//! The upstream is a small scripted SSE server (as in `tests/stream.rs`); the wrapped
-//! command is `curl`. Nothing here contacts the internet.
 #![cfg(unix)]
 
 use retake::sse::{SseEvent, SseParser};
@@ -14,7 +10,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 
-/// The secret the model "leaks". Its random tail is what must never reach disk.
 const SECRET: &str = "sk-ant-api03-Zq7XwV3kLmN9pR2tY8uB4cD6eF1gH5jK0aS-_QwErTy";
 const PLACEHOLDER: &str = "<redacted:anthropic-api-key:1>";
 
@@ -128,7 +123,6 @@ fn message(steps: Vec<Step>) -> Vec<Step> {
     all
 }
 
-/// Splits `s` at byte offsets.
 fn split(s: &str, at: &[usize]) -> Vec<String> {
     let mut out = Vec::new();
     let mut last = 0;
@@ -156,8 +150,6 @@ fn retake() -> Command {
     cmd
 }
 
-/// A curl call that streams `/v1/messages` with `prompt` in the request, saving the
-/// response to `out`.
 fn post(prompt: &str, out: &Path) -> String {
     let body = json!({"model": "m", "max_tokens": 10, "stream": true,
                       "messages": [{"role": "user", "content": prompt}]});
@@ -193,14 +185,11 @@ fn replay(takes: &Path, script: &str) -> Output {
         .args(["--", "sh", "-c", script]))
 }
 
-/// Every fragment of the secret's random part, long enough to be unmistakable.
 fn fragments() -> Vec<&'static str> {
     let tail = &SECRET["sk-ant-api03-".len()..];
     (0..=tail.len() - 8).map(|i| &tail[i..i + 8]).collect()
 }
 
-/// Asserts no file under `dir` (`.partial` files included) holds any fragment of the
-/// secret.
 fn assert_no_secret_under(dir: &Path) {
     let mut stack = vec![dir.to_owned()];
     let mut files = 0;
@@ -233,7 +222,6 @@ fn take_lines(takes: &Path) -> Vec<Value> {
         .collect()
 }
 
-/// The streamed strings of `field` in the take's event records, in order.
 fn recorded_pieces(lines: &[Value], field: &str) -> Vec<String> {
     lines
         .iter()
@@ -242,7 +230,6 @@ fn recorded_pieces(lines: &[Value], field: &str) -> Vec<String> {
         .collect()
 }
 
-/// What a client reassembles from an SSE body: the streamed strings of `field`.
 fn client_text(path: &Path, field: &str) -> String {
     let mut parser = SseParser::new();
     let mut events = Vec::new();
@@ -255,8 +242,6 @@ fn client_text(path: &Path, field: &str) -> String {
         .collect()
 }
 
-/// Records `steps` with `prompt` in the request, checks the disk, then replays the same
-/// request (real secret included) and returns (take lines, replayed client file).
 async fn round_trip(prompt: &str, steps: Vec<Step>) -> (Vec<Value>, PathBuf, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let takes = dir.path().join("takes");
@@ -357,8 +342,6 @@ async fn same_secret_twice_gets_the_same_placeholder() {
     );
 }
 
-/// The client gets each event as it arrives, though the take holds deltas back; nothing
-/// of the secret is on disk while the stream waits mid-secret.
 #[tokio::test(flavor = "multi_thread")]
 async fn holding_back_does_not_delay_the_client_or_leak_to_the_partial() {
     let dir = tempfile::tempdir().unwrap();
@@ -397,8 +380,6 @@ async fn holding_back_does_not_delay_the_client_or_leak_to_the_partial() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
-    // The upstream is waiting mid-secret: the client already has the first half, the
-    // take has the events before it but not the held delta.
     let partial = std::fs::read_to_string(takes.join("_main.take.partial")).unwrap();
     assert!(partial.contains("content_block_start"), "{partial}");
     assert!(!partial.contains("Zq7XwV3k"), "{partial}");
@@ -444,7 +425,6 @@ async fn user_patterns_from_retake_toml() {
     assert!(!text.contains("123456"), "{text}");
     assert!(text.contains("<redacted:employee-id:1>"), "{text}");
 
-    // An unbounded pattern is refused at load, before anything runs.
     std::fs::write(
         &config,
         "[[redact.patterns]]\nname = \"x\"\nregex = 'tok_\\w+'\n",
@@ -460,9 +440,6 @@ async fn user_patterns_from_retake_toml() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("max_len"));
 }
 
-/// A request carrying a base64 image, answered by a PNG: withheld by default (replay
-/// matches the request by hash, answers 502 `retake_withheld` and fails the run), stored with
-/// `--allow-unscanned image/*` (replay serves the bytes; the footer lists both parts).
 #[tokio::test(flavor = "multi_thread")]
 async fn unscannable_content_is_withheld_unless_allowed() {
     use wiremock::matchers::method;
@@ -525,7 +502,6 @@ async fn unscannable_content_is_withheld_unless_allowed() {
                 assert_eq!(status(&rep), "502");
                 let err: Value = serde_json::from_slice(&replayed).unwrap();
                 assert_eq!(err["error"]["type"], "retake_withheld");
-                // The command succeeded, but replaying a withheld response fails the run.
                 assert_eq!(out.status.code(), Some(1));
                 let stderr = String::from_utf8_lossy(&out.stderr);
                 assert!(
