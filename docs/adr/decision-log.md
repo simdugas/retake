@@ -376,3 +376,10 @@ Planning only: nothing is published until the owner says so.
 | MC4 | Short `resource` IDs | IDs under 8 characters do not make dependents; an empty ID matched every request | Accepted → ADR 0007 #12 |
 | MC5 | `--inflight-timeout` bound | At most a day (86400 s); `hello`'s `inflight_timeout_ms` saturates instead of wrapping | Accepted → ADR 0006 #11 |
 | MC6 | An `end` cut off by the proxy stopping | Reported as unfinished and fails the run, like a test that never ended | Accepted → ADR 0006 #11 |
+
+## Escaping take strings everywhere (2026-12-08)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| ES1 | Which characters from a take are escaped | C0, DEL and C1 as before, plus invisible format characters (bidi controls, zero-width characters, invisible operators, BOM, soft hyphen, interlinear annotation, tags) as `\u{…}`; joiners in emoji are escaped too, since the point is to show what is there | Accepted → ADR 0015 #7 |
+| ES2 | Where escaping applies | Every human-readable output of every command, not only `show` and `ls`: a message escapes the take values it quotes on one line where it is built; `check` findings and the error ending a command are escaped whole again as printed, keeping their own line breaks. `--json` keeps raw values. Single-line values in `show` (test ID, model, path, IDs, names) no longer keep newline and tab | Accepted → ADR 0015 #7 |

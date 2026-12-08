@@ -579,3 +579,33 @@ async fn reap_uses_the_auth_token_when_there_is_no_api_key() {
     let requests = reaper.received_requests().await.unwrap();
     assert!(requests[0].headers.get("x-api-key").is_none());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reap_escapes_strings_from_takes() {
+    let work = tempfile::tempdir().unwrap();
+    let work = work.path();
+    let upstream = provider().await;
+    let takes = work.join("takes");
+    std::fs::create_dir_all(&takes).unwrap();
+    let head = json!({"type": "header", "format": 1, "test_id": "t.py::test_x",
+        "recorded_at": "2026-12-01T00:00:00.000Z", "retake_version": env!("CARGO_PKG_VERSION")});
+    let resource = json!({"type": "resource", "exchange": 0, "provider": "anthropic",
+        "kind": "fi\u{1b}]0;KIND\u{7}le", "id": "file_\u{1b}[2J\u{202e}1", "action": "created"});
+    std::fs::write(
+        takes.join("x\u{1b}]0;FN\u{7}.take"),
+        format!("{head}\n{resource}\n{{\"type\":\"footer\",\"outcome\":\"passed\"}}\n"),
+    )
+    .unwrap();
+    for args in [&["--dry-run"][..], &["--yes"]] {
+        let out = reap(&upstream.uri(), work, args);
+        let err = stderr(&out);
+        assert_eq!(retake::escape::text(&err), err, "{err:?}");
+        assert!(
+            err.contains(
+                "fi\\x1b]0;KIND\\x07le file_\\x1b[2J\\u{202e}1 (from x\\x1b]0;FN\\x07.take"
+            ),
+            "{err}"
+        );
+    }
+    assert!(received(&upstream, "DELETE", "/").await.is_empty());
+}

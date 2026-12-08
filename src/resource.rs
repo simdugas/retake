@@ -16,6 +16,7 @@
 //! from (`take`, `test_id`). `retake reap` ([`crate::reap`]) deletes outstanding
 //! resources and notes those it reaped from committed takes with `"action":"reaped"`.
 
+use crate::escape;
 use crate::exchange::{Exchange, Provider};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
@@ -137,19 +138,21 @@ impl ResourceRecord {
         (&self.provider, &self.kind, &self.id)
     }
 
-    /// For summaries: `file file_011… (t.py/test_a.take, exchange 2)`.
+    /// For summaries: `file file_011… (t.py/test_a.take, exchange 2)`, with the take's
+    /// strings escaped (ADR 0015 item 7).
     pub fn describe(&self) -> String {
+        let (kind, id) = (escape::line(&self.kind), escape::line(&self.id));
         let mut place = Vec::new();
         if let Some(take) = &self.take {
-            place.push(take.clone());
+            place.push(escape::line(take));
         }
         if let Some(n) = self.exchange {
             place.push(format!("exchange {n}"));
         }
         if place.is_empty() {
-            format!("{} {}", self.kind, self.id)
+            format!("{kind} {id}")
         } else {
-            format!("{} {} ({})", self.kind, self.id, place.join(", "))
+            format!("{kind} {id} ({})", place.join(", "))
         }
     }
 }

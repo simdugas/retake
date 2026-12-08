@@ -715,3 +715,57 @@ fn ls_escapes_control_characters_from_takes() {
     let listing = json_output(&out, retake::schema::ls_v1());
     assert_eq!(listing["takes"][0]["test_id"], id);
 }
+
+#[test]
+fn check_escapes_strings_from_takes() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    let osc = "\u{1b}]0;PWNED\u{7}\u{1b}[2J";
+    write(
+        &takes,
+        "old.take",
+        &format!(
+            "{}\n{}{{\"type\":\"footer\",\"outcome\":\"passed\"}}\n",
+            header(
+                "t.py::test_old",
+                &format!(
+                    "0.0.0+{}",
+                    osc.replace('\u{1b}', "\\u001b").replace('\u{7}', "\\u0007")
+                )
+            ),
+            exchange(0, "hi", "hello")
+        ),
+    );
+    write(&takes, "x\u{1b}]0;FN\u{7}\u{202e}.take", "not json\n");
+    let refused = json!({"type": "header", "format": 1, "test_id": "t.py::test_r",
+        "recorded_at": "2026-12-01T00:00:00.000Z", "retake_version": current(),
+        "refused": format!("{osc}\n  forged")});
+    write(&takes, "r.take.partial", &format!("{refused}\n"));
+
+    let out = run(retake(dir.path()).args(["check", "--takes-dir", "takes"]));
+    let text = stdout(&out);
+    assert_eq!(retake::escape::text(&text), text, "{text:?}");
+    assert!(
+        text.contains("by Retake 0.0.0+\\x1b]0;PWNED\\x07\\x1b[2J"),
+        "{text}"
+    );
+    assert!(text.contains("x\\x1b]0;FN\\x07\\u{202e}.take"), "{text}");
+    assert!(
+        text.contains("refused recording (\\x1b]0;PWNED\\x07\\x1b[2J\\x0a  forged)"),
+        "{text}"
+    );
+    assert!(!text.lines().any(|l| l.starts_with("  forged")), "{text}");
+
+    let out = run(retake(dir.path()).args(["check", "--json", "--takes-dir", "takes"]));
+    let report = json_output(&out, retake::schema::check_v1());
+    let paths: Vec<&str> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert!(
+        paths.contains(&"takes/x\u{1b}]0;FN\u{7}\u{202e}.take"),
+        "--json keeps paths as they are: {report}"
+    );
+}

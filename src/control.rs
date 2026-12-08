@@ -490,9 +490,10 @@ impl Takes {
                     && recorded != id
                 {
                     eprintln!(
-                        "retake: warning: {} was recorded for test {recorded:?}; replaying it \
+                        "retake: warning: {} was recorded for test \"{}\"; replaying it \
                          as {id:?}",
-                        path.display()
+                        crate::escape::line(&path.display().to_string()),
+                        crate::escape::line(recorded)
                     );
                 }
                 let matcher = matcher(take, &role).map_err(unusable)?;

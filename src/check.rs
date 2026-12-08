@@ -120,8 +120,9 @@ pub fn run(dir: &Path, policy: &Arc<Policy>, fail_on_stale: bool) -> anyhow::Res
     for partial in &partials {
         let message = match crate::take::jsonl::refused(partial) {
             Ok(Some(why)) => format!(
-                "leftover .partial file of a refused recording ({why}), kept for debugging; \
-                 it is never finalized; `retake clean` removes it"
+                "leftover .partial file of a refused recording ({}), kept for debugging; \
+                 it is never finalized; `retake clean` removes it",
+                crate::escape::line(&why)
             ),
             _ => "leftover .partial file (a crash, an unfinished end-of-run finalization, \
                   or a recording an older Retake refused); `retake clean` removes it"
@@ -583,19 +584,26 @@ fn check_blobs(blobs: &BlobDir, take: &Take) -> Vec<String> {
         .collect()
 }
 
-/// The text output: one line per finding, then a summary.
+/// The text output: one line per finding, then a summary. Paths and messages are escaped
+/// (ADR 0015 item 7): a take's file name could hold control characters, and a message
+/// keeps only its own line breaks.
 pub fn render(report: &Report, elapsed: std::time::Duration) -> String {
     let mut out = String::new();
     for f in &report.findings {
+        let path = crate::escape::line(&f.path);
         let at = match f.line {
-            Some(n) => format!("{}:{n}", f.path),
-            None => f.path.clone(),
+            Some(n) => format!("{path}:{n}"),
+            None => path,
         };
         let severity = match f.severity {
             Severity::Error => "error",
             Severity::Warning => "warning",
         };
-        out.push_str(&format!("{at}: {severity}: {}: {}\n", f.kind, f.message));
+        out.push_str(&format!(
+            "{at}: {severity}: {}: {}\n",
+            f.kind,
+            crate::escape::text(&f.message)
+        ));
     }
     let partials = match report.partials {
         0 => String::new(),

@@ -108,6 +108,23 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
   now at most 86400 (a day).
 - A test whose `test/end` was still waiting for its requests when the run stopped had no
   result and was not reported. It is now listed as unfinished and fails the run.
+- Strings from a take reached the terminal unescaped outside `retake show` and `retake
+  ls`: `retake check` printed a take's file name, its `retake_version` (in the stale
+  warning) and a refused recording's reason as they were, so a take could set the
+  terminal's title or clear its screen. So did `retake show`'s "cannot read" errors, the
+  resource list `retake reap` prints before asking to delete, `retake finalize`, stale
+  warnings in `retake replay`, the dependents listed by `retake record`, and the
+  matcher's mismatch, staleness and normalization-guard messages. All of them now escape
+  what they quote from a take (`--json` output is unchanged).
+- Escaping now also covers invisible characters that reorder or hide text: bidirectional
+  overrides and isolates (such as U+202E), zero-width characters, and tags, shown as
+  `\u{202e}`.
+- `retake show` kept newlines and tabs in values meant for one line (test ID, model,
+  path, IDs, tool names), so a take could forge lines of the header, such as a `result
+  passed` line. They are now escaped as `\x0a`; text shown over several lines keeps
+  them.
+- `retake show --full` still cut a single-line text part of a multipart request after
+  200 characters.
 - A `retake.toml` redact pattern that matches an empty string only in context, such as
   `regex = '\b'` or `'^'`, was accepted, and the proxy then hung on the first request
   that contained a word. Such a pattern is now refused when the file loads, like one
