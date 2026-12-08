@@ -64,7 +64,9 @@ With the plugin:
 - On replay, a test that leaves recorded exchanges unused fails (it made fewer calls
   than were recorded), as does a test with no take.
 - Requests made outside a test (session- or module-scoped fixtures, imports) go to
-  `_session.take`, which every recording run replaces. Tests that use IDs from it are
+  `_session.take`, which every recording run that makes such requests replaces. A run
+  that makes none, such as `pytest -k` selecting no test that uses a session fixture,
+  keeps it; delete it by hand once nothing uses it. Tests that use IDs from it are
   re-recorded together; see [below](session-dependents.md).
 - Without Retake (`RETAKE_URL` unset) the plugin does nothing and warns once;
   `RETAKE_REQUIRED=1` makes that an error, e.g. in CI.

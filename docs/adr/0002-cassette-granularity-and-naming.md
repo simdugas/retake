@@ -57,9 +57,10 @@ which test sent a request.
      run never exited), and replay warns about it the same way.
 
 7. **With a plugin active, requests that carry no test ID go to `_session.take`.** These come
-   from session-scoped fixtures and module-level clients. The file is replaced on every
-   recording run, **without** a confirmation prompt or a headless refusal, since it only
-   holds session-scoped calls (see ADR 0006).
+   from session-scoped fixtures and module-level clients. The file is replaced by every
+   recording run that makes such requests, **without** a confirmation prompt or a
+   headless refusal, since it only holds session-scoped calls; a run that makes none
+   keeps it (see ADR 0006 item 15).
 
 8. **`_resource.take` collects `resource` records from recordings whose take will not
    keep them**: discarded or refused recordings, takes replaced or removed by a new

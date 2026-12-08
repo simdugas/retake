@@ -45,6 +45,13 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
 
 ### Fixed
 
+- Recording only some tests (e.g. `pytest -k`) deleted `_session.take` when none of them
+  used the session fixtures, without saying so, and the tests that did use them then
+  failed on replay with "no take recorded for `_session`". When tests depended on IDs
+  from `_session.take`, every such run failed instead, asking for those tests to be
+  re-recorded. A recording run that makes no requests outside tests now keeps
+  `_session.take` and says so, and finalizes without re-recording its dependents. To drop
+  a `_session.take` that is no longer used, delete it.
 - A stream that was interrupted (cut off by the provider, or closed by the client) could
   lose its last events: the client saw the connection break before they arrived. This
   happened on replay, and when passing a provider's cut-off stream through while

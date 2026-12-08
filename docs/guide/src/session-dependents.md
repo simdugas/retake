@@ -21,8 +21,10 @@ When `_session.take` has dependents, a recording run:
 - writes every take to `<name>.take.partial` as usual, but renames them all at the end
   of the run instead of when each test passes;
 - renames them only if `_session.take` and every dependent were re-recorded (ran and
-  passed). Otherwise it renames none, keeps every previous take unchanged, fails, and
-  lists the tests that must be included:
+  passed), or if the run made no requests outside tests: then `_session.take` is kept
+  as it is, its IDs stay valid, and the dependents need not be included (`finalized 1
+  take(s) at the end of the run (_session.take kept: ...)`). Otherwise it renames none,
+  keeps every previous take unchanged, fails, and lists the tests that must be included:
 
 ```text
 retake: end-of-run finalization refused: 2 take(s) use IDs from the previous _session.take; no take was finalized and the previous takes are unchanged
@@ -39,7 +41,10 @@ If Retake itself dies during such a run (killed, machine lost), nothing is renam
 it completes `_session.take.partial` (dropping a cut-off last line and adding a footer
 with `"run_exit": null`, since the run never exited; replay warns that the recording run
 did not finish, as it does for a non-zero exit), then renames every finished
-`.partial` that run wrote, if every dependent is among them. Unfinished `.partial` files
+`.partial` that run wrote, if every dependent is among them. If the crashed run made no
+requests outside tests, its empty `_session.take.partial` is removed instead, the
+previous `_session.take` is kept, and the dependents need not be among them. Unfinished
+`.partial` files
 (tests that never ended, refused recordings) and ones from earlier runs are left in place
 and listed. A refused recording's `.partial` says so in its header, so a refused
 `_session.take.partial` is never completed: `retake finalize` then finalizes nothing,

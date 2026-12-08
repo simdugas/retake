@@ -3,9 +3,10 @@
 //!
 //! In such a run every take's `.partial` is sealed (footer written, final scan done) when
 //! its test ends, but renamed only at the end of the run, all together, and only when
-//! every dependent take and `_session.take` itself were re-recorded. Otherwise nothing
-//! is renamed, the run fails and the tests that must be included are listed; the sealed
-//! `.partial` files stay until `retake clean`.
+//! every dependent take and `_session.take` itself were re-recorded, or when the run made
+//! no requests outside tests and so kept `_session.take` and the IDs its dependents use.
+//! Otherwise nothing is renamed, the run fails and the tests that must be included are
+//! listed; the sealed `.partial` files stay until `retake clean`.
 
 use crate::control::SESSION_TAKE;
 use crate::dependents::{self, Dependent};
@@ -19,9 +20,11 @@ use std::path::{Path, PathBuf};
 pub enum Step {
     /// Rename its sealed `.partial` over the take.
     Rename(Sealed),
-    /// Remove the take: a passing test that no longer makes requests (ADR 0003 item 3),
-    /// or a `_session.take` with nothing in it.
+    /// Remove the take: a passing test that no longer makes requests (ADR 0003 item 3).
     Remove(PathBuf),
+    /// Leave the take as it is: a `_session.take` the run made no requests for (ADR 0006
+    /// item 15). Its dependents need not be re-recorded, since their IDs stay valid.
+    Keep,
 }
 
 /// A take waiting for the end of the run.
@@ -45,8 +48,9 @@ fn display(path: &Path) -> String {
 }
 
 /// The end-of-run step: renames (and removes) every pending take if `_session.take` and
-/// every dependent are among them, otherwise touches nothing and fails. `why` says, for
-/// a take that is not pending, what happened to its test in this run.
+/// every dependent are among them, or if `_session.take` is kept ([`Step::Keep`]);
+/// otherwise touches nothing and fails. `why` says, for a take that is not pending, what
+/// happened to its test in this run.
 ///
 /// `resource_take` (ADR 0002 item 8) receives the resources of the recordings that are
 /// refused, and of takes removed.
@@ -59,9 +63,10 @@ pub fn end_of_run(
     let mut out = Outcome::default();
     let ready: BTreeMap<&Path, &Pending> = pending.iter().map(|p| (p.name.as_path(), p)).collect();
     let session = Path::new(SESSION_TAKE);
+    let session_kept = ready.get(session).is_some_and(|p| p.step == Step::Keep);
     let missing: Vec<&Dependent> = dependents
         .iter()
-        .filter(|d| !ready.contains_key(d.take.as_path()))
+        .filter(|d| !session_kept && !ready.contains_key(d.take.as_path()))
         .collect();
     if !ready.contains_key(session) || !missing.is_empty() {
         out.failed = true;
@@ -110,6 +115,7 @@ pub fn end_of_run(
     let mut done = 0;
     for p in pending {
         let result = match &p.step {
+            Step::Keep => continue,
             Step::Rename(sealed) => sealed.commit(),
             Step::Remove(path) => {
                 let stashed = resource_take.map_or(Ok(0), |file| {
@@ -132,13 +138,21 @@ pub fn end_of_run(
             }
         }
     }
+    let detail = if session_kept {
+        format!(
+            "{SESSION_TAKE} kept: no requests outside tests, so its {} dependent(s) still \
+             match it",
+            dependents.len()
+        )
+    } else {
+        format!(
+            "{} dependent(s) of {SESSION_TAKE} re-recorded",
+            dependents.len()
+        )
+    };
     out.lines.insert(
         0,
-        format!(
-            "finalized {done} take(s) at the end of the run ({} dependent(s) of \
-             {SESSION_TAKE} re-recorded)",
-            dependents.len()
-        ),
+        format!("finalized {done} take(s) at the end of the run ({detail})"),
     );
     out
 }
@@ -146,7 +160,9 @@ pub fn end_of_run(
 /// `retake finalize`: the end-of-run step for the `.partial` files a crashed run left in
 /// `dir`. Dependents are found from the committed takes, as at the start of that run.
 /// `_session.take.partial` is completed if the crash left it without a footer (its
-/// footer then has `"run_exit": null`, since the run never exited); one a refused
+/// footer then has `"run_exit": null`, since the run never exited); one with no
+/// exchanges is removed and the previous `_session.take` kept, as at the end of a run
+/// that made no requests outside tests (ADR 0006 item 15); one a refused
 /// recording left (decision D4) refuses the whole step. Other `.partial`
 /// files take part when they are sealed (have a footer) and were started no earlier than
 /// `_session.take.partial`, i.e. by the same run.
@@ -192,11 +208,13 @@ pub fn from_disk(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Outcome> {
     out.lines.extend(found.warnings);
 
     store.complete(&session_partial, &TakeFooter::unfinished_run())?;
-    let started = store
+    let session_take = store
         .load(&session_partial)
-        .map_err(|e| e.context(format!("cannot read {}", session_partial.display())))?
-        .header
-        .recorded_at;
+        .map_err(|e| e.context(format!("cannot read {}", session_partial.display())))?;
+    let started = session_take.header.recorded_at;
+    let session_empty = session_take.exchanges.is_empty()
+        && session_take.unfinished_streams == 0
+        && session_take.dropped_exchanges == 0;
     let mut pending = Vec::new();
     let mut left = BTreeMap::new();
     for partial in partials {
@@ -207,6 +225,15 @@ pub fn from_disk(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Outcome> {
                 .unwrap_or_default()
                 .to_owned(),
         );
+        if session_empty && name == Path::new(SESSION_TAKE) {
+            std::fs::remove_file(&partial)
+                .map_err(|e| anyhow::anyhow!("cannot remove {}: {e}", partial.display()))?;
+            pending.push(Pending {
+                name,
+                step: Step::Keep,
+            });
+            continue;
+        }
         let reason = match store.load(&partial) {
             Err(e) => Some(format!("unreadable: {e:#}")),
             Ok(Take {
@@ -278,6 +305,55 @@ mod tests {
         }
     }
 
+    fn exchange() -> crate::exchange::Exchange {
+        use crate::exchange::{Exchange, Provider, Request, Response, ResponseBody};
+        Exchange {
+            request: Request {
+                provider: Provider::Anthropic,
+                method: "POST".into(),
+                path: "/v1/messages".into(),
+                query: None,
+                headers: vec![("content-type".into(), "application/json".into())],
+                body: r#"{"model":"m","messages":[{"role":"user","content":"setup"}]}"#.into(),
+            },
+            response: Response {
+                status: 200,
+                headers: vec![],
+                body: ResponseBody::Full(r#"{"id":"msg_0123456789abcdefgh","content":[]}"#.into()),
+            },
+        }
+    }
+
+    #[test]
+    fn a_kept_session_needs_no_dependents() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        std::fs::write(d.join(SESSION_TAKE), "old _session.take").unwrap();
+        let deps = [dependent("test_a"), dependent("test_b")];
+        let pending = vec![
+            Pending {
+                name: SESSION_TAKE.into(),
+                step: Step::Keep,
+            },
+            sealed(d, "t.py/test_c.take"),
+        ];
+        let out = end_of_run(&deps, &pending, None, |_| unreachable!());
+        assert!(!out.failed, "{:?}", out.lines);
+        assert_eq!(
+            out.lines[0],
+            "finalized 1 take(s) at the end of the run (_session.take kept: no requests \
+             outside tests, so its 2 dependent(s) still match it)"
+        );
+        assert_eq!(
+            std::fs::read_to_string(d.join(SESSION_TAKE)).unwrap(),
+            "old _session.take"
+        );
+        assert_eq!(
+            std::fs::read_to_string(d.join("t.py/test_c.take")).unwrap(),
+            "new t.py/test_c.take"
+        );
+    }
+
     #[test]
     fn renames_all_or_nothing() {
         let dir = tempfile::tempdir().unwrap();
@@ -340,7 +416,9 @@ mod tests {
             store.create(&d.join(name), &header).unwrap()
         };
         // A crash: writers dropped without a footer.
-        drop(open(SESSION_TAKE));
+        let mut session = open(SESSION_TAKE);
+        session.append(&exchange()).unwrap();
+        drop(session);
         drop(open("t.py/unfinished.take"));
         open("t.py/refused.take")
             .keep("account error: #0 (401)")
@@ -374,5 +452,47 @@ mod tests {
             out.lines
         );
         assert!(!d.join(SESSION_TAKE).exists());
+    }
+
+    #[test]
+    fn from_disk_keeps_the_session_take_when_the_crashed_run_made_no_session_requests() {
+        use crate::take::TakeHeader;
+        use crate::take::jsonl::JsonlTakeStore;
+        use std::time::{Duration, SystemTime};
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let store = JsonlTakeStore::default();
+        let earlier = SystemTime::now() - Duration::from_secs(60);
+        let mut previous = store
+            .create(
+                &d.join(SESSION_TAKE),
+                &TakeHeader::new(earlier, Some("_session".into())),
+            )
+            .unwrap();
+        previous.append(&exchange()).unwrap();
+        previous.finish(&TakeFooter::run_exit(0)).unwrap();
+        let before = std::fs::read(d.join(SESSION_TAKE)).unwrap();
+
+        let open = |name: &str| {
+            std::fs::create_dir_all(d.join(name).parent().unwrap()).unwrap();
+            let header = TakeHeader::new(SystemTime::now(), Some(name.to_owned()));
+            store.create(&d.join(name), &header).unwrap()
+        };
+        drop(open(SESSION_TAKE));
+        let mut test = open("t.py/test_c.take");
+        test.append(&exchange()).unwrap();
+        test.seal(&TakeFooter::outcome(crate::take::TestOutcome::Passed))
+            .unwrap();
+
+        let out = from_disk(&store, d).unwrap();
+        assert!(!out.failed, "{:?}", out.lines);
+        assert!(
+            out.lines.join("\n").contains("_session.take kept"),
+            "{:?}",
+            out.lines
+        );
+        assert_eq!(std::fs::read(d.join(SESSION_TAKE)).unwrap(), before);
+        assert!(d.join("t.py/test_c.take").exists());
+        assert!(leftovers::partials(d).unwrap().is_empty());
     }
 }

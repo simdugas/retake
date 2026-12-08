@@ -335,3 +335,9 @@ Planning only: nothing is published until the owner says so.
 | AF7 | Case-insensitive name collisions | The second test is refused in the run (`retake_name_collision`) instead of slug + hash; names stay a pure function of the test ID | Accepted → ADR 0002 #2 |
 | AF8 | Waiting after the wrapped command exits | A fixed 10 s shutdown grace, not `--inflight-timeout`; stopping also waits for stream recorders within it | Accepted → ADR 0003 #6, 0006 #11 |
 | AF9 | Homebrew | The formula is attached to the GitHub Release; no tap | Accepted → ADR 0013 #1 |
+
+## Partial recording runs (2026-12-07)
+
+| # | Topic | Decision | Status |
+|---|-------|----------|--------|
+| PR1 | `_session.take` in a run with no requests outside tests | Kept, and the summary says so, instead of replaced by nothing (deleted). A subset run (`pytest -k`) that skips the session fixtures used to delete it silently, breaking the replay of the tests that use them; with dependents, it made every such run fail. A stale `_session.take` only warns on replay (I11) | Accepted → ADR 0006 #15, 0002 #7, 0007 #12 |

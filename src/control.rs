@@ -975,26 +975,21 @@ impl Takes {
                     writer
                         .keep(&reasons)
                         .map(|l| report.lines.push(format!("  {}", l.describe())))
-                } else if exchanges == 0 && deferred {
-                    // Removed at the end of the run (ADR 0007 item 12).
-                    writer.discard().map(|()| {
-                        registry.pending.push(Pending {
-                            name: SESSION_TAKE.into(),
-                            step: Step::Remove(path.clone()),
-                        })
-                    })
                 } else if exchanges == 0 {
-                    // ADR 0006 item 15: replaced on every recording run, here by nothing.
-                    let resource_take = self.dir.join(crate::resource::RESOURCE_TAKE);
-                    writer
-                        .discard()
-                        .and_then(|()| {
-                            crate::resource::stash_superseded(&path, None, &resource_take)
-                        })
-                        .and_then(|_| match std::fs::remove_file(&path) {
-                            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-                            _ => Ok(()),
-                        })
+                    writer.discard().map(|()| {
+                        if path.exists() {
+                            report.lines.push(format!(
+                                "no requests outside tests; previous {} kept",
+                                path.display()
+                            ));
+                        }
+                        if deferred {
+                            registry.pending.push(Pending {
+                                name: SESSION_TAKE.into(),
+                                step: Step::Keep,
+                            });
+                        }
+                    })
                 } else {
                     report.lines.push(format!(
                         "recorded {exchanges} exchange(s) outside tests to {}",

@@ -121,9 +121,15 @@ authenticated.
 ### Requests outside tests
 
 15. **Requests without a test ID while a plugin is active** (session-scoped fixtures,
-    module-level clients) are recorded in **`_session.take`**. It is replaced on every
-    recording run, **without** a confirmation prompt, because with a plugin active it only
-    holds session-scoped calls (see ADR 0002).
+    module-level clients) are recorded in **`_session.take`**. A recording run that makes
+    such requests replaces it, **without** a confirmation prompt, because with a plugin
+    active it only holds session-scoped calls (see ADR 0002).
+    - A recording run that makes **none keeps the previous `_session.take`**, and its
+      summary says so. Such a run usually records a subset of the tests (`pytest -k`)
+      that does not use the session fixtures. Deleting the take would break the replay
+      of the tests that do; keeping a take that is no longer used only costs a warning
+      on replay (unused exchanges in a shared take, decision I11). To drop it, delete the
+      file.
 
 ### Plugin without Retake
 

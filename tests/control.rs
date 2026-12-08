@@ -909,3 +909,81 @@ end e t.py::test_x passed
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_without_session_requests_keeps_the_session_take() {
+    let upstream = echo_upstream(Duration::ZERO).await;
+    let (_dir, takes, work) = work_dirs();
+    let script = r#"
+ctl hello /_retake/hello
+[ -n "$SESSION" ] && ask s "" setup0123456789abcdef
+if [ -n "$DEP" ]; then
+  begin b1 t.py::test_dep
+  ask d t.py::test_dep msg_setup0123456789abcdef
+  end e1 t.py::test_dep passed
+fi
+begin b2 t.py::test_other
+ask o t.py::test_other other
+end e2 t.py::test_other passed
+"#;
+    let go = |mode: &str, session: bool, dep: bool| {
+        let mut cmd = retake(mode, &takes, &work, script);
+        if mode == "record" {
+            cmd.arg("--record-anthropic-url")
+                .arg(upstream.uri())
+                .arg("--yes");
+        }
+        cmd.env("SESSION", if session { "1" } else { "" })
+            .env("DEP", if dep { "1" } else { "" });
+        let out = run(sh(&mut cmd));
+        (out.status.success(), stderr(&out))
+    };
+    let session = takes.join("_session.take");
+    let dep = takes.join("t.py/test_dep.take");
+    let other = takes.join("t.py/test_other.take");
+
+    let (ok, err) = go("record", true, true);
+    assert!(ok, "{err}");
+    let (session_before, dep_before) = (
+        std::fs::read(&session).unwrap(),
+        std::fs::read(&dep).unwrap(),
+    );
+
+    std::fs::remove_file(&other).unwrap();
+    let (ok, err) = go("record", false, false);
+    assert!(ok, "{err}");
+    assert!(
+        err.contains("1 test take(s) use IDs from _session.take"),
+        "{err}"
+    );
+    assert!(
+        err.contains(
+            "_session.take kept: no requests outside tests, so its 1 dependent(s) still match it"
+        ),
+        "{err}"
+    );
+    assert!(err.contains("no requests outside tests; previous"), "{err}");
+    assert_eq!(std::fs::read(&session).unwrap(), session_before);
+    assert_eq!(std::fs::read(&dep).unwrap(), dep_before);
+    assert!(other.exists(), "test_other was finalized");
+    assert!(!takes.join("_session.take.partial").exists());
+
+    let (ok, err) = go("replay", true, true);
+    assert!(ok, "the full suite still replays: {err}");
+
+    let (ok, err) = go("record", true, false);
+    assert!(!ok, "{err}");
+    assert!(err.contains("end-of-run finalization refused"), "{err}");
+    assert!(
+        err.contains("t.py::test_dep (t.py/test_dep.take): not run"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read(&session).unwrap(), session_before);
+
+    std::fs::remove_file(&dep).unwrap();
+    let (ok, err) = go("record", false, false);
+    assert!(ok, "{err}");
+    assert!(!err.contains("use IDs from _session.take"), "{err}");
+    assert!(err.contains("no requests outside tests; previous"), "{err}");
+    assert_eq!(std::fs::read(&session).unwrap(), session_before);
+}

@@ -745,7 +745,8 @@ fn confirm_dependents(
     writeln!(
         out,
         "retake: takes are finalized at the end of this run, and only if all of these \
-         tests are re-recorded in it; otherwise no take is finalized and the run fails"
+         tests are re-recorded in it or the run makes no requests outside tests (which \
+         keeps {session}); otherwise no take is finalized and the run fails"
     )?;
     match guard::decide(true, assume_yes, interactive) {
         Decision::Proceed => Ok(()),

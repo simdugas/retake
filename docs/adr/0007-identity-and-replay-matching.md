@@ -86,6 +86,10 @@ Several earlier decisions constrain this:
       when a request contains such an ID in its path, query or body.
     - A dependent is **re-recorded** when it ran in this run and left a new `.partial`,
       including one kept with `--keep-failed`.
+    - A run that makes **no requests outside tests keeps `_session.take`** (ADR 0006
+      item 15), so its dependents' IDs stay valid: the run is finalized without them.
+      `retake finalize` does the same when the crashed run's `_session.take.partial`
+      has no exchanges.
     - Known limit: a take removal pending at the end of a deferred run (ADR 0003 #3, a
       passing test that made no requests) is lost if the run crashes; the old take then
       fails replay as unused, so it does not go unnoticed.
