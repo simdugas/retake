@@ -25,3 +25,10 @@ regexes = ['''tok-SECRET''']
 [[allowlists]]
 description = "Fake control token in the bearer comparison tests"
 regexes = ['''0123456789abcdef0123456789abcdef''']
+
+[[allowlists]]
+description = "The fake key's PKCS#8 prefix, named in the gitleaks canary script"
+condition = "AND"
+regexTarget = "match"
+regexes = ['''^fake_key_prefix=MIIEvQIBADANBgkqhkiG9w0BAQEFAASC$''']
+paths = ['''^\.github/scripts/gitleaks-canary\.sh$''']
