@@ -26,7 +26,11 @@
 //! for it: it is tracked in memory only ([`ErrorTracker::observe_unreached`]), and a
 //! successful retry lists it in the summary without a `dropped` record.
 //!
-//! `--allow-errors` turns all of this off: the proxy then has no tracker.
+//! `--allow-errors` turns all of this off: every error is kept as recorded
+//! ([`ErrorTracker::keeping_all`]).
+//!
+//! Errors kept on purpose, by `expect_errors` or `--allow-errors`, are listed in the take's
+//! footer ([`Verdict::kept`]), so `retake check` does not warn about them.
 
 use crate::exchange::{Request, StreamOutcome};
 use crate::take::ExchangeId;
@@ -212,6 +216,8 @@ pub struct ErrorTracker {
     account: Vec<String>,
     dropped: Vec<String>,
     expected: Vec<ExpectedError>,
+    keep_all: bool,
+    kept: Vec<ExchangeId>,
 }
 
 /// The tracker's conclusion at the end of the run.
@@ -221,6 +227,9 @@ pub struct Verdict {
     pub dropped: Vec<String>,
     /// Why the recording is refused; empty when it is not.
     pub refusals: Vec<String>,
+    /// The account or transient errors kept because the test expected them or the run
+    /// allowed every error, in recorded order.
+    pub kept: Vec<ExchangeId>,
 }
 
 impl ErrorTracker {
@@ -237,7 +246,19 @@ impl ErrorTracker {
         }
     }
 
+    /// A tracker that keeps every error as recorded (`--allow-errors`), listing the
+    /// account and transient ones in [`Verdict::kept`].
+    pub fn keeping_all() -> ErrorTracker {
+        ErrorTracker {
+            keep_all: true,
+            ..ErrorTracker::default()
+        }
+    }
+
     fn expects(&self, exchange: &Observed) -> bool {
+        if self.keep_all {
+            return true;
+        }
         let in_stream = exchange.streamed && exchange.error_type.is_some();
         self.expected.iter().any(|e| match e {
             ExpectedError::Type(want) => exchange.error_type.as_ref() == Some(want),
@@ -250,6 +271,7 @@ impl ErrorTracker {
     pub fn observe(&mut self, exchange: Observed) -> Vec<ExchangeId> {
         let class = match exchange.class {
             ErrorClass::Account | ErrorClass::Transient if self.expects(&exchange) => {
+                self.kept.push(exchange.id);
                 ErrorClass::Kept
             }
             class => class,
@@ -294,6 +316,9 @@ impl ErrorTracker {
     /// failure, or the connection dropped before a complete response): a transient error
     /// with nothing in the take.
     pub fn observe_unreached(&mut self, key: RetryKey, what: String) {
+        if self.keep_all {
+            return;
+        }
         self.pending.push(Pending {
             in_take: InTake::Unreached,
             key,
@@ -312,9 +337,12 @@ impl ErrorTracker {
                     .map(|p| format!("transient error not retried successfully: {}", p.what)),
             )
             .collect();
+        let mut kept = self.kept.clone();
+        kept.sort_unstable();
         Verdict {
             dropped: self.dropped.clone(),
             refusals,
+            kept,
         }
     }
 }
@@ -474,12 +502,12 @@ mod tests {
         for expected in [vec![Type("overloaded_error".into())], vec![Status(529)]] {
             let mut t = ErrorTracker::expecting(expected.clone());
             t.observe(body(0, 529, "overloaded_error", ErrorClass::Transient));
-            assert_eq!(t.verdict(), Verdict::default(), "{expected:?}");
+            assert_eq!(t.verdict(), kept(&[0]), "{expected:?}");
         }
         let mut t = ErrorTracker::expecting(vec![Type("billing_error".into())]);
         t.observe(body(0, 400, "billing_error", ErrorClass::Account));
         t.observe(body(1, 402, "billing_error", ErrorClass::Account));
-        assert_eq!(t.verdict(), Verdict::default());
+        assert_eq!(t.verdict(), kept(&[0, 1]));
         let mut t = ErrorTracker::expecting(vec![Type("api_error".into())]);
         t.observe(body(0, 529, "overloaded_error", ErrorClass::Transient));
         assert_eq!(t.verdict().refusals.len(), 1);
@@ -573,13 +601,40 @@ mod tests {
         assert_eq!(t.verdict().refusals, ["account error: #0"]);
     }
 
+    fn kept(ids: &[usize]) -> Verdict {
+        Verdict {
+            kept: ids.iter().copied().map(ExchangeId).collect(),
+            ..Verdict::default()
+        }
+    }
+
+    #[test]
+    fn keeping_all_keeps_every_error_and_lists_the_account_and_transient_ones() {
+        let mut t = ErrorTracker::keeping_all();
+        t.observe(observed(0, "{}", ErrorClass::Account));
+        t.observe(observed(1, "{}", ErrorClass::Transient));
+        t.observe(observed(2, "{}", ErrorClass::Kept));
+        t.observe_unreached(RetryKey::of(&request("{}")), "unreached".into());
+        t.observe(observed(3, "{}", ErrorClass::Success));
+        assert_eq!(t.verdict(), kept(&[0, 1]));
+    }
+
+    #[test]
+    fn errors_resolved_or_refused_are_not_listed_as_kept() {
+        let mut t = ErrorTracker::expecting(vec![ExpectedError::Status(401)]);
+        t.observe(observed(0, "{\"a\":1}", ErrorClass::Transient));
+        t.observe(observed(1, "{\"a\":1}", ErrorClass::Success));
+        t.observe(observed(2, "{}", ErrorClass::Kept));
+        assert_eq!(t.verdict().kept, []);
+    }
+
     #[test]
     fn expected_statuses_are_kept() {
         use ExpectedError::Status;
         let mut t = ErrorTracker::expecting(vec![Status(529), Status(401)]);
         t.observe(observed(0, "{}", ErrorClass::Transient));
         t.observe(observed(1, "{}", ErrorClass::Account));
-        assert_eq!(t.verdict(), Verdict::default());
+        assert_eq!(t.verdict(), kept(&[0, 1]));
         let mut t = ErrorTracker::expecting(vec![Status(429)]);
         t.observe(observed(0, "{}", ErrorClass::Transient));
         assert_eq!(t.verdict().refusals.len(), 1, "529 is not expected");
@@ -598,7 +653,7 @@ mod tests {
         let mut t = ErrorTracker::expecting(expected);
         t.observe(observed(0, "{}", ErrorClass::Transient));
         t.observe(in_band(1, "overloaded_error"));
-        assert_eq!(t.verdict(), Verdict::default());
+        assert_eq!(t.verdict(), kept(&[0, 1]));
         t.observe(in_band(2, "api_error"));
         assert_eq!(
             t.verdict().refusals,

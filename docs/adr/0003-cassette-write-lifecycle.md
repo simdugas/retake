@@ -91,7 +91,10 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
    status keeps a non-streamed error of that status even when its body's error type is
    stricter: `expect_errors: [400]` keeps a `400` with `billing_error`. A status does not
    name an `error` event in a stream. In `_main.take` mode,
-   `--allow-errors` does the same for the whole run.
+   `--allow-errors` does the same for the whole run. The footer lists the exchanges whose
+   account or transient errors were kept this way (`kept_errors`, an optional field, so
+   no format change under ADR 0011 #1), and `retake check` warns only about such errors
+   that are not listed: takes recorded before the field existed, or edited by hand.
    Transient-error exchanges are appended like any other; when a retry succeeds, a `dropped`
    record marks the earlier exchange so replay ignores it (ADR 0001). No rewrite and no
    in-memory holding are needed.

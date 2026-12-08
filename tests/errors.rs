@@ -297,6 +297,14 @@ async fn allow_errors_keeps_everything() {
             .map(|l| l["status"].as_u64().unwrap())
             .collect();
         assert_eq!(statuses, [401, 529, 200]);
+        assert_eq!(lines.last().unwrap()["kept_errors"], json!([0, 1]));
+        let check = Command::new(env!("CARGO_BIN_EXE_retake"))
+            .args(["check", "--takes-dir"])
+            .arg(&takes)
+            .output()
+            .unwrap();
+        let report = String::from_utf8_lossy(&check.stdout);
+        assert!(report.contains("0 error(s), 0 warning(s)"), "{report}");
     }
 }
 

@@ -293,6 +293,11 @@
               "blob": { "$ref": "#/$defs/sha256", "description": "The blob file holding the part (ADR 0009 item 3)." }
             }
           }
+        },
+        "kept_errors": {
+          "description": "Exchanges holding an account or transient error that the recording kept on purpose, because the test expected it (expect_errors) or the run passed --allow-errors (ADR 0003 item 4), in recorded order. retake check does not warn about them. Absent when empty, and in takes recorded before the field existed.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/exchange" }
         }
       }
     }

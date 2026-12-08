@@ -25,7 +25,9 @@ takes recorded from a run that exited non-zero or did not finish, takes from fai
 recording now refuses or drops (`error_event`), non-streamed error responses whose body's
 error type makes recording now refuse or drop them where their status alone did not,
 such as a `400` with `billing_error` (`error_body`; see
-[Errors while recording](recording-errors.md)), and stale takes. Errors exit 1; warnings
+[Errors while recording](recording-errors.md)), and stale takes. Errors that the recording
+kept on purpose, with `expect_errors` or `--allow-errors`, are listed in the take's footer
+(`kept_errors`) and not warned about. Errors exit 1; warnings
 exit 0, except stale takes with `--fail-on-stale`. A missing takes directory or a bad
 `retake.toml` exits 2.
 

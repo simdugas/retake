@@ -90,6 +90,10 @@ pub struct TakeFooter {
     /// The test's outcome (ADR 0003 item 3). `failed` only appears with `--keep-failed`;
     /// replay refuses such a take unless `--allow-failed` is given.
     pub outcome: Option<TestOutcome>,
+    /// Exchanges holding an account or transient error that the recording kept on
+    /// purpose, because the test expected it (`expect_errors`) or the run passed
+    /// `--allow-errors` (ADR 0003 item 4). `retake check` does not warn about them.
+    pub kept_errors: Vec<ExchangeId>,
 }
 
 impl TakeFooter {
@@ -97,6 +101,7 @@ impl TakeFooter {
         TakeFooter {
             run_exit: Some(RunExit::Code(code)),
             outcome: None,
+            kept_errors: Vec::new(),
         }
     }
 
@@ -106,6 +111,7 @@ impl TakeFooter {
         TakeFooter {
             run_exit: Some(RunExit::Unfinished),
             outcome: None,
+            kept_errors: Vec::new(),
         }
     }
 
@@ -130,6 +136,15 @@ impl TakeFooter {
         TakeFooter {
             run_exit: None,
             outcome: Some(outcome),
+            kept_errors: Vec::new(),
+        }
+    }
+
+    /// The footer listing the errors the recording kept on purpose.
+    pub fn with_kept_errors(self, kept_errors: Vec<ExchangeId>) -> TakeFooter {
+        TakeFooter {
+            kept_errors,
+            ..self
         }
     }
 }

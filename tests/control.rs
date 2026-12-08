@@ -815,6 +815,8 @@ end e t.py::test_x passed
         if kept {
             assert_eq!(e["failures"], json!([]), "{expect}");
             assert_eq!(e["result"], "recorded 1 exchange(s)");
+            let take = lines(&takes.join("t.py/test_x.take"));
+            assert_eq!(take.last().unwrap()["kept_errors"], json!([0]), "{expect}");
         } else {
             assert!(
                 e["failures"]
@@ -866,6 +868,8 @@ end e t.py::test_x passed
         if kept {
             assert_eq!(e["failures"], json!([]), "{what}");
             assert_eq!(e["result"], "recorded 1 exchange(s)", "{what}");
+            let take = lines(&takes.join("t.py/test_x.take"));
+            assert_eq!(take.last().unwrap()["kept_errors"], json!([0]), "{what}");
         } else {
             assert_ne!(e["failures"], json!([]), "{what}: {e}");
         }
