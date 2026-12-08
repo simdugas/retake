@@ -194,8 +194,13 @@ pub fn result(e: &Entry) -> String {
     }
 }
 
+fn is_shared(test_id: &str) -> bool {
+    test_id == jsonl::MAIN_TEST_ID || test_id == crate::take::SESSION_TEST_ID
+}
+
 /// The text output: a table, one take per row. Shared takes (`_main`, `_session`) show
-/// their path instead of their test ID.
+/// their path instead of their test ID. Cells come from takes, so their control
+/// characters are escaped (ADR 0015 item 7).
 pub fn render(listing: &Listing) -> String {
     if listing.takes.is_empty() {
         return format!("no takes in {}\n", listing.takes_dir);
@@ -210,26 +215,26 @@ pub fn render(listing: &Listing) -> String {
     ]];
     for e in &listing.takes {
         let dash = || "-".to_owned();
-        rows.push([
-            // Shared takes all have the same test ID; their path tells them apart.
-            match e.test_id.as_deref() {
-                Some(id) if id != jsonl::MAIN_TEST_ID && id != crate::take::SESSION_TEST_ID => {
-                    id.to_owned()
-                }
-                _ => e.path.clone(),
-            },
-            e.age_seconds.map_or_else(dash, age),
-            e.retake_version
-                .clone()
-                .unwrap_or_else(|| "unknown".to_owned()),
-            if e.models.is_empty() {
-                dash()
-            } else {
-                e.models.join(",")
-            },
-            result(e),
-            e.stale.clone().unwrap_or_else(dash),
-        ]);
+        rows.push(
+            [
+                match e.test_id.as_deref() {
+                    Some(id) if !is_shared(id) => id.to_owned(),
+                    _ => e.path.clone(),
+                },
+                e.age_seconds.map_or_else(dash, age),
+                e.retake_version
+                    .clone()
+                    .unwrap_or_else(|| "unknown".to_owned()),
+                if e.models.is_empty() {
+                    dash()
+                } else {
+                    e.models.join(",")
+                },
+                result(e),
+                e.stale.clone().unwrap_or_else(dash),
+            ]
+            .map(|cell| crate::escape::line(&cell)),
+        );
     }
     let mut widths = [0; 6];
     for row in &rows {

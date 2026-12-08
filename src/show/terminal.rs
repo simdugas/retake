@@ -6,17 +6,17 @@
 //! (tool results past [`RESULT_LINES`]) and JSON past [`JSON_CHARS`] characters.
 //!
 //! Every string from the take is shown with its control characters escaped
-//! ([`escape`]), so a take (model output, or a take edited by hand) cannot send the
+//! ([`escape::text`]), so a take (model output, or a take edited by hand) cannot send the
 //! terminal a control sequence. The only escapes written are the renderer's own colours.
 
 use super::model::{
     ApiError, Block, ExchangeView, Fate, Message, MessagesRequest, Part, Payload, ResponseView,
     Session, Source, Stored, StreamEnd, StreamView, TakeView, Usage,
 };
+use crate::escape;
 use crate::ls::Entry;
 use crate::resource::ResourceRecord;
 use serde_json::Value;
-use std::fmt::Write;
 
 /// Lines of a text block shown unless `full`.
 pub const TEXT_LINES: usize = 20;
@@ -132,9 +132,9 @@ impl Out {
     }
 
     /// `value` as one line of JSON, cut at [`JSON_CHARS`] unless `full`. JSON escapes C0
-    /// controls in strings; [`escape`] takes care of DEL and C1.
+    /// controls in strings; [`escape::text`] takes care of DEL and C1.
     fn json(&self, value: &Value) -> String {
-        let text = escape(&value.to_string());
+        let text = escape::text(&value.to_string());
         if self.options.full {
             return text;
         }
@@ -142,27 +142,13 @@ impl Out {
     }
 }
 
-/// `text` with its control characters other than newline and tab (C0, DEL and C1)
-/// written as `\x1b`, so none reaches the terminal.
-pub fn escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c.is_control() && c != '\n' && c != '\t' {
-            let _ = write!(out, "\\x{:02x}", u32::from(c));
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-/// `view` with every string from the take passed through [`escape`]; JSON values are
+/// `view` with every string from the take passed through [`escape::text`]; JSON values are
 /// escaped as they are rendered ([`Out::json`]). The patterns name every field, so a new
 /// one cannot be missed.
 fn escaped(view: &TakeView) -> TakeView {
     fn one(s: &mut String) {
         if s.contains(|c: char| c.is_control() && c != '\n' && c != '\t') {
-            *s = escape(s);
+            *s = escape::text(s);
         }
     }
     fn opt(s: &mut Option<String>) {

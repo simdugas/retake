@@ -5,6 +5,7 @@
 //! - [`cli`], [`app`]: the `retake` commands.
 //! - [`check`], [`ls`] (ADR 0010 items 6–7): `retake check` and `retake ls`.
 //! - [`show`]: `retake show`, a take as a view model rendered for the terminal.
+//! - [`escape`] (ADR 0015 item 7): strings from takes, made safe to print.
 //! - [`dependents`] (ADR 0007 item 12): test takes using IDs from `_session.take`.
 //! - [`finalize`]: end-of-run finalization and `retake finalize` (ADR 0007 item 12).
 //! - [`leftovers`]: `retake clean` and `retake init` (ADR 0003 item 5).
@@ -32,6 +33,7 @@ pub mod control;
 pub mod decompress;
 pub mod dependents;
 pub mod errors;
+pub mod escape;
 pub mod exchange;
 pub mod finalize;
 pub mod guard;

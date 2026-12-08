@@ -92,9 +92,9 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
   end of the run (`--fail-on-late-requests` fails the run). Threads and thread-pool jobs
   started during a test act for that test; work started outside tests still follows the
   test that is running.
-- `retake show` wrote control characters from a take to the terminal as they were, so a
-  take could change the terminal's title, clear its screen, or add links. They are now
-  shown escaped, as `\x1b`.
+- `retake show` and `retake ls` wrote control characters from a take to the terminal as
+  they were, so a take could change the terminal's title, clear its screen, or add links.
+  They are now shown escaped, as `\x1b`.
 - A write that failed while recording (a full disk, or a `_blobs/` directory that could
   not be written) no longer replaces the previous take with an incomplete, or even
   unreadable, one. The recording is refused like one with account errors: the previous

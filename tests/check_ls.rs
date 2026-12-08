@@ -625,3 +625,39 @@ fn check_warns_about_error_bodies_that_recording_now_refuses() {
         .collect();
     assert_eq!(kinds, [&json!("error_body"), &json!("error_body")]);
 }
+
+#[test]
+fn ls_escapes_control_characters_from_takes() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    let id = "t.py::test_\u{1b}]0;PWNED\u{7}\u{1b}[2J\nfake row";
+    let response = json!({"type": "response", "exchange": 0, "status": 200, "headers": [],
+        "body": {"model": "claude-\u{9b}31m", "content": []}});
+    let request = json!({"type": "request", "exchange": 0, "provider": "anthropic",
+        "method": "POST", "path": "/v1/messages", "headers": [], "body": {}});
+    let head = json!({"type": "header", "format": 1, "test_id": id,
+        "recorded_at": "2026-12-01T00:00:00.000Z", "retake_version": current()});
+    write(
+        &takes,
+        "t.take",
+        &format!("{head}\n{request}\n{response}\n{{\"type\":\"footer\",\"outcome\":\"passed\"}}\n"),
+    );
+
+    let out = run(retake(dir.path()).args(["ls", "--takes-dir", "takes"]));
+    assert_eq!(out.status.code(), Some(0));
+    let text = stdout(&out);
+    assert!(
+        !text.contains(|c: char| c.is_control() && c != '\n'),
+        "{text:?}"
+    );
+    assert_eq!(text.lines().count(), 2, "{text}");
+    assert!(
+        text.contains("t.py::test_\\x1b]0;PWNED\\x07\\x1b[2J\\x0afake row"),
+        "{text}"
+    );
+    assert!(text.contains("claude-\\x9b31m"), "{text}");
+
+    let out = run(retake(dir.path()).args(["ls", "--json", "--takes-dir", "takes"]));
+    let listing = json_output(&out, retake::schema::ls_v1());
+    assert_eq!(listing["takes"][0]["test_id"], id);
+}

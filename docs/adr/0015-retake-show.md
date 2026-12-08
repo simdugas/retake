@@ -46,7 +46,8 @@ viewer must not undo or weaken that.
 7. **Every string from the take is escaped before display.** C0 and C1 control characters
    and DEL, except newline and tab, are shown escaped (e.g. `\x1b`), so a take cannot send
    control sequences to the terminal. The only escape sequences written are the
-   renderer's own colours.
+   renderer's own colours. `retake ls` escapes the cells of its table the same way,
+   newline and tab included, so a take cannot add a row either.
 
 ## Alternatives considered
 
