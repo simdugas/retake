@@ -68,20 +68,28 @@ pub fn classify(
     stream: Option<StreamOutcome>,
     error_type: Option<&str>,
 ) -> ErrorClass {
-    if let Some(kind) = error_type {
-        return status_class(status, None).max(error_type_class(kind));
+    let by_status = status_class(status);
+    match (error_type, stream) {
+        (Some(kind), _) => by_status.max(error_type_class(kind)),
+        (None, Some(outcome)) => by_status.max(stream_class(outcome)),
+        (None, None) => by_status,
     }
-    status_class(status, stream)
 }
 
-fn status_class(status: u16, stream: Option<StreamOutcome>) -> ErrorClass {
-    match (status, stream) {
-        (_, Some(StreamOutcome::UpstreamError)) => ErrorClass::Transient,
-        (401..=403, _) => ErrorClass::Account,
-        (429 | 500..=599, _) => ErrorClass::Transient,
-        (_, Some(StreamOutcome::ClientClosed)) => ErrorClass::Kept,
-        (0..=399, _) => ErrorClass::Success,
+fn status_class(status: u16) -> ErrorClass {
+    match status {
+        401..=403 => ErrorClass::Account,
+        429 | 500..=599 => ErrorClass::Transient,
+        0..=399 => ErrorClass::Success,
         _ => ErrorClass::Kept,
+    }
+}
+
+fn stream_class(outcome: StreamOutcome) -> ErrorClass {
+    match outcome {
+        StreamOutcome::Complete => ErrorClass::Success,
+        StreamOutcome::ClientClosed => ErrorClass::Kept,
+        StreamOutcome::UpstreamError => ErrorClass::Transient,
     }
 }
 
@@ -345,6 +353,11 @@ mod tests {
             (200, Some(Complete), Success),
             (200, Some(UpstreamError), Transient),
             (200, Some(ClientClosed), Kept),
+            (401, Some(UpstreamError), Account),
+            (401, Some(ClientClosed), Account),
+            (429, Some(ClientClosed), Transient),
+            (404, Some(ClientClosed), Kept),
+            (404, Some(UpstreamError), Transient),
             (401, None, Account),
             (402, None, Account),
             (403, None, Account),

@@ -42,6 +42,9 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
   (`[400]` keeps a `400` with `billing_error`). `retake check` warns (`error_body`) about
   existing takes holding such a response that recording now refuses or drops, and
   `retake show` says how each error response is classified.
+- How a stream ended is combined with its status the same way: the stricter decides. A
+  `401`, `402`, or `403` streamed response that the provider cut off is now an account
+  error, not a transient one.
 
 ### Fixed
 
