@@ -1,22 +1,22 @@
 _session.take
   test      _session
-  recorded  2026-12-06T03:57:20.868Z (20h ago) by Retake 0.1.0
+  recorded  2026-12-10T12:22:13.303Z (0s ago) by Retake <this version>
   result    exit 0
   stale     no
   exchanges 1
   unscanned allowed for application/pdf; 1 part stored unscanned
-  resource  created file file_01JRYR3AxELi1BMKtuYvc1uU (exchange 0)
+  resource  created file file_01GaWPNNTNTN1CR3GVTxD3qs (exchange 0)
   session   2 test takes use its IDs: test_docs.py::test_return_window, test_docs.py::test_ticket_reply
 
 #0 POST /v1/files -> 200
-   request-id req_011ChjoNLm3sMeUkoQKEyJeK, anthropic-version 2026-10-21
+   request-id req_011Cht36ypDPKGpncm5LYP8v, anthropic-version 2026-10-21
    request   multipart/form-data, 1 part
      returns-policy.pdf (field file): application/pdf, 985 bytes, blob _blobs/sha256-4793043bb962750f2188169abcb2a761d68d3835488466059419cd97cf8e2233.pdf
-   response  {"created_at":"2026-12-06T03:57:21.350707Z","downloadable":false,"expires_at":null,"filename":"returns-policy.pdf","id":"file_01JRYR3AxELi1BMKtuYvc1uU","mime_type":"application/pdf","size_bytes":985,"…
+   response  {"created_at":"2026-12-10T12:22:13.733272Z","downloadable":false,"expires_at":null,"filename":"returns-policy.pdf","id":"file_01GaWPNNTNTN1CR3GVTxD3qs","mime_type":"application/pdf","size_bytes":985,"…
 
 test_docs.py/test_refund_time_inline.take
   test      test_docs.py::test_refund_time_inline
-  recorded  2026-12-06T03:57:23.782Z (20h ago) by Retake 0.1.0
+  recorded  2026-12-10T12:22:15.893Z (0s ago) by Retake <this version>
   result    passed
   stale     no
   models    claude-haiku-5-5
@@ -24,51 +24,50 @@ test_docs.py/test_refund_time_inline.take
   unscanned allowed for application/pdf; 1 part stored unscanned
 
 #0 POST /v1/messages -> 200
-   model claude-haiku-5-5, request-id req_011ChjoNYNYs84o9aDBDPy49, anthropic-version 2026-10-21
+   model claude-haiku-5-5, request-id req_011Cht37AJk4DXLPVmq9NcHk, anthropic-version 2026-10-21
    system    You answer questions from Acme support staff about the attached policy document. Answer in one or tw… [+3 lines]
    user
      document: application/pdf, 985 bytes, blob _blobs/sha256-4793043bb962750f2188169abcb2a761d68d3835488466059419cd97cf8e2233.pdf
      How many business days does a refund take?
-   assistant  stop end_turn, tokens 1838 in, 20 out
+   assistant  stop end_turn, tokens 1841 in, 20 out
      Refunds go to the original payment method within 5 business days.
 
 test_docs.py/test_return_window.take
   test      test_docs.py::test_return_window
-  recorded  2026-12-06T03:57:20.881Z (20h ago) by Retake 0.1.0
+  recorded  2026-12-10T12:22:13.315Z (0s ago) by Retake <this version>
   result    passed
   stale     no
   models    claude-haiku-5-5
   exchanges 1
   unscanned allowed for application/pdf; no part stored unscanned
-  session   uses 1 ID from _session.take: file_01JRYR3AxELi1BMKtuYvc1uU
+  session   uses 1 ID from _session.take: file_01GaWPNNTNTN1CR3GVTxD3qs
 
 #0 POST /v1/messages -> 200
-   model claude-haiku-5-5, request-id req_011ChjoNNi8PMbDv7gCoXFEt, anthropic-version 2026-10-21
+   model claude-haiku-5-5, request-id req_011Cht371xCeYThnZ8odQDDS, anthropic-version 2026-10-21
    system    You answer questions from Acme support staff about the attached policy document. Answer in one or tw… [+3 lines]
    user
-     document: file file_01JRYR3AxELi1BMKtuYvc1uU
+     document: file file_01GaWPNNTNTN1CR3GVTxD3qs
      Within how many days of delivery can a customer return an item?
-   assistant  stop end_turn, tokens 1852 in, 18 out
+   assistant  stop end_turn, tokens 1850 in, 18 out
      Items may be returned within 30 days of delivery.
 
 test_docs.py/test_ticket_reply.take
   test      test_docs.py::test_ticket_reply
-  recorded  2026-12-06T03:57:22.759Z (20h ago) by Retake 0.1.0
+  recorded  2026-12-10T12:22:14.953Z (0s ago) by Retake <this version>
   result    passed
   stale     no
   models    claude-haiku-5-5
   exchanges 1
   unscanned allowed for application/pdf; no part stored unscanned
-  session   uses 1 ID from _session.take: file_01JRYR3AxELi1BMKtuYvc1uU
+  session   uses 1 ID from _session.take: file_01GaWPNNTNTN1CR3GVTxD3qs
 
 #0 POST /v1/messages -> 200
-   model claude-haiku-5-5, request-id req_011ChjoNU36x48cCYca8zoas, anthropic-version 2026-10-21
+   model claude-haiku-5-5, request-id req_011Cht376JQ2cjdPn6pWVERV, anthropic-version 2026-10-21
    system    You answer questions from Acme support staff about the attached policy document. Answer in one or tw… [+3 lines]
    user
-     document: file file_01JRYR3AxELi1BMKtuYvc1uU
-     Ticket <redacted:acme-ticket:1>, opened 2026-12-06T03:57:22+00:00
+     document: file file_01GaWPNNTNTN1CR3GVTxD3qs
+     Ticket <redacted:acme-ticket:1>, opened 2026-12-10T12:22:14+00:00
 
      The customer opened a software box and wants to return it. Can they?
-   assistant  stop end_turn, tokens 1889 in, 72 out
-     thinking (no text returned, only its signature)
+   assistant  stop end_turn, tokens 1893 in, 37 out
      No, opened software cannot be returned, according to point 3 of the Acme Gadgets Returns Policy.

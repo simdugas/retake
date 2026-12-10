@@ -1,14 +1,14 @@
 _main.take
   test      _main
-  recorded  2026-12-06T03:57:25.127Z (20h ago) by Retake 0.1.0
+  recorded  2026-12-10T12:21:42.588Z (0s ago) by Retake <this version>
   result    exit 0
   stale     no
   models    claude-haiku-5-5
   exchanges 1
 
 #0 POST /v1/messages -> 200
-   model claude-haiku-5-5, request-id req_011ChjoNfThRYC66oot9vVdw, anthropic-version 2023-06-01
+   model claude-haiku-5-5, request-id req_011Cht34iuE9jpWsrvDQECZA, anthropic-version 2023-06-01
    user
      In one sentence: why do tests that call a live LLM API tend to be flaky?
-   assistant  stop end_turn, tokens 34 in, 79 out
-     Because LLM outputs are nondeterministic (sampling, model updates, and provider-side changes mean the same input can yield different responses), and network latency, rate limits, and service outages add further variability, so assertions that pass one run can fail the next.
+   assistant  stop end_turn, tokens 34 in, 90 out
+     Because LLM outputs are nondeterministic (sampling, model updates, and provider-side changes mean the same input can yield different responses), and the API itself adds latency, rate limits, and availability issues, so assertions that depend on exact outputs or timing fail unpredictably.

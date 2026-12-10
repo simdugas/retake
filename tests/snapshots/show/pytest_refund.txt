@@ -1,193 +1,194 @@
 test_refund.py/test_order_not_arrived.take
   test      test_refund.py::test_order_not_arrived
-  recorded  2026-12-06T03:52:10.637Z (20h ago) by Retake 0.1.0
+  recorded  2026-12-10T12:21:57.110Z (0s ago) by Retake <this version>
   result    passed
   stale     no
   models    claude-haiku-5-5
   exchanges 3
 
 #0 POST /v1/messages -> 200
-   model claude-haiku-5-5, request-id req_011ChjnyTWDUgpi6iNw6XNpu, anthropic-version 2026-10-21
+   model claude-haiku-5-5, request-id req_011Cht35mzYCKiGUvGJkwuXG, anthropic-version 2026-10-21
    tools     get_order, refund_order
    user
      refund order 101 in full
-   assistant  stop tool_use, tokens 508 in, 87 out
+   assistant  stop tool_use, tokens 508 in, 68 out
      thinking (no text returned, only its signature)
-     tool_use get_order {"id":101}  toolu_01JxwfTSUF7QTWkKrxuGzoMT
+     tool_use get_order {"id":101}  toolu_01W9xkK8TH9tnxA5eKgH9r8C
 
 #1 POST /v1/messages -> 200
-   model claude-haiku-5-5, request-id req_011ChjnyYBkTwcpbShLCNyea, anthropic-version 2026-10-21
+   model claude-haiku-5-5, request-id req_011Cht35rfpm6dnqZiMDWi4V, anthropic-version 2026-10-21
    tools     get_order, refund_order
    (2 messages before this turn; --full shows them)
    user
-     tool_result  toolu_01JxwfTSUF7QTWkKrxuGzoMT
+     tool_result  toolu_01W9xkK8TH9tnxA5eKgH9r8C
        {"id": 101, "status": "Shipped", "total": 5000, "refund": 0}
-   assistant  stop tool_use, tokens 630 in, 71 out
-     tool_use refund_order {"amount":5000,"id":101}  toolu_01PfFqi7kjqeetpzyZgAbNbw
+   assistant  stop tool_use, tokens 611 in, 96 out
+     thinking (no text returned, only its signature)
+     tool_use refund_order {"amount":5000,"id":101}  toolu_013WhCRRdZxwh7HvjaayGh6o
 
 #2 POST /v1/messages -> 200
-   model claude-haiku-5-5, request-id req_011ChjnybB5ebnREWBtmVDDu, anthropic-version 2026-10-21
+   model claude-haiku-5-5, request-id req_011Cht35wYGFT2PEoTZTeD2P, anthropic-version 2026-10-21
    tools     get_order, refund_order
    (4 messages before this turn; --full shows them)
    user
-     tool_result error  toolu_01PfFqi7kjqeetpzyZgAbNbw
+     tool_result error  toolu_013WhCRRdZxwh7HvjaayGh6o
        order has not yet arrived
-   assistant  stop end_turn, tokens 720 in, 167 out
+   assistant  stop end_turn, tokens 726 in, 177 out
      thinking (no text returned, only its signature)
-     I couldn't refund order 101. The system returned the error "order has not yet arrived," so the order is still in transit.
+     I couldn't refund order 101. The refund system returned the error "order has not yet arrived," even though the order's status is "Shipped." The order total is $50.00 ($5,000 cents) and nothing has been refunded yet.
 
-     The order total is $50.00 ($5,000 cents), and nothing has been refunded yet. Once the order is delivered, I can issue the full $50.00 refund. Or, if you want to refund it now for another reason, I can try again, though the system may still reject it.
+     The refund may be blocked until the package is delivered. If you want, I can try again once it's marked as arrived, or you can check with whoever handles the shipment.
 
 test_refund.py/test_refund_amount/case-all.take
   test      test_refund.py::test_refund_amount[all]
-  recorded  2026-12-06T03:52:08.317Z (20h ago) by Retake 0.1.0
+  recorded  2026-12-10T12:21:54.514Z (0s ago) by Retake <this version>
   result    passed
   stale     no
   models    claude-haiku-5-5
   exchanges 3
 
 #0 POST /v1/messages -> 200
-   model claude-haiku-5-5, request-id req_011ChjnyHbQdG5F6aDBuLnQU, anthropic-version 2026-10-21
+   model claude-haiku-5-5, request-id req_011Cht35avHCuZgZXsV7H4nS, anthropic-version 2026-10-21
    tools     get_order, refund_order
    user
      refund all of order 100
-   assistant  stop tool_use, tokens 507 in, 72 out
+   assistant  stop tool_use, tokens 507 in, 93 out
      thinking (no text returned, only its signature)
-     tool_use get_order {"id":100}  toolu_01VYKE7c9dvnaN3RNPcqXDYn
+     tool_use get_order {"id":100}  toolu_01CiEhNByp5KvqeofBfPb4t6
 
 #1 POST /v1/messages -> 200
-   model claude-haiku-5-5, request-id req_011ChjnyM23JzhLEjWo1hEwB, anthropic-version 2026-10-21
+   model claude-haiku-5-5, request-id req_011Cht35ezc1jJgnGhmVp2xZ, anthropic-version 2026-10-21
    tools     get_order, refund_order
    (2 messages before this turn; --full shows them)
    user
-     tool_result  toolu_01VYKE7c9dvnaN3RNPcqXDYn
+     tool_result  toolu_01CiEhNByp5KvqeofBfPb4t6
        {"id": 100, "status": "Arrived", "total": 8000, "refund": 0}
-   assistant  stop tool_use, tokens 614 in, 71 out
-     tool_use refund_order {"amount":8000,"id":100}  toolu_017S9UnTrtRXRTzVpPYrAdij
+   assistant  stop tool_use, tokens 635 in, 71 out
+     tool_use refund_order {"amount":8000,"id":100}  toolu_017qcT2WuNSwgzkzPzuoN1EF
 
 #2 POST /v1/messages -> 200
-   model claude-haiku-5-5, request-id req_011ChjnyQ75LZhLmY7nTz5sZ, anthropic-version 2026-10-21
+   model claude-haiku-5-5, request-id req_011Cht35i1vZDJvFFdq8tSNm, anthropic-version 2026-10-21
    tools     get_order, refund_order
    (4 messages before this turn; --full shows them)
    user
-     tool_result  toolu_017S9UnTrtRXRTzVpPYrAdij
+     tool_result  toolu_017qcT2WuNSwgzkzPzuoN1EF
        order 100 refunded 8000 cents
-   assistant  stop end_turn, tokens 703 in, 36 out
-     Order 100 has been fully refunded: 8000 cents ($80.00). It had no prior refunds.
+   assistant  stop end_turn, tokens 724 in, 45 out
+     I refunded the full $80.00 (8000 cents) on order 100. The order had a total of 8000 cents and no prior refunds.
 
 test_refund.py/test_refund_amount/case-quarter.take
   test      test_refund.py::test_refund_amount[quarter]
-  recorded  2026-12-06T03:52:05.139Z (20h ago) by Retake 0.1.0
+  recorded  2026-12-10T12:21:52.272Z (0s ago) by Retake <this version>
   result    passed
   stale     no
   models    claude-haiku-5-5
   exchanges 3
 
 #0 POST /v1/messages -> 200
-   model claude-haiku-5-5, request-id req_011Chjny416V3YQvawWiPFA5, anthropic-version 2026-10-21
+   model claude-haiku-5-5, request-id req_011Cht35RMKHLdF97ZYad4Cr, anthropic-version 2026-10-21
    tools     get_order, refund_order
    user
      refund a quarter of order 100
-   assistant  stop tool_use, tokens 510 in, 87 out
+   assistant  stop tool_use, tokens 510 in, 71 out
      thinking (no text returned, only its signature)
-     tool_use get_order {"id":100}  toolu_01AVdR5oWQtM19AvpfKVz3Nk
+     tool_use get_order {"id":100}  toolu_013eF3NntKKLgXKE9bdhwtpW
 
 #1 POST /v1/messages -> 200
-   model claude-haiku-5-5, request-id req_011Chjny8n5vw5fGY7qhNVRE, anthropic-version 2026-10-21
+   model claude-haiku-5-5, request-id req_011Cht35UFCNKt7MveWZ8Hpm, anthropic-version 2026-10-21
    tools     get_order, refund_order
    (2 messages before this turn; --full shows them)
    user
-     tool_result  toolu_01AVdR5oWQtM19AvpfKVz3Nk
+     tool_result  toolu_013eF3NntKKLgXKE9bdhwtpW
        {"id": 100, "status": "Arrived", "total": 8000, "refund": 0}
-   assistant  stop tool_use, tokens 632 in, 105 out
+   assistant  stop tool_use, tokens 616 in, 107 out
      thinking (no text returned, only its signature)
-     tool_use refund_order {"amount":2000,"id":100}  toolu_01HwFH6z8Ed1aBsR1tX1V1st
+     tool_use refund_order {"amount":2000,"id":100}  toolu_01CKVgyM9HQnepGLQMMJQm6Z
 
 #2 POST /v1/messages -> 200
-   model claude-haiku-5-5, request-id req_011ChjnyEUPZ1Dq8SNdp2nfP, anthropic-version 2026-10-21
+   model claude-haiku-5-5, request-id req_011Cht35Xgp5KV24bM4shypk, anthropic-version 2026-10-21
    tools     get_order, refund_order
    (4 messages before this turn; --full shows them)
    user
-     tool_result  toolu_01HwFH6z8Ed1aBsR1tX1V1st
+     tool_result  toolu_01CKVgyM9HQnepGLQMMJQm6Z
        order 100 refunded 2000 cents
-   assistant  stop end_turn, tokens 755 in, 44 out
-     I refunded $20.00 (2000 cents), a quarter of order 100's $80.00 total. The order had no previous refunds.
+   assistant  stop end_turn, tokens 741 in, 48 out
+     I refunded $20.00 (2000 cents) from order 100, which is a quarter of its $80.00 total. The order had no previous refunds.
 
 test_refund.py/test_refund_half.take
   test      test_refund.py::test_refund_half
-  recorded  2026-12-06T03:52:01.696Z (20h ago) by Retake 0.1.0
+  recorded  2026-12-10T12:21:48.628Z (0s ago) by Retake <this version>
   result    passed
   stale     no
   models    claude-haiku-5-5
   exchanges 3
 
 #0 POST /v1/messages -> 200
-   model claude-haiku-5-5, request-id req_011ChjnxpPYgQFwCN6mywTPC, anthropic-version 2026-10-21
+   model claude-haiku-5-5, request-id req_011Cht35AjjZHcBvX72rZY6n, anthropic-version 2026-10-21
    tools     get_order, refund_order
    user
      refund half of order 100
    assistant  stop tool_use, tokens 507 in, 86 out
      thinking (no text returned, only its signature)
-     tool_use get_order {"id":100}  toolu_01LrYviRmpgkVHt4KkpVhkPT
+     tool_use get_order {"id":100}  toolu_01YGReMDmAKzXnnQWtAhR2JR
 
 #1 POST /v1/messages -> 200
-   model claude-haiku-5-5, request-id req_011ChjnxuFzJWyJ8Ks1SBFeY, anthropic-version 2026-10-21
+   model claude-haiku-5-5, request-id req_011Cht35FsoPCizXg1s47RLh, anthropic-version 2026-10-21
    tools     get_order, refund_order
    (2 messages before this turn; --full shows them)
    user
-     tool_result  toolu_01LrYviRmpgkVHt4KkpVhkPT
+     tool_result  toolu_01YGReMDmAKzXnnQWtAhR2JR
        {"id": 100, "status": "Arrived", "total": 8000, "refund": 0}
    assistant  stop tool_use, tokens 628 in, 102 out
      thinking (no text returned, only its signature)
-     tool_use refund_order {"amount":4000,"id":100}  toolu_01RDxtadGsAX5y6pKzya7Hqf
+     tool_use refund_order {"amount":4000,"id":100}  toolu_016p5VJbC4fmfHvMBjpYncGA
 
 #2 POST /v1/messages -> 200
-   model claude-haiku-5-5, request-id req_011ChjnxzUmX93Z7xPwBSwoe, anthropic-version 2026-10-21
+   model claude-haiku-5-5, request-id req_011Cht35LRu2k2iUjNEd2HXW, anthropic-version 2026-10-21
    tools     get_order, refund_order
    (4 messages before this turn; --full shows them)
    user
-     tool_result  toolu_01RDxtadGsAX5y6pKzya7Hqf
+     tool_result  toolu_016p5VJbC4fmfHvMBjpYncGA
        order 100 refunded 4000 cents
-   assistant  stop end_turn, tokens 748 in, 43 out
-     I refunded half of order 100: $40.00 (4000 cents) of the $80.00 total. The order had no prior refunds.
+   assistant  stop end_turn, tokens 748 in, 46 out
+     Order 100 has been refunded half its total: 4,000 cents ($40.00) of the 8,000 cent ($80.00) order.
 
 test_refund.py/test_refund_half_streamed.take
   test      test_refund.py::test_refund_half_streamed
-  recorded  2026-12-06T03:52:14.152Z (20h ago) by Retake 0.1.0
+  recorded  2026-12-10T12:22:00.934Z (0s ago) by Retake <this version>
   result    passed
   stale     no
   models    claude-haiku-5-5
   exchanges 3
 
 #0 POST /v1/messages -> 200, streamed
-   model claude-haiku-5-5, request-id req_011ChjnyiZ6HtERiFVgvUcJQ, anthropic-version 2026-10-21
+   model claude-haiku-5-5, request-id req_011Cht364PGjHZDJnvSyXH31, anthropic-version 2026-10-21
    tools     get_order, refund_order
    user
      refund half of order 100
-   assistant  stop tool_use, tokens 507 in, 85 out
+   assistant  stop tool_use, tokens 507 in, 87 out
      thinking (no text returned, only its signature)
-     tool_use get_order {"id":100}  toolu_013K8LmYfzy2hwaJkNmcykP1
-   stream    13 events, complete after 0.325s
+     tool_use get_order {"id":100}  toolu_01AiC1JjaoY3GXkhEpxwhZGN
+   stream    13 events, complete after 0.291s
 
 #1 POST /v1/messages -> 200, streamed
-   model claude-haiku-5-5, request-id req_011ChjnynWiEpxHatXPfXmBC, anthropic-version 2026-10-21
+   model claude-haiku-5-5, request-id req_011Cht368ttSiRcsmHvYwoiX, anthropic-version 2026-10-21
    tools     get_order, refund_order
    (2 messages before this turn; --full shows them)
    user
-     tool_result  toolu_013K8LmYfzy2hwaJkNmcykP1
+     tool_result  toolu_01AiC1JjaoY3GXkhEpxwhZGN
        {"id": 100, "status": "Arrived", "total": 8000, "refund": 0}
-   assistant  stop tool_use, tokens 627 in, 101 out
+   assistant  stop tool_use, tokens 629 in, 102 out
      thinking (no text returned, only its signature)
-     tool_use refund_order {"amount":4000,"id":100}  toolu_01UoDSuUfMPf26DBh5tB76J3
-   stream    16 events, complete after 0.317s
+     tool_use refund_order {"amount":4000,"id":100}  toolu_01VFYAHZanDyCST6PUn6Fxzr
+   stream    16 events, complete after 0.339s
 
 #2 POST /v1/messages -> 200, streamed
-   model claude-haiku-5-5, request-id req_011ChjnyrhEXpir1aqagordH, anthropic-version 2026-10-21
+   model claude-haiku-5-5, request-id req_011Cht36EFqvk21pidZt7xYC, anthropic-version 2026-10-21
    tools     get_order, refund_order
    (4 messages before this turn; --full shows them)
    user
-     tool_result  toolu_01UoDSuUfMPf26DBh5tB76J3
+     tool_result  toolu_01VFYAHZanDyCST6PUn6Fxzr
        order 100 refunded 4000 cents
-   assistant  stop end_turn, tokens 746 in, 45 out
-     I refunded $40.00 (4000 cents) on order 100, which is half of its $80.00 total. The order had no previous refunds.
-   stream    18 events, complete after 0.260s
+   assistant  stop end_turn, tokens 749 in, 43 out
+     I refunded half of order 100: $40.00 (4000 cents) of the $80.00 total. The order had no prior refunds.
+   stream    16 events, complete after 0.301s
