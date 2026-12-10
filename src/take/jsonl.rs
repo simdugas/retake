@@ -72,6 +72,7 @@
 //! existed lack it. The schema of every record is `schema/take-v1.schema.json`.
 
 use super::blobs::{BlobDir, BlobRef, BlobSource, TakeBlobs};
+use super::files::TakesDir;
 use super::{
     ExchangeId, Leftover, RunExit, Sealed, StreamId, Take, TakeFooter, TakeHeader, TakeStore,
     TakeWriter, TestOutcome,
@@ -436,8 +437,7 @@ fn to_millis(d: Duration) -> u64 {
 #[derive(Debug, Clone)]
 pub struct JsonlTakeStore {
     policy: Arc<Policy>,
-    blobs: Option<BlobDir>,
-    resource_take: Option<PathBuf>,
+    takes_dir: Option<TakesDir>,
 }
 
 impl Default for JsonlTakeStore {
@@ -450,22 +450,30 @@ impl JsonlTakeStore {
     pub fn new(policy: Arc<Policy>) -> JsonlTakeStore {
         JsonlTakeStore {
             policy,
-            blobs: None,
-            resource_take: None,
+            takes_dir: None,
         }
     }
 
     /// Blobs go to `<takes_dir>/_blobs` (ADR 0009 item 4), and the resources of
     /// recordings that do not become takes to `<takes_dir>/_resource.take` (ADR 0002
-    /// item 8).
+    /// item 8). Every take must be in `takes_dir`, reached through no linked directory
+    /// (ADR 0003 item 10).
     pub fn with_takes_dir(mut self, takes_dir: &Path) -> JsonlTakeStore {
-        self.blobs = Some(BlobDir::of_takes_dir(takes_dir));
-        self.resource_take = Some(takes_dir.join(crate::resource::RESOURCE_TAKE));
+        self.takes_dir = Some(TakesDir::new(takes_dir));
         self
     }
 
     fn blob_dir(&self, take: &Path) -> BlobDir {
-        self.blobs.clone().unwrap_or_else(|| BlobDir::near(take))
+        self.takes_dir.as_ref().map_or_else(
+            || BlobDir::near(take),
+            |dir| BlobDir::of_takes_dir(dir.path()),
+        )
+    }
+
+    fn files(&self, take: &Path) -> TakesDir {
+        self.takes_dir
+            .clone()
+            .unwrap_or_else(|| TakesDir::holding(take))
     }
 }
 
@@ -475,7 +483,7 @@ impl TakeStore for JsonlTakeStore {
     }
 
     fn load(&self, path: &Path) -> anyhow::Result<Take> {
-        let file = super::files::open(path).context("cannot open")?;
+        let file = self.files(path).open(path).context("cannot open")?;
         let mut reader = BufReader::new(file);
         if reader.fill_buf()?.starts_with(&ZSTD_MAGIC) {
             bail!("compressed takes (ADR 0001 item 6) are not supported yet");
@@ -484,7 +492,9 @@ impl TakeStore for JsonlTakeStore {
     }
 
     fn complete(&self, partial: &Path, footer: &TakeFooter) -> anyhow::Result<()> {
-        let bytes = super::files::read(partial)
+        let files = self.files(partial);
+        let bytes = files
+            .read(partial)
             .with_context(|| format!("cannot read {}", partial.display()))?;
         if bytes.starts_with(&ZSTD_MAGIC) {
             bail!("compressed takes (ADR 0001 item 6) are not supported yet");
@@ -549,7 +559,8 @@ impl TakeStore for JsonlTakeStore {
         .with_context(|| format!("cannot complete {}", partial.display()))?;
         let findings = crate::redact::scan::scan(&self.policy.patterns, out.as_slice())?;
         if !findings.is_empty() {
-            std::fs::remove_file(partial)
+            files
+                .remove_file(partial)
                 .with_context(|| format!("cannot remove {}", partial.display()))?;
             bail!(
                 "the final secret scan found {} match(es) the redaction missed ({}) in {}; \
@@ -559,14 +570,16 @@ impl TakeStore for JsonlTakeStore {
                 partial.display()
             );
         }
-        replace_through(partial, crate::leftovers::COMPLETING_SUFFIX, &out)
+        replace_through(&files, partial, crate::leftovers::COMPLETING_SUFFIX, &out)
     }
 }
 
 impl JsonlTakeStore {
     fn open(&self, path: &Path, header: &TakeHeader) -> anyhow::Result<JsonlTakeWriter> {
         let partial = with_suffix(path, ".partial");
-        let file = super::files::create(&partial)
+        let files = self.files(path);
+        let file = files
+            .create(&partial)
             .with_context(|| format!("cannot create {}", partial.display()))?;
         let mut writer = JsonlTakeWriter {
             path: path.to_owned(),
@@ -578,7 +591,11 @@ impl JsonlTakeStore {
             placeholders: Arc::new(Mutex::new(Placeholders::default())),
             unscanned: Vec::new(),
             blobs: self.blob_dir(path),
-            resource_take: self.resource_take.clone(),
+            files,
+            resource_take: self
+                .takes_dir
+                .as_ref()
+                .map(|dir| dir.path().join(crate::resource::RESOURCE_TAKE)),
             test_id: header
                 .test_id
                 .clone()
@@ -611,6 +628,7 @@ pub struct JsonlTakeWriter {
     placeholders: Arc<Mutex<Placeholders>>,
     unscanned: Vec<StoredUnscanned>,
     blobs: BlobDir,
+    files: TakesDir,
     resource_take: Option<PathBuf>,
     test_id: String,
     resources: Vec<ResourceRecord>,
@@ -924,9 +942,15 @@ impl TakeWriter for JsonlTakeWriter {
             };
             return Err(e.context(left));
         }
-        let JsonlTakeWriter { partial, out, .. } = *self;
+        let JsonlTakeWriter {
+            partial,
+            out,
+            files,
+            ..
+        } = *self;
         drop(out);
-        std::fs::remove_file(&partial)
+        files
+            .remove_file(&partial)
             .with_context(|| format!("cannot remove {}", partial.display()))
     }
 
@@ -967,7 +991,7 @@ impl TakeWriter for JsonlTakeWriter {
         };
         if !findings.is_empty() {
             let stashed = self.stash_resources();
-            let _ = std::fs::remove_file(&self.partial);
+            let _ = self.files.remove_file(&self.partial);
             stashed?;
             bail!(
                 "the final secret scan found {} match(es) the redaction missed ({}); the \
@@ -979,6 +1003,7 @@ impl TakeWriter for JsonlTakeWriter {
         Ok(Sealed {
             partial: self.partial.clone(),
             path: self.path.clone(),
+            takes_dir: self.files.clone(),
             resource_take: self.resource_take.clone(),
         })
     }
@@ -998,19 +1023,22 @@ impl JsonlTakeWriter {
             partial,
             out,
             policy,
+            files,
             ..
         } = *self;
         drop(out);
-        if let Some(deleted) = mark_refused_or_remove(&partial, flushed, &reason)? {
+        if let Some(deleted) = mark_refused_or_remove(&files, &partial, flushed, &reason)? {
             return Ok(deleted);
         }
-        let file = super::files::open(&partial)
+        let file = files
+            .open(&partial)
             .with_context(|| format!("cannot reread {}", partial.display()))?;
         let findings = crate::redact::scan::scan(&policy.patterns, BufReader::new(file))?;
         if findings.is_empty() {
             return Ok(Leftover::Kept(partial));
         }
-        std::fs::remove_file(&partial)
+        files
+            .remove_file(&partial)
             .with_context(|| format!("cannot remove {}", partial.display()))?;
         Ok(Leftover::Deleted(format!(
             "the final secret scan found {} match(es) the redaction missed ({}), so it was \
@@ -1021,7 +1049,9 @@ impl JsonlTakeWriter {
     }
 
     fn final_scan(&self) -> anyhow::Result<Vec<crate::redact::scan::Finding>> {
-        let file = super::files::open(&self.partial)
+        let file = self
+            .files
+            .open(&self.partial)
             .with_context(|| format!("cannot reread {}", self.partial.display()))?;
         crate::redact::scan::scan(&self.policy.patterns, BufReader::new(file))
     }
@@ -1069,8 +1099,9 @@ fn check_schema(record: &Record) -> anyhow::Result<()> {
     }
 }
 
-fn mark_refused(partial: &Path, reason: &str) -> anyhow::Result<()> {
-    let mut bytes = super::files::read(partial)
+fn mark_refused(files: &TakesDir, partial: &Path, reason: &str) -> anyhow::Result<()> {
+    let mut bytes = files
+        .read(partial)
         .with_context(|| format!("cannot reread {}", partial.display()))?;
     bytes.truncate(without_footer(&bytes));
     let end = bytes
@@ -1085,7 +1116,7 @@ fn mark_refused(partial: &Path, reason: &str) -> anyhow::Result<()> {
     *refused = Some(reason.to_owned());
     let mut out = record_line(&header)?;
     out.extend_from_slice(&bytes[end..]);
-    replace_through(partial, crate::leftovers::REFUSING_SUFFIX, &out)
+    replace_through(files, partial, crate::leftovers::REFUSING_SUFFIX, &out)
 }
 
 /// The length of `bytes` without its last line if that line is a footer record, which a
@@ -1101,26 +1132,33 @@ fn without_footer(bytes: &[u8]) -> usize {
 }
 
 fn mark_refused_or_remove(
+    files: &TakesDir,
     partial: &Path,
     flushed: std::io::Result<()>,
     reason: &str,
 ) -> anyhow::Result<Option<Leftover>> {
     let Err(e) = flushed
         .map_err(anyhow::Error::from)
-        .and_then(|()| mark_refused(partial, reason))
+        .and_then(|()| mark_refused(files, partial, reason))
     else {
         return Ok(None);
     };
-    std::fs::remove_file(partial)
+    files
+        .remove_file(partial)
         .with_context(|| format!("cannot remove {}", partial.display()))?;
     Ok(Some(Leftover::Deleted(format!(
         "it could not be marked as refused ({e:#}), so it was deleted"
     ))))
 }
 
-fn replace_through(path: &Path, suffix: &str, bytes: &[u8]) -> anyhow::Result<()> {
+fn replace_through(
+    files: &TakesDir,
+    path: &Path,
+    suffix: &str,
+    bytes: &[u8],
+) -> anyhow::Result<()> {
     let tmp = with_suffix(path, suffix);
-    super::files::replace(path, &tmp, bytes).with_context(|| {
+    files.replace(path, &tmp, bytes).with_context(|| {
         format!(
             "cannot replace {} through {}",
             path.display(),
@@ -1129,11 +1167,11 @@ fn replace_through(path: &Path, suffix: &str, bytes: &[u8]) -> anyhow::Result<()
     })
 }
 
-/// Why the recording at `partial` (a `.partial` file) was refused, if its header says it
+/// Why the recording at `partial` (a `.partial` file of `files`) was refused, if its header says it
 /// was (decision D4). Reads the first line only.
-pub fn refused(partial: &Path) -> anyhow::Result<Option<String>> {
+pub fn refused(files: &TakesDir, partial: &Path) -> anyhow::Result<Option<String>> {
     let mut line = Vec::new();
-    BufReader::new(super::files::open(partial)?).read_until(b'\n', &mut line)?;
+    BufReader::new(files.open(partial)?).read_until(b'\n', &mut line)?;
     match serde_json::from_slice(line.trim_ascii())? {
         Record::Header { refused, .. } => Ok(refused),
         _ => bail!("line 1 is not a header"),
@@ -1932,7 +1970,12 @@ mod tests {
         assert_eq!(take.exchanges.len(), 1);
         let why = "account error: #0 (401) <redacted:anthropic-api-key:1>";
         assert_eq!(take.refused.as_deref(), Some(why));
-        assert_eq!(refused(&partial).unwrap().as_deref(), Some(why));
+        assert_eq!(
+            refused(&TakesDir::holding(&partial), &partial)
+                .unwrap()
+                .as_deref(),
+            Some(why)
+        );
         let marked = std::fs::read(&partial).unwrap();
         let err = format!(
             "{:#}",
@@ -2513,7 +2556,7 @@ mod tests {
         take("a.take", "file_a", false).discard().unwrap();
         take("b.take", "file_b", true).discard().unwrap();
         take("c.take", "file_c", false).keep("refused").unwrap();
-        let (_, stashed) = crate::resource::read(&worklist).unwrap();
+        let (_, stashed) = crate::resource::read(&TakesDir::new(dir.path()), &worklist).unwrap();
         let got: Vec<(&str, Option<&str>)> = stashed
             .iter()
             .map(|r| (r.id.as_str(), r.take.as_deref()))
@@ -2531,7 +2574,13 @@ mod tests {
         let target = dir.path().join("t.take.partial");
         std::fs::create_dir(&target).unwrap();
         std::fs::write(target.join("inside"), "x").unwrap();
-        let err = replace_through(&target, crate::leftovers::REFUSING_SUFFIX, b"new").unwrap_err();
+        let err = replace_through(
+            &TakesDir::new(dir.path()),
+            &target,
+            crate::leftovers::REFUSING_SUFFIX,
+            b"new",
+        )
+        .unwrap_err();
         assert!(format!("{err:#}").contains("cannot replace"), "{err:#}");
         assert!(!with_suffix(&target, crate::leftovers::REFUSING_SUFFIX).exists());
         assert!(
@@ -2543,7 +2592,13 @@ mod tests {
 
         let file = dir.path().join("u.take.partial");
         std::fs::write(&file, "old").unwrap();
-        replace_through(&file, crate::leftovers::REFUSING_SUFFIX, b"new").unwrap();
+        replace_through(
+            &TakesDir::new(dir.path()),
+            &file,
+            crate::leftovers::REFUSING_SUFFIX,
+            b"new",
+        )
+        .unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
         assert!(
             crate::leftovers::partial_copies(dir.path())
@@ -2566,7 +2621,9 @@ mod tests {
         let partial = with_suffix(&path, ".partial");
         assert!(err.starts_with("cannot save its resources"), "{err}");
         assert_eq!(
-            refused(&partial).unwrap().as_deref(),
+            refused(&TakesDir::holding(&partial), &partial)
+                .unwrap()
+                .as_deref(),
             Some("account error: #0 (401)")
         );
         let outcome = crate::finalize::from_disk(&store, dir.path()).unwrap();
@@ -2656,7 +2713,12 @@ mod tests {
         assert_eq!(w.keep("refused").unwrap(), Leftover::Kept(partial.clone()));
         untouched(&victim);
         assert!(regular_file(&partial));
-        assert_eq!(refused(&partial).unwrap().as_deref(), Some("refused"));
+        assert_eq!(
+            refused(&TakesDir::holding(&partial), &partial)
+                .unwrap()
+                .as_deref(),
+            Some("refused")
+        );
         assert!(std::fs::symlink_metadata(&refusing).is_err());
 
         let session = dir.path().join(crate::control::SESSION_TAKE);
@@ -2695,7 +2757,7 @@ mod tests {
             .complete(&partial, &TakeFooter::unfinished_run())
             .unwrap_err();
         assert!(format!("{err:#}").contains("symbolic link"), "{err:#}");
-        assert!(refused(&partial).is_err());
+        assert!(refused(&TakesDir::holding(&partial), &partial).is_err());
     }
 
     #[test]
@@ -2713,7 +2775,9 @@ mod tests {
         );
         assert!(err.contains("a write failed"), "{err}");
         let partial = with_suffix(&path, ".partial");
-        let why = refused(&partial).unwrap().unwrap();
+        let why = refused(&TakesDir::holding(&partial), &partial)
+            .unwrap()
+            .unwrap();
         assert!(why.starts_with("a write failed: "), "{why}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
         let outcome = crate::finalize::from_disk(&store, dir.path()).unwrap();
@@ -2758,7 +2822,9 @@ mod tests {
         assert!(err.contains("cannot save its resources"), "{err}");
         let partial = with_suffix(&path, ".partial");
         assert!(err.contains("kept for debugging"), "{err}");
-        let why = refused(&partial).unwrap().unwrap();
+        let why = refused(&TakesDir::holding(&partial), &partial)
+            .unwrap()
+            .unwrap();
         assert!(why.contains("cannot save its resources"), "{why}");
         assert_eq!(store.load(&partial).unwrap().resources.len(), 1);
     }

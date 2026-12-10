@@ -10,6 +10,7 @@
 
 use crate::exchange::ResponseBody;
 use crate::leftovers::{self, files_ending, links_ending};
+use crate::take::files::TakesDir;
 use crate::take::jsonl;
 use crate::take::{RunExit, Take};
 use serde::Serialize;
@@ -62,11 +63,13 @@ pub fn display(path: &Path) -> String {
 
 /// Lists every take under `dir`, sorted by path, aged against `now`.
 pub fn list(dir: &Path, now: SystemTime) -> anyhow::Result<Listing> {
+    let files = TakesDir::new(dir);
     let takes = paths(dir)?
         .iter()
         .map(|path| {
             let rel = path.strip_prefix(dir).unwrap_or(path);
-            let loaded = crate::take::files::read(path)
+            let loaded = files
+                .read(path)
                 .map_err(anyhow::Error::from)
                 .and_then(|b| jsonl::parse_bytes(&b, None));
             match loaded {

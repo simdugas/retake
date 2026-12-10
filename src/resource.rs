@@ -18,6 +18,7 @@
 
 use crate::escape;
 use crate::exchange::{Exchange, Provider};
+use crate::take::files::TakesDir;
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -287,11 +288,15 @@ pub fn summary(records: &[ResourceRecord]) -> Vec<String> {
     lines
 }
 
-/// A take file's test ID and `resource` records, read line by line without the rest of
+/// The test ID and `resource` records of a take file in `files`, read line by line without the rest of
 /// the take parser: lines that are not JSON objects, or not `resource` records, are
 /// skipped, so a damaged take still gives up its resources.
-pub fn read(path: &Path) -> anyhow::Result<(Option<String>, Vec<ResourceRecord>)> {
-    let file = crate::take::files::open(path)
+pub fn read(
+    files: &TakesDir,
+    path: &Path,
+) -> anyhow::Result<(Option<String>, Vec<ResourceRecord>)> {
+    let file = files
+        .open(path)
         .with_context(|| format!("cannot open {}", path.display()))?;
     let mut test_id = None;
     let mut records = Vec::new();
@@ -338,22 +343,27 @@ pub fn stash(file: &Path, records: &[ResourceRecord]) -> anyhow::Result<usize> {
     let _guard = RESOURCE_TAKE_WRITE_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    let files = TakesDir::holding(file);
     let exists = std::fs::symlink_metadata(file).is_ok();
-    let existing = if exists { read(file)?.1 } else { Vec::new() };
+    let existing = if exists {
+        read(&files, file)?.1
+    } else {
+        Vec::new()
+    };
     let mut have: BTreeSet<(String, String, String, Action)> = existing
         .iter()
         .map(|r| (r.provider.clone(), r.kind.clone(), r.id.clone(), r.action))
         .collect();
     let mut out = Vec::new();
     if exists {
-        if !ends_with_newline(file)? {
+        if !ends_with_newline(&files, file)? {
             out.push(b'\n');
         }
     } else {
-        if let Some(dir) = file.parent() {
-            std::fs::create_dir_all(dir)
-                .with_context(|| format!("cannot create {}", dir.display()))?;
-        }
+        let dir = files.path();
+        files
+            .create_dir_all(dir)
+            .with_context(|| format!("cannot create {}", dir.display()))?;
         out.extend_from_slice(&header_line()?);
     }
     let mut added = 0;
@@ -366,7 +376,8 @@ pub fn stash(file: &Path, records: &[ResourceRecord]) -> anyhow::Result<usize> {
     if added == 0 {
         return Ok(0);
     }
-    let mut f = crate::take::files::append(file)
+    let mut f = files
+        .append(file)
         .with_context(|| format!("cannot open {}", file.display()))?;
     f.write_all(&out)
         .and_then(|()| f.sync_all())
@@ -376,9 +387,10 @@ pub fn stash(file: &Path, records: &[ResourceRecord]) -> anyhow::Result<usize> {
 
 /// Whether the file at `file` is empty or ends with a newline, so that an appended record
 /// does not join a line torn by an earlier, interrupted write.
-fn ends_with_newline(file: &Path) -> anyhow::Result<bool> {
+fn ends_with_newline(files: &TakesDir, file: &Path) -> anyhow::Result<bool> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut f = crate::take::files::open(file)
+    let mut f = files
+        .open(file)
         .with_context(|| format!("cannot open {}", file.display()))?;
     if f.metadata()?.len() == 0 {
         return Ok(true);
@@ -396,8 +408,9 @@ pub fn rewrite(file: &Path, records: &[ResourceRecord]) -> anyhow::Result<()> {
     let _guard = RESOURCE_TAKE_WRITE_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    let files = TakesDir::holding(file);
     if records.is_empty() {
-        return match std::fs::remove_file(file) {
+        return match files.remove_file(file) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 Err(e).with_context(|| format!("cannot remove {}", file.display()))
             }
@@ -411,7 +424,7 @@ pub fn rewrite(file: &Path, records: &[ResourceRecord]) -> anyhow::Result<()> {
     let mut tmp = file.as_os_str().to_owned();
     tmp.push(".rewriting");
     let tmp = PathBuf::from(tmp);
-    crate::take::files::replace(file, &tmp, &out).with_context(|| {
+    files.replace(file, &tmp, &out).with_context(|| {
         format!(
             "cannot replace {} through {}",
             file.display(),
@@ -424,19 +437,20 @@ pub fn rewrite(file: &Path, records: &[ResourceRecord]) -> anyhow::Result<()> {
 /// `_resource.take` at `file`, labelled with where they came from. Returns how many
 /// were appended.
 pub fn stash_take(take: &Path, file: &Path) -> anyhow::Result<usize> {
-    let (test_id, records) = read(take)?;
-    let dir = file.parent().unwrap_or(Path::new(""));
-    stash(file, &labelled(net(&records), take, dir, test_id))
+    let files = TakesDir::holding(file);
+    let (test_id, records) = read(&files, take)?;
+    stash(file, &labelled(net(&records), take, files.path(), test_id))
 }
 
 /// Before the take at `old` is replaced by `new` (or removed, `new` is `None`): copies
 /// its outstanding resources that `new` does not name to `_resource.take` at `file`, so
 /// `retake reap` still finds them. A missing or unreadable `old` copies nothing.
 pub fn stash_superseded(old: &Path, new: Option<&Path>, file: &Path) -> anyhow::Result<usize> {
-    let Ok((test_id, records)) = read(old) else {
+    let files = TakesDir::holding(file);
+    let Ok((test_id, records)) = read(&files, old) else {
         return Ok(0);
     };
-    let named: BTreeSet<(String, String, String)> = match new.map(read) {
+    let named: BTreeSet<(String, String, String)> = match new.map(|new| read(&files, new)) {
         Some(Ok((_, new))) => new
             .iter()
             .map(|r| (r.provider.clone(), r.kind.clone(), r.id.clone()))
@@ -447,8 +461,7 @@ pub fn stash_superseded(old: &Path, new: Option<&Path>, file: &Path) -> anyhow::
         .into_iter()
         .filter(|r| !named.contains(&(r.provider.clone(), r.kind.clone(), r.id.clone())))
         .collect();
-    let dir = file.parent().unwrap_or(Path::new(""));
-    stash(file, &labelled(left, old, dir, test_id))
+    stash(file, &labelled(left, old, files.path(), test_id))
 }
 
 fn labelled(

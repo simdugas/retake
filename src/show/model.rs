@@ -560,10 +560,9 @@ fn withheld(v: &Value) -> Stored {
 
 fn blob(v: &Value, blobs: &BlobDir) -> Stored {
     let file = BlobRef::from_json(v).map(|r| {
-        let path = blobs.path(&r);
         (
             format!("{}/{}", crate::take::blobs::DIR, r.file_name()),
-            path.is_file(),
+            blobs.holds(&r),
         )
     });
     Stored {

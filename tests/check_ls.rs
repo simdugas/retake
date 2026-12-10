@@ -885,8 +885,6 @@ mod links {
             .iter()
             .map(|(p, s, k, m)| (p.as_str(), s.as_str(), k.as_str(), m.as_str()))
             .collect();
-        let not_checked = "it is a symbolic link to a directory, which `retake check` does not \
-                           follow; the takes in it are not checked";
         assert_eq!(
             found,
             [
@@ -899,8 +897,9 @@ mod links {
                     "a symbolic link where Retake keeps a temporary copy of a .partial file; \
                      remove it"
                 ),
-                ("takes/linked", "warning", "unreadable", not_checked),
-                ("takes/t/cycle", "warning", "unreadable", not_checked),
+                ("takes/linked", "error", "unreadable", LINK_ERROR),
+                ("takes/notes.md", "error", "unreadable", LINK_ERROR),
+                ("takes/t/cycle", "error", "unreadable", LINK_ERROR),
             ]
         );
         assert_eq!(report["takes"], 1, "_resource.take is not counted");
@@ -908,18 +907,17 @@ mod links {
     }
 
     #[test]
-    fn a_linked_directory_alone_passes_with_a_warning() {
-        // ADR 0003 item 10: links in the directories above a take are followed as usual.
+    fn a_linked_directory_alone_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "elsewhere/good.take", &good_take());
         std::fs::create_dir(dir.path().join("takes")).unwrap();
         symlink("../elsewhere", dir.path().join("takes/linked")).unwrap();
         let out = check(dir.path(), true);
-        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(out.status.code(), Some(1));
         let report = json_output(&out, retake::schema::check_v1());
         assert_eq!(
             (&report["errors"], &report["warnings"]),
-            (&json!(0), &json!(1))
+            (&json!(1), &json!(0))
         );
 
         for command in ["ls", "show"] {
@@ -928,8 +926,8 @@ mod links {
             let err = String::from_utf8_lossy(&out.stderr);
             assert!(
                 err.contains(
-                    "retake: warning: takes/linked is a symbolic link to a directory; the \
-                     takes in it are not read"
+                    "retake: warning: takes/linked is a symbolic link; Retake does not follow \
+                     links in a takes directory; the takes in it are not read"
                 ),
                 "{command}: {err}"
             );
@@ -937,7 +935,7 @@ mod links {
     }
 
     #[test]
-    fn check_reports_a_linked_blob_and_follows_a_linked_blobs_directory() {
+    fn check_reports_a_linked_blob_and_a_linked_blobs_directory() {
         use retake::take::blobs::{BlobDir, BlobRef};
         let dir = tempfile::tempdir().unwrap();
         let takes = dir.path().join("takes");
@@ -950,15 +948,35 @@ mod links {
             "t/good.take",
             &good_take().replace("\"hi\"", &content.to_string()),
         );
-        let elsewhere = BlobDir {
-            dir: dir.path().join("elsewhere"),
-        };
+        let elsewhere = BlobDir::of_takes_dir(&dir.path().join("elsewhere"));
         elsewhere.write(&blob, b"png bytes").unwrap();
-        symlink("../elsewhere", takes.join("_blobs")).unwrap();
+        symlink("../elsewhere/_blobs", takes.join("_blobs")).unwrap();
         let out = check(dir.path(), true);
-        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(out.status.code(), Some(1));
         let report = json_output(&out, retake::schema::check_v1());
-        assert_eq!(report["findings"], json!([]));
+        let error = |path: &str, kind: &str, message: String| {
+            (
+                path.to_owned(),
+                "error".to_owned(),
+                kind.to_owned(),
+                message,
+            )
+        };
+        assert_eq!(
+            findings(&report),
+            [
+                error(
+                    "takes/t/good.take",
+                    "blob",
+                    format!(
+                        "cannot read blob {}: takes/_blobs {}",
+                        blob.file_name(),
+                        LINK_ERROR.strip_prefix("it ").unwrap()
+                    )
+                ),
+                error("takes/_blobs", "unreadable", LINK_ERROR.to_owned()),
+            ]
+        );
 
         std::fs::remove_file(takes.join("_blobs")).unwrap();
         let blobs = BlobDir::of_takes_dir(&takes);

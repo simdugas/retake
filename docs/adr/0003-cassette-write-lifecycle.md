@@ -162,16 +162,46 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
     `_resource.take` that is a symbolic link (or is not a regular file), naming it, and
     creates temporary files only where nothing exists (item 5), so a link can neither
     redirect a write to a file elsewhere nor make a read never end (a link to
-    `/dev/zero`). Links in the directories above these files are followed as usual.
+    `/dev/zero`).
 
-    `retake check`, `retake ls` and `retake show` search a takes directory without
-    following any link in it. `check` reports a linked take, `.partial` or
-    `_resource.take` as an error, and `ls` and `show` treat a linked take as unreadable.
-    A linked directory is not searched: it can lead outside the takes directory or back
-    into it. Replay does read takes through it, so these commands warn about it
-    (`_blobs/` excepted: it holds no takes). `check` also warns about a link at the name
-    of a temporary copy of a `.partial`, which Retake never reads and removes before
-    writing.
+    **No directory inside a takes directory may be a symbolic link either**, `_blobs/`
+    included: a commit can link one to a directory elsewhere, and a recording would then
+    write or replace files there. Retake refuses every path through such a link, whether
+    it reads, writes, creates, renames or removes it, and creates no directory through
+    it. This holds wherever the link leads, also back into the takes directory. The
+    error names the linked directory (escaped, ADR 0015 item 7). The takes directory
+    itself, and the directories above it, may be links: the user chose that path.
+
+    All these operations go through one type (`TakesDir` in `src/take/files.rs`), which
+    looks at each directory between the takes directory and the file before using the
+    path. That is sound for a link in the repository, which is there before Retake
+    starts. Not covered:
+
+    - A process that swaps a directory for a link between the check and the use. It can
+      already write as the user.
+    - Hard links and mounts, which a commit cannot hold.
+    - A take that `retake show` is given by a path outside `--takes-dir`. Retake cannot
+      tell where its takes directory begins, so only the file itself may not be a link.
+      `show` only reads.
+
+    What the commands do with links:
+
+    - `retake check`, `retake ls`, `retake show`, `retake upgrade`, `retake clean`,
+      `retake reap` and `retake finalize` search a takes directory without following any
+      link in it.
+    - `check` reports a linked take, `.partial`, `_resource.take` or directory as an
+      error. A link that leads nowhere counts as a linked directory, since Retake cannot
+      tell what it was meant for.
+    - `ls` and `show` treat a linked take as unreadable, and warn about a linked
+      directory, as `reap` and `finalize` do.
+    - `upgrade` reports linked takes and directories, and fails.
+    - `clean` removes a linked `.partial`, or a link at the name of a temporary copy,
+      like any leftover (item 5). It removes the link, never its target, and saves no
+      resources from it (item 9). A linked directory makes `clean` fail, after it has
+      removed the other leftovers. It then removes no blobs, since a take it cannot see
+      may use them.
+    - `check` warns about a link at the name of a temporary copy of a `.partial`, which
+      Retake never reads and removes before writing.
 
 ## Alternatives considered
 

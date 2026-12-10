@@ -154,7 +154,7 @@ fn stash_creates_a_take_and_skips_what_it_has() {
     let take = crate::take::jsonl::parse_bytes(text.as_bytes(), None).unwrap();
     assert_eq!(take.resources, [r.clone()]);
     assert!(take.footer.is_none());
-    let (test_id, read_back) = read(&file).unwrap();
+    let (test_id, read_back) = read(&TakesDir::holding(&file), &file).unwrap();
     assert_eq!(test_id.as_deref(), Some(RESOURCE_TEST_ID));
     assert_eq!(read_back, [r]);
     rewrite(&file, &[]).unwrap();
@@ -174,7 +174,7 @@ fn stash_starts_a_new_line_after_a_torn_one() {
     std::io::Write::write_all(&mut f, br#"{"type":"resource","provider":"anthr"#).unwrap();
     let b = record("file", "file_b", Action::Created, 1);
     assert_eq!(stash(&file, std::slice::from_ref(&b)).unwrap(), 1);
-    assert_eq!(read(&file).unwrap().1, [a, b]);
+    assert_eq!(read(&TakesDir::holding(&file), &file).unwrap().1, [a, b]);
 }
 
 #[test]
@@ -192,7 +192,7 @@ fn records_without_an_id_are_skipped() {
         b"{\"type\":\"resource\",\"provider\":\"anthropic\",\"kind\":\"file\",\"id\":\"\",\"action\":\"created\"}\n",
     )
     .unwrap();
-    assert_eq!(read(&file).unwrap().1, [a]);
+    assert_eq!(read(&TakesDir::holding(&file), &file).unwrap().1, [a]);
 }
 
 #[cfg(unix)]
@@ -206,7 +206,7 @@ fn a_linked_resource_take_is_never_read_or_written_through() {
     let a = record("file", "file_a", Action::Created, 0);
     let e = format!("{:#}", stash(&file, std::slice::from_ref(&a)).unwrap_err());
     assert!(e.contains("symbolic link"), "{e}");
-    assert!(read(&file).is_err());
+    assert!(read(&TakesDir::holding(&file), &file).is_err());
     assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
 
     std::fs::remove_file(&file).unwrap();
@@ -214,7 +214,7 @@ fn a_linked_resource_take_is_never_read_or_written_through() {
     std::os::unix::fs::symlink(&victim, &rewriting).unwrap();
     rewrite(&file, std::slice::from_ref(&a)).unwrap();
     assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
-    assert_eq!(read(&file).unwrap().1, [a]);
+    assert_eq!(read(&TakesDir::holding(&file), &file).unwrap().1, [a]);
 }
 
 #[test]
@@ -246,7 +246,7 @@ fn superseded_takes_hand_over_what_the_new_take_does_not_name() {
         &[record("file", "file_b", Action::Deleted, 0)],
     );
     assert_eq!(stash_superseded(&old, Some(&new), &file).unwrap(), 1);
-    let (_, stashed) = read(&file).unwrap();
+    let (_, stashed) = read(&TakesDir::holding(&file), &file).unwrap();
     assert_eq!(stashed.len(), 1);
     assert_eq!(stashed[0].id, "file_a");
     assert_eq!(stashed[0].take.as_deref(), Some("a.take"));
@@ -257,7 +257,7 @@ fn superseded_takes_hand_over_what_the_new_take_does_not_name() {
     );
 
     assert_eq!(stash_take(&new, &file).unwrap(), 1);
-    let (_, stashed) = read(&file).unwrap();
+    let (_, stashed) = read(&TakesDir::holding(&file), &file).unwrap();
     assert_eq!(stashed[1].action, Action::Deleted);
     assert_eq!(stashed[1].take.as_deref(), Some("a.take"));
 }

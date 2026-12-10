@@ -16,6 +16,7 @@ pub mod terminal;
 
 use crate::dependents;
 use crate::take::blobs::BlobDir;
+use crate::take::files::TakesDir;
 use crate::take::{SESSION_TEST_ID, Take, jsonl};
 use model::{Session, TakeView};
 use serde_json::Value;
@@ -29,6 +30,8 @@ pub struct Target {
     /// As given on the command line, or relative to the takes directory as `retake ls`
     /// prints it.
     pub label: String,
+    /// The takes directory it is in.
+    pub takes_dir: TakesDir,
 }
 
 /// The takes named by `args`, each a take file's path, a path relative to `takes_dir`
@@ -39,6 +42,7 @@ pub fn resolve(takes_dir: &Path, args: &[String]) -> anyhow::Result<Vec<Result<T
     let under = |path: &Path| Target {
         label: crate::ls::display(path.strip_prefix(takes_dir).unwrap_or(path)),
         path: path.to_path_buf(),
+        takes_dir: TakesDir::new(takes_dir),
     };
     if args.is_empty() {
         return Ok(crate::ls::paths(takes_dir)?
@@ -54,6 +58,7 @@ pub fn resolve(takes_dir: &Path, args: &[String]) -> anyhow::Result<Vec<Result<T
             targets.push(Ok(Target {
                 path: given.to_path_buf(),
                 label: arg.clone(),
+                takes_dir: TakesDir::around(given, takes_dir),
             }));
             continue;
         }
@@ -88,10 +93,11 @@ fn is_take(path: &Path) -> bool {
 }
 
 fn test_ids(dir: &Path) -> anyhow::Result<Vec<(PathBuf, String)>> {
+    let files = TakesDir::new(dir);
     Ok(crate::ls::paths(dir)?
         .into_iter()
         .filter_map(|path| {
-            let text = crate::take::files::read(&path).ok()?;
+            let text = files.read(&path).ok()?;
             let first = text.split(|&b| b == b'\n').next()?;
             let header: Value = serde_json::from_slice(first).ok()?;
             let id = header.get("test_id")?.as_str()?.to_owned();
@@ -103,7 +109,7 @@ fn test_ids(dir: &Path) -> anyhow::Result<Vec<(PathBuf, String)>> {
 /// Reads the take at `target` and builds its view, aged against `now`. Fails, with the
 /// reason, when the take cannot be read or does not parse.
 pub fn load(target: &Target, now: SystemTime) -> anyhow::Result<TakeView> {
-    let bytes = crate::take::files::read(&target.path)?;
+    let bytes = target.takes_dir.read(&target.path)?;
     let take = jsonl::parse_bytes(&bytes, None)?;
     let records: Vec<Value> = bytes
         .split(|&b| b == b'\n')
@@ -125,7 +131,7 @@ pub fn load(target: &Target, now: SystemTime) -> anyhow::Result<TakeView> {
 fn session(path: &Path, take: &Take) -> Option<Session> {
     let parent = path.parent()?;
     let read = |p: &Path| {
-        let bytes = crate::take::files::read(p).ok()?;
+        let bytes = TakesDir::holding(p).read(p).ok()?;
         jsonl::parse_bytes(&bytes, None).ok()
     };
     if take.header.test_id.as_deref() == Some(SESSION_TEST_ID) {

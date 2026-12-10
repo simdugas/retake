@@ -15,6 +15,7 @@
 
 use crate::escape;
 use crate::resource::{self, Action, Endpoint, ResourceRecord};
+use crate::take::files::TakesDir;
 use std::collections::BTreeSet;
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -75,12 +76,19 @@ impl Entry {
 pub fn plan(dir: &Path) -> anyhow::Result<Plan> {
     let mut plan = Plan::default();
     let worklist_path = dir.join(resource::RESOURCE_TAKE);
-    let mut takes = crate::leftovers::files_ending(dir, ".take")
-        .map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))?;
+    let listed = |e| anyhow::anyhow!("cannot list {}: {e}", dir.display());
+    let linked = crate::leftovers::linked_dirs(dir).map_err(listed)?;
+    plan.warnings.extend(
+        linked
+            .iter()
+            .map(|l| format!("{l}; the resources in it are not listed")),
+    );
+    let mut takes = crate::leftovers::files_ending(dir, ".take").map_err(listed)?;
     takes.retain(|p| p != &worklist_path);
+    let files = TakesDir::new(dir);
     let mut committed = Vec::new();
     for take in &takes {
-        match resource::read(take) {
+        match resource::read(&files, take) {
             Ok((test_id, records)) => {
                 let label = resource::label(take, dir);
                 committed.extend(records.into_iter().map(|mut r| {
@@ -93,7 +101,7 @@ pub fn plan(dir: &Path) -> anyhow::Result<Plan> {
         }
     }
     if worklist_path.exists() {
-        plan.worklist = resource::read(&worklist_path)?.1;
+        plan.worklist = resource::read(&files, &worklist_path)?.1;
     }
     plan.committed = committed
         .iter()

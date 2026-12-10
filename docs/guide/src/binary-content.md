@@ -73,6 +73,8 @@ blob it refers to must exist and match its hash; otherwise replay refuses the ta
 2), naming the missing or changed blob, and `retake check` reports it. `retake clean`
 removes blobs no take refers to.
 
+`_blobs/` must be a real directory: Retake refuses one that is a symbolic link.
+
 Commit `_blobs/` with the takes. Git diffs of binary files are not useful, so mark them
 binary (`retake init` adds the first line below), and consider Git LFS for large ones, e.g.
 in `.gitattributes`:

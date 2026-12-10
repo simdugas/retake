@@ -66,5 +66,9 @@ nothing.
 [Blobs](binary-content.md#blobs)); `--dry-run` lists them. If a take cannot be read, no blob is removed,
 since it could refer to any of them.
 
+A `.partial` file that is a symbolic link is removed too: the link, never the file it
+leads to. `retake clean` does not search a linked directory. It names the link, removes no
+blobs and exits 2.
+
 `retake clean` only deletes local files. Resources a removed `.partial` created on the
 provider are first copied to `_resource.take`, so `retake reap` can still delete them.

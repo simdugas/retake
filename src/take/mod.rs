@@ -404,6 +404,8 @@ impl Leftover {
 pub struct Sealed {
     pub partial: PathBuf,
     pub path: PathBuf,
+    /// The takes directory both are in.
+    pub takes_dir: files::TakesDir,
     /// `_resource.take`, which receives the replaced take's outstanding resources.
     pub resource_take: Option<PathBuf>,
 }
@@ -426,13 +428,15 @@ impl Sealed {
                 },
             )?;
         }
-        std::fs::rename(&self.partial, &self.path).map_err(|e| {
-            anyhow::anyhow!(
-                "cannot rename {} to {}: {e}",
-                self.partial.display(),
-                self.path.display()
-            )
-        })
+        self.takes_dir
+            .rename(&self.partial, &self.path)
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "cannot rename {} to {}: {e}",
+                    self.partial.display(),
+                    self.path.display()
+                )
+            })
     }
 }
 

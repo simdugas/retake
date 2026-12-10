@@ -1,6 +1,7 @@
 //! Leftover `.partial` files (ADR 0003 item 5) and unreferenced blobs (ADR 0009 item 4):
 //! `retake clean` and `retake init`.
 
+use crate::take::files::{LinkedDir, TakesDir};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -74,18 +75,15 @@ pub fn links_ending(links: &[PathBuf], suffix: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Those of `links` that lead to a directory which may hold takes: not a `_blobs/`, and
-/// not a link in a take's place, which is refused whatever it leads to (ADR 0003 item 10).
-pub fn linked_dirs(links: &[PathBuf]) -> Vec<PathBuf> {
-    links
-        .iter()
-        .filter(|l| {
-            l.file_name().is_some_and(|n| n != crate::take::blobs::DIR)
-                && !is_take_name(l)
-                && l.is_dir()
-        })
-        .cloned()
-        .collect()
+/// The links under `dir` that Retake refuses as directories (ADR 0003 item 10), sorted:
+/// those that lead to a directory, or nowhere, where Retake cannot tell what they were
+/// meant for. A link in a take's or `.partial`'s place is refused as a file instead.
+pub fn linked_dirs(dir: &Path) -> std::io::Result<Vec<LinkedDir>> {
+    Ok(links(dir)?
+        .into_iter()
+        .filter(|l| !is_take_name(l) && std::fs::metadata(l).map_or(true, |m| m.is_dir()))
+        .map(LinkedDir)
+        .collect())
 }
 
 fn is_take_name(path: &Path) -> bool {
@@ -121,16 +119,29 @@ fn walk(dir: &Path, found: &mut impl FnMut(PathBuf, std::fs::FileType)) -> std::
 }
 
 /// `retake clean`: removes (or with `dry_run` only lists) every leftover `.partial` under
-/// `dir` and every temporary copy of one ([`partial_copies`]), then every blob in `dir/_blobs/` that no take refers to (ADR 0009 item 4),
-/// writing one line per file to `out`. Returns how many files it found.
+/// `dir` and every temporary copy of one ([`partial_copies`]), then every blob in
+/// `dir/_blobs/` that no take refers to (ADR 0009 item 4), writing one line per file to
+/// `out`. A linked `.partial` or copy is removed itself, never its target. Fails when a
+/// directory under `dir` is a link, without removing blobs (ADR 0003 item 10). Returns
+/// how many files it found.
 pub fn clean(dir: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<usize> {
     let listed = |found: std::io::Result<Vec<PathBuf>>| {
         found.map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))
     };
-    let partials = listed(partials(dir))?;
-    let copies = listed(partial_copies(dir))?;
+    let files = TakesDir::new(dir);
+    let links = listed(links(dir))?;
+    let linked =
+        linked_dirs(dir).map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))?;
+    let mut partials = listed(partials(dir))?;
+    partials.extend(links_ending(&links, PARTIAL_SUFFIX));
+    partials.sort();
+    let mut copies = listed(partial_copies(dir))?;
+    for suffix in [REFUSING_SUFFIX, COMPLETING_SUFFIX] {
+        copies.extend(links_ending(&links, &format!("{PARTIAL_SUFFIX}{suffix}")));
+    }
+    copies.sort();
     let verb = if dry_run { "would remove" } else { "removed" };
-    if partials.is_empty() && copies.is_empty() {
+    if partials.is_empty() && copies.is_empty() && linked.is_empty() {
         writeln!(
             out,
             "retake: no leftover .partial files in {}",
@@ -139,7 +150,7 @@ pub fn clean(dir: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<
     }
     for path in &partials {
         // ADR 0003 item 9: a leftover's resources stay findable by `retake reap`.
-        if !dry_run {
+        if !dry_run && !links.contains(path) {
             let file = dir.join(crate::resource::RESOURCE_TAKE);
             match crate::resource::stash_take(path, &file) {
                 Ok(0) => {}
@@ -155,14 +166,25 @@ pub fn clean(dir: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<
                 ),
             }
         }
-        remove(path, dry_run, out)?;
+        remove(&files, path, dry_run, out)?;
     }
     for path in &copies {
-        remove(path, dry_run, out)?;
+        remove(&files, path, dry_run, out)?;
     }
     let found = partials.len() + copies.len();
     if found > 0 {
         writeln!(out, "retake: {verb} {found} leftover .partial file(s)")?;
+    }
+    if !linked.is_empty() {
+        for l in &linked {
+            writeln!(out, "retake: {l}")?;
+        }
+        anyhow::bail!(
+            "{} linked directory(ies) in {} were not cleaned, so no blobs were either: a \
+             take in them may use one; remove the links and run `retake clean` again",
+            linked.len(),
+            dir.display()
+        );
     }
     let blobs = match unreferenced_blobs(dir)? {
         Unreferenced::Blobs(blobs) => blobs,
@@ -172,7 +194,7 @@ pub fn clean(dir: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<
         }
     };
     for path in &blobs {
-        remove(path, dry_run, out)?;
+        remove(&files, path, dry_run, out)?;
     }
     if !blobs.is_empty() {
         writeln!(
@@ -184,13 +206,20 @@ pub fn clean(dir: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<
     Ok(found + blobs.len())
 }
 
-fn remove(path: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<()> {
+fn remove(
+    files: &TakesDir,
+    path: &Path,
+    dry_run: bool,
+    out: &mut impl Write,
+) -> anyhow::Result<()> {
+    let name = crate::escape::line(&path.display().to_string());
     if dry_run {
-        writeln!(out, "retake: would remove {}", path.display())?;
+        writeln!(out, "retake: would remove {name}")?;
     } else {
-        std::fs::remove_file(path)
+        files
+            .remove_file(path)
             .map_err(|e| anyhow::anyhow!("cannot remove {}: {e}", path.display()))?;
-        writeln!(out, "retake: removed {}", path.display())?;
+        writeln!(out, "retake: removed {name}")?;
     }
     Ok(())
 }
@@ -216,9 +245,11 @@ fn unreferenced_blobs(dir: &Path) -> anyhow::Result<Unreferenced> {
             z.display()
         )));
     }
+    let takes_dir = TakesDir::new(dir);
     let mut refs = std::collections::BTreeSet::new();
     for take in list(".take")? {
-        let text = match crate::take::files::read(&take)
+        let text = match takes_dir
+            .read(&take)
             .and_then(|b| String::from_utf8(b).map_err(std::io::Error::other))
         {
             Ok(t) => t,
