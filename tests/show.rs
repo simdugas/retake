@@ -27,16 +27,14 @@ fn show(dir: &Path, args: &[&str], options: Options) -> String {
 }
 
 fn snapshot(name: &str, actual: &str) {
-    let actual = actual.replace(
-        &format!("Retake {}", env!("CARGO_PKG_VERSION")),
-        "Retake <this version>",
-    );
+    let version = regex::Regex::new(r"(?m) by Retake \d+\.\d+\.\d+$").unwrap();
+    let actual = version.replace_all(actual, " by Retake <version>");
     let path = root()
         .join("tests/snapshots/show")
         .join(format!("{name}.txt"));
     if std::env::var_os("RETAKE_UPDATE_SNAPSHOTS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, &actual).unwrap();
+        std::fs::write(&path, actual.as_bytes()).unwrap();
         return;
     }
     let expected = std::fs::read_to_string(&path).unwrap_or_else(|e| {

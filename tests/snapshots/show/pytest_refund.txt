@@ -1,6 +1,6 @@
 test_refund.py/test_order_not_arrived.take
   test      test_refund.py::test_order_not_arrived
-  recorded  2026-12-10T12:21:57.110Z (0s ago) by Retake <this version>
+  recorded  2026-12-10T12:21:57.110Z (0s ago) by Retake <version>
   result    passed
   stale     no
   models    claude-haiku-5-5
@@ -41,7 +41,7 @@ test_refund.py/test_order_not_arrived.take
 
 test_refund.py/test_refund_amount/case-all.take
   test      test_refund.py::test_refund_amount[all]
-  recorded  2026-12-10T12:21:54.514Z (0s ago) by Retake <this version>
+  recorded  2026-12-10T12:21:54.514Z (0s ago) by Retake <version>
   result    passed
   stale     no
   models    claude-haiku-5-5
@@ -78,7 +78,7 @@ test_refund.py/test_refund_amount/case-all.take
 
 test_refund.py/test_refund_amount/case-quarter.take
   test      test_refund.py::test_refund_amount[quarter]
-  recorded  2026-12-10T12:21:52.272Z (0s ago) by Retake <this version>
+  recorded  2026-12-10T12:21:52.272Z (0s ago) by Retake <version>
   result    passed
   stale     no
   models    claude-haiku-5-5
@@ -116,7 +116,7 @@ test_refund.py/test_refund_amount/case-quarter.take
 
 test_refund.py/test_refund_half.take
   test      test_refund.py::test_refund_half
-  recorded  2026-12-10T12:21:48.628Z (0s ago) by Retake <this version>
+  recorded  2026-12-10T12:21:48.628Z (0s ago) by Retake <version>
   result    passed
   stale     no
   models    claude-haiku-5-5
@@ -154,7 +154,7 @@ test_refund.py/test_refund_half.take
 
 test_refund.py/test_refund_half_streamed.take
   test      test_refund.py::test_refund_half_streamed
-  recorded  2026-12-10T12:22:00.934Z (0s ago) by Retake <this version>
+  recorded  2026-12-10T12:22:00.934Z (0s ago) by Retake <version>
   result    passed
   stale     no
   models    claude-haiku-5-5
