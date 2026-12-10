@@ -8,6 +8,35 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-10
+
+### Security
+
+- Retake no longer follows symbolic links to directories inside the takes directory,
+  `_blobs` included. Retake 0.2.0 read and wrote files through them, so a pull request
+  that added such a link could make a recording write files outside the takes directory.
+  With a linked `_blobs`, `retake clean` could also delete files there.
+
+### Changed
+
+- Recording and replay refuse a take when it or one of its blobs is in a linked directory.
+  Replace the link with a real directory. The takes directory itself may still be a link.
+- Other commands also report a linked directory:
+  - `retake check` and `retake upgrade` fail with exit code 1.
+  - `retake clean` removes no blobs and exits 2.
+  - `retake ls`, `retake show`, `retake reap` and `retake finalize` warn.
+- A broken link in the takes directory counts as a linked directory, unless it has the
+  name of a take or `.partial` file. `retake check` therefore fails on it.
+
+### Fixed
+
+- `retake check`, `retake ls`, `retake show` and `retake upgrade` no longer skip a take
+  that is a symbolic link. They report it and exit 1. `retake check` does the same for a
+  linked `.partial` file.
+- `retake clean` no longer skips a linked `.partial` file. It removes the link and leaves
+  its target alone.
+- The error for a take that cannot be opened names the file once, not up to three times.
+
 ## [0.2.0] - 2026-12-10
 
 ### Upgrading from 0.1.0
@@ -260,6 +289,7 @@ The first release.
   `https://simdugas.github.io/retake/`, where the JSON Schemas' `$id`s point
   (`https://simdugas.github.io/retake/schema/`).
 
-[Unreleased]: https://github.com/simdugas/retake/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/simdugas/retake/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/simdugas/retake/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/simdugas/retake/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/simdugas/retake/releases/tag/v0.1.0
