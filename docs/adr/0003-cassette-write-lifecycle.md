@@ -164,6 +164,15 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
     redirect a write to a file elsewhere nor make a read never end (a link to
     `/dev/zero`). Links in the directories above these files are followed as usual.
 
+    `retake check`, `retake ls` and `retake show` search a takes directory without
+    following any link in it. `check` reports a linked take, `.partial` or
+    `_resource.take` as an error, and `ls` and `show` treat a linked take as unreadable.
+    A linked directory is not searched: it can lead outside the takes directory or back
+    into it. Replay does read takes through it, so these commands warn about it
+    (`_blobs/` excepted: it holds no takes). `check` also warns about a link at the name
+    of a temporary copy of a `.partial`, which Retake never reads and removes before
+    writing.
+
 ## Alternatives considered
 
 - **Buffer in memory and write at the end.** Simple and atomic, but memory grows with

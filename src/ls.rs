@@ -9,7 +9,7 @@
 //! A take that cannot be read is listed with the reason; `retake ls` then exits 1.
 
 use crate::exchange::ResponseBody;
-use crate::leftovers::files_ending;
+use crate::leftovers::{self, files_ending, links_ending};
 use crate::take::jsonl;
 use crate::take::{RunExit, Take};
 use serde::Serialize;
@@ -87,17 +87,22 @@ pub fn list(dir: &Path, now: SystemTime) -> anyhow::Result<Listing> {
 }
 
 /// Every take under `dir`, sorted: `*.take` and `*.take.zst`, without `_resource.take`.
+/// Symbolic links are included: reading one fails (ADR 0003 item 10).
 pub fn paths(dir: &Path) -> anyhow::Result<Vec<std::path::PathBuf>> {
     anyhow::ensure!(
         dir.is_dir(),
         "{} is not a directory (pass --takes-dir)",
         dir.display()
     );
-    let list = |suffix| {
-        files_ending(dir, suffix).map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))
+    let listed = |found: std::io::Result<Vec<std::path::PathBuf>>| {
+        found.map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))
     };
-    let mut paths = list(".take")?;
-    paths.extend(list(".take.zst")?);
+    let links = listed(leftovers::links(dir))?;
+    let mut paths = Vec::new();
+    for suffix in [".take", ".take.zst"] {
+        paths.extend(listed(files_ending(dir, suffix))?);
+        paths.extend(links_ending(&links, suffix));
+    }
     paths.retain(|p| {
         p.file_name()
             .is_none_or(|n| n != crate::resource::RESOURCE_TAKE)

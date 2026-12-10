@@ -18,7 +18,14 @@ running tests or calling any API, so it needs no API key. For each take it check
   pattern name, never printed.
 
 `_resource.take` (see [`retake reap`](resources.md)) is checked too, but not counted as a
-take, as `retake ls` does not list it. It also warns about leftover `.partial` files
+take, as `retake ls` does not list it.
+
+A take, `.partial` file, `_resource.take` or blob that is a symbolic link is an error,
+because Retake does not follow links to these files. A link to a directory is a warning:
+replay reads the takes in it, but `retake check`, `retake ls` and `retake show` do not. A
+linked `_blobs/`, or a takes directory that is itself a link, is followed.
+
+`retake check` also warns about leftover `.partial` files
 (and temporary copies of them left by a run that stopped while rewriting one),
 takes recorded from a run that exited non-zero or did not finish, takes from failed tests
 (`--keep-failed`), streams that never ended, streams holding an `error` event that

@@ -142,6 +142,7 @@ fn check(args: &crate::cli::CheckArgs) -> anyhow::Result<i32> {
 
 fn ls(args: &crate::cli::LsArgs) -> anyhow::Result<i32> {
     let listing = crate::ls::list(&args.takes.takes_dir, SystemTime::now())?;
+    warn_of_linked_dirs(&args.takes.takes_dir)?;
     if args.json {
         crate::schema::debug_check(crate::schema::ls_v1(), "retake ls --json", &listing)?;
         println!("{}", serde_json::to_string_pretty(&listing)?);
@@ -156,6 +157,19 @@ fn ls(args: &crate::cli::LsArgs) -> anyhow::Result<i32> {
     Ok(i32::from(unreadable > 0))
 }
 
+fn warn_of_linked_dirs(takes_dir: &Path) -> anyhow::Result<()> {
+    let links = crate::leftovers::links(takes_dir)
+        .map_err(|e| anyhow::anyhow!("cannot list {}: {e}", takes_dir.display()))?;
+    for linked in crate::leftovers::linked_dirs(&links) {
+        eprintln!(
+            "retake: warning: {} is a symbolic link to a directory; the takes in it are not \
+             read",
+            escape::line(&crate::ls::display(&linked))
+        );
+    }
+    Ok(())
+}
+
 fn show(args: &crate::cli::ShowArgs) -> anyhow::Result<i32> {
     use std::io::Write;
     let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
@@ -165,6 +179,9 @@ fn show(args: &crate::cli::ShowArgs) -> anyhow::Result<i32> {
         color: std::io::stdout().is_terminal() && !no_color,
     };
     let targets = crate::show::resolve(&args.takes.takes_dir, &args.takes_or_ids)?;
+    if args.takes_or_ids.is_empty() {
+        warn_of_linked_dirs(&args.takes.takes_dir)?;
+    }
     if targets.is_empty() {
         eprintln!("retake: no takes in {}", args.takes.takes_dir.display());
     }

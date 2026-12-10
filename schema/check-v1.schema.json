@@ -9,14 +9,14 @@
     "version": { "description": "The output version.", "const": 1 },
     "takes_dir": { "description": "The takes directory checked, as given.", "type": "string" },
     "takes": { "description": "How many takes (*.take, *.take.zst) were checked.", "type": "integer", "minimum": 0 },
-    "partials": { "description": "How many leftover .partial files were found.", "type": "integer", "minimum": 0 },
+    "partials": { "description": "How many leftover .partial files were found, symbolic links included.", "type": "integer", "minimum": 0 },
     "errors": { "description": "Findings with severity error.", "type": "integer", "minimum": 0 },
     "warnings": { "description": "Findings with severity warning.", "type": "integer", "minimum": 0 },
     "stale": { "description": "Takes stale by Retake version (findings of kind stale).", "type": "integer", "minimum": 0 },
     "fail_on_stale": { "description": "Whether --fail-on-stale (RETAKE_FAIL_ON_STALE) was in force.", "type": "boolean" },
     "ok": { "description": "Whether the check passed: no errors, and no stale take when fail_on_stale is true. The exit code is 0 when true, 1 when false.", "type": "boolean" },
     "findings": {
-      "description": "Every problem found, takes in path order, then .partial files.",
+      "description": "Every problem found, takes in path order, then .partial files, then linked directories.",
       "type": "array",
       "items": { "$ref": "#/$defs/finding" }
     }
@@ -26,11 +26,11 @@
       "type": "object",
       "required": ["path", "severity", "kind", "message"],
       "properties": {
-        "path": { "description": "The take or .partial file, under takes_dir, with / separators.", "type": "string" },
+        "path": { "description": "The take, .partial file or linked directory, under takes_dir, with / separators.", "type": "string" },
         "line": { "description": "The 1-based line, for problems with one line.", "type": "integer", "minimum": 1 },
         "severity": { "description": "error findings make the check fail; warning findings do not, except stale ones with --fail-on-stale.", "enum": ["error", "warning"] },
         "kind": {
-          "description": "What was checked. Errors: unreadable (cannot read, or compressed), json (a line is not JSON), format (a format or record type this Retake does not read), schema (a line violates the take schema), structure (a rule across lines, see schema/README.md), incomplete (no footer), blob (a missing or changed blob), guard (the current matching rules make two recordings indistinguishable), secret (the current redaction patterns match). Warnings: run (recorded from a run that exited non-zero or did not finish), failed_test (outcome failed), unfinished_stream, error_event (an error event in a stream that recording now refuses or drops, ADR 0003 item 4), error_body (a non-streamed error response whose body error.type makes recording now refuse or drop it where its status alone did not, ADR 0003 item 4), stale (recorded by an older Retake), partial (leftover .partial file, or a temporary copy of one), format (the previous take format).",
+          "description": "What was checked. Errors: unreadable (cannot read, a symbolic link, or compressed), json (a line is not JSON), format (a format or record type this Retake does not read), schema (a line violates the take schema), structure (a rule across lines, see schema/README.md), incomplete (no footer), blob (a missing or changed blob), guard (the current matching rules make two recordings indistinguishable), secret (the current redaction patterns match). Warnings: run (recorded from a run that exited non-zero or did not finish), failed_test (outcome failed), unfinished_stream, error_event (an error event in a stream that recording now refuses or drops, ADR 0003 item 4), error_body (a non-streamed error response whose body error.type makes recording now refuse or drop it where its status alone did not, ADR 0003 item 4), stale (recorded by an older Retake), partial (leftover .partial file, or a temporary copy of one), format (the previous take format), unreadable (a symbolic link to a directory, whose takes are not checked).",
           "enum": ["unreadable", "json", "format", "schema", "structure", "incomplete", "blob", "guard", "secret", "run", "failed_test", "unfinished_stream", "error_event", "error_body", "stale", "partial"]
         },
         "message": { "description": "Human-readable description.", "type": "string" }
