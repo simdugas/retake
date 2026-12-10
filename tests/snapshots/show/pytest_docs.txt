@@ -1,6 +1,6 @@
 _session.take
   test      _session
-  recorded  2026-12-10T12:22:13.303Z (0s ago) by Retake <this version>
+  recorded  2026-12-10T12:22:13.303Z (0s ago) by Retake <version>
   result    exit 0
   stale     no
   exchanges 1
@@ -16,7 +16,7 @@ _session.take
 
 test_docs.py/test_refund_time_inline.take
   test      test_docs.py::test_refund_time_inline
-  recorded  2026-12-10T12:22:15.893Z (0s ago) by Retake <this version>
+  recorded  2026-12-10T12:22:15.893Z (0s ago) by Retake <version>
   result    passed
   stale     no
   models    claude-haiku-5-5
@@ -34,7 +34,7 @@ test_docs.py/test_refund_time_inline.take
 
 test_docs.py/test_return_window.take
   test      test_docs.py::test_return_window
-  recorded  2026-12-10T12:22:13.315Z (0s ago) by Retake <this version>
+  recorded  2026-12-10T12:22:13.315Z (0s ago) by Retake <version>
   result    passed
   stale     no
   models    claude-haiku-5-5
@@ -53,7 +53,7 @@ test_docs.py/test_return_window.take
 
 test_docs.py/test_ticket_reply.take
   test      test_docs.py::test_ticket_reply
-  recorded  2026-12-10T12:22:14.953Z (0s ago) by Retake <this version>
+  recorded  2026-12-10T12:22:14.953Z (0s ago) by Retake <version>
   result    passed
   stale     no
   models    claude-haiku-5-5

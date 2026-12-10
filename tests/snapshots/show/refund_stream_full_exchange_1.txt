@@ -1,6 +1,6 @@
 _main.take
   test      _main
-  recorded  2026-12-10T12:21:37.280Z (0s ago) by Retake <this version>
+  recorded  2026-12-10T12:21:37.280Z (0s ago) by Retake <version>
   result    exit 0
   stale     no
   models    claude-haiku-5-5

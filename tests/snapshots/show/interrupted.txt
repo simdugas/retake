@@ -1,6 +1,6 @@
 edge.take
   test      t.py::test_edge
-  recorded  2026-12-06T12:00:00.000Z (12h ago) by Retake <this version>
+  recorded  2026-12-06T12:00:00.000Z (12h ago) by Retake <version>
   result    incomplete
   stale     no
   models    claude-test
