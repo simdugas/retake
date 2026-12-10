@@ -15,6 +15,7 @@
 //! never refers to a missing blob, and every blob a take refers to is checked when the
 //! take is loaded (item 5).
 
+use super::files::{LinkedDir, TakesDir};
 use crate::redact::body::sha256;
 use anyhow::Context;
 use bytes::Bytes;
@@ -135,6 +136,7 @@ pub fn references(value: &Value, out: &mut BTreeSet<BlobRef>) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlobDir {
     pub dir: PathBuf,
+    takes_dir: TakesDir,
 }
 
 impl BlobDir {
@@ -142,6 +144,7 @@ impl BlobDir {
     pub fn of_takes_dir(takes_dir: &Path) -> BlobDir {
         BlobDir {
             dir: takes_dir.join(DIR),
+            takes_dir: TakesDir::new(takes_dir),
         }
     }
 
@@ -165,7 +168,13 @@ impl BlobDir {
             .flat_map(Path::ancestors)
             .take_while(|a| a.starts_with(root))
             .find(|a| a.join(DIR).is_dir())
-            .map_or_else(|| BlobDir::of_takes_dir(root), BlobDir::of_takes_dir)
+            .map_or_else(
+                || BlobDir::of_takes_dir(root),
+                |a| BlobDir {
+                    dir: a.join(DIR),
+                    takes_dir: TakesDir::new(root),
+                },
+            )
     }
 
     pub fn path(&self, r: &BlobRef) -> PathBuf {
@@ -182,23 +191,30 @@ impl BlobDir {
         if self.read(r).is_ok() {
             return Ok(());
         }
-        std::fs::create_dir_all(&self.dir)
-            .with_context(|| format!("cannot create {}", self.dir.display()))?;
+        match self.takes_dir.create_dir_all(&self.dir) {
+            Err(e) if LinkedDir::is(&e) => return Err(e.into()),
+            created => {
+                created.with_context(|| format!("cannot create {}", self.dir.display()))?;
+            }
+        }
         let tmp = self.dir.join(format!(
             ".{}.{}-{}.tmp",
             r.file_name(),
             std::process::id(),
             WRITES.fetch_add(1, Ordering::Relaxed)
         ));
-        let written = super::files::create_new(&tmp)
+        let written = self
+            .takes_dir
+            .create_new(&tmp)
             .and_then(|mut f| std::io::Write::write_all(&mut f, data).and_then(|()| f.sync_all()))
             .with_context(|| format!("cannot write {}", tmp.display()))
             .and_then(|()| {
-                std::fs::rename(&tmp, &path)
+                self.takes_dir
+                    .rename(&tmp, &path)
                     .with_context(|| format!("cannot write {}", path.display()))
             });
         if written.is_err() {
-            let _ = std::fs::remove_file(&tmp);
+            let _ = self.takes_dir.remove_file(&tmp);
             if self.read(r).is_ok() {
                 return Ok(());
             }
@@ -207,14 +223,17 @@ impl BlobDir {
     }
 
     /// The blob's content, checked against its hash and size (ADR 0009 item 5). A blob
-    /// that is a symbolic link is refused, and no more than its size and one byte is read.
+    /// that is a symbolic link, or in a linked `_blobs/`, is refused, and no more than its size and one byte is read.
     pub fn read(&self, r: &BlobRef) -> anyhow::Result<Vec<u8>> {
         let path = self.path(r);
         let limit = u64::try_from(r.bytes).unwrap_or(u64::MAX);
-        let data = match super::files::read_at_most(&path, limit) {
+        let data = match self.takes_dir.read_at_most(&path, limit) {
             Ok(d) => d,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 anyhow::bail!("blob {} is missing", path.display())
+            }
+            Err(e) if LinkedDir::is(&e) => {
+                anyhow::bail!("cannot read blob {}: {e}", r.file_name())
             }
             Err(e) => anyhow::bail!("cannot read blob {}: {e}", path.display()),
         };
@@ -226,9 +245,14 @@ impl BlobDir {
         Ok(data)
     }
 
+    /// Whether the blob's file is there. Its content is not checked.
+    pub fn holds(&self, r: &BlobRef) -> bool {
+        self.takes_dir.is_file(&self.path(r))
+    }
+
     /// Every file in the directory, sorted; none when it does not exist.
     pub fn files(&self) -> anyhow::Result<Vec<PathBuf>> {
-        let entries = match std::fs::read_dir(&self.dir) {
+        let entries = match self.takes_dir.read_dir(&self.dir) {
             Ok(e) => e,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => anyhow::bail!("cannot read {}: {e}", self.dir.display()),
@@ -422,13 +446,14 @@ mod tests {
         std::fs::create_dir_all(nested.join(DIR)).unwrap();
         std::fs::create_dir_all(root.join("refund")).unwrap();
         let take = nested.join("test_a.py/test_b.take");
-        assert_eq!(
-            BlobDir::within(&root, &take),
-            BlobDir::of_takes_dir(&nested)
-        );
+        let nested_blobs = BlobDir {
+            dir: nested.join(DIR),
+            takes_dir: TakesDir::new(&root),
+        };
+        assert_eq!(BlobDir::within(&root, &take), nested_blobs);
         assert_eq!(
             BlobDir::within(&root, &nested.join("_session.take")),
-            BlobDir::of_takes_dir(&nested)
+            nested_blobs
         );
         std::fs::create_dir_all(dir.path().join(DIR)).unwrap();
         let take = root.join("refund/_main.take");

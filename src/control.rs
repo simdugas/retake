@@ -19,6 +19,7 @@ use crate::matcher::{MatchStats, MatcherCtor, MatcherReport, Role};
 use crate::naming;
 use crate::proxy::{SharedMatcher, SharedWriter};
 use crate::staleness::StaleTake;
+use crate::take::files::{LinkedDir, TakesDir};
 use crate::take::{SESSION_TEST_ID, TakeFooter, TakeHeader, TakeStore, TakeWriter, TestOutcome};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -403,12 +404,14 @@ impl Takes {
     ) -> Result<Opened, Refusal> {
         let path = self.dir.join(name);
         let unusable = |e: anyhow::Error| {
-            Refusal(
-                409,
-                "retake_take_unusable",
-                format!("{}: {e:#}", path.display()),
-            )
+            let why = if LinkedDir::caused(&e) {
+                format!("{e:#}")
+            } else {
+                format!("{}: {e:#}", path.display())
+            };
+            Refusal(409, "retake_take_unusable", why)
         };
+        let files = TakesDir::new(&self.dir);
         match &self.kind {
             Kind::Record {
                 store,
@@ -416,7 +419,9 @@ impl Takes {
                 ..
             } => {
                 if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| unusable(e.into()))?;
+                    files
+                        .create_dir_all(parent)
+                        .map_err(|e| unusable(e.into()))?;
                 }
                 let header = TakeHeader::new(SystemTime::now(), Some(test_id.to_owned()));
                 let writer = store.create(&path, &header).map_err(unusable)?;
@@ -440,6 +445,7 @@ impl Takes {
                 matcher,
                 allow_failed,
             } => {
+                files.check(&path).map_err(|e| unusable(e.into()))?;
                 if !path.exists() {
                     let missing = format!(
                         "no take recorded for {test_id:?} (looked for {}); record it with \
@@ -740,7 +746,7 @@ impl Takes {
         if let Err(e) = crate::resource::stash_superseded(&path, None, &resource_take) {
             failures.push(format!("{e:#}"));
         }
-        match std::fs::remove_file(&path) {
+        match TakesDir::new(&self.dir).remove_file(&path) {
             Ok(()) => "no requests; previous take removed".into(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 "no requests; nothing written".into()
@@ -977,9 +983,8 @@ impl Takes {
                         .map_or("not run".to_owned(), |s| (*s).to_owned())
                 }
             };
-            let resource_take = self.dir.join(crate::resource::RESOURCE_TAKE);
-            let outcome =
-                crate::finalize::end_of_run(dependents, &pending, Some(&resource_take), why);
+            let takes_dir = TakesDir::new(&self.dir);
+            let outcome = crate::finalize::end_of_run(dependents, &pending, &takes_dir, why);
             report.lines.extend(outcome.lines);
             report.failed |= outcome.failed;
         }

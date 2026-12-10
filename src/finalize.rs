@@ -11,6 +11,7 @@
 use crate::control::SESSION_TAKE;
 use crate::dependents::{self, Dependent};
 use crate::leftovers;
+use crate::take::files::TakesDir;
 use crate::take::{Sealed, Take, TakeFooter, TakeStore};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -52,15 +53,16 @@ fn display(path: &Path) -> String {
 /// otherwise touches nothing and fails. `why` says, for a take that is not pending, what
 /// happened to its test in this run.
 ///
-/// `resource_take` (ADR 0002 item 8) receives the resources of the recordings that are
+/// `_resource.take` in `takes_dir` (ADR 0002 item 8) receives the resources of the recordings that are
 /// refused, and of takes removed.
 pub fn end_of_run(
     dependents: &[Dependent],
     pending: &[Pending],
-    resource_take: Option<&Path>,
+    takes_dir: &TakesDir,
     why: impl Fn(&Path) -> String,
 ) -> Outcome {
     let mut out = Outcome::default();
+    let resource_take = takes_dir.path().join(crate::resource::RESOURCE_TAKE);
     let ready: BTreeMap<&Path, &Pending> = pending.iter().map(|p| (p.name.as_path(), p)).collect();
     let session = Path::new(SESSION_TAKE);
     let session_kept = ready.get(session).is_some_and(|p| p.step == Step::Keep);
@@ -98,16 +100,14 @@ pub fn end_of_run(
         out.lines
             .push("the new recordings stay as .partial files; `retake clean` removes them".into());
         // ADR 0003 item 9: refused recordings hand their resources to `_resource.take`.
-        if let Some(file) = resource_take {
-            for p in pending {
-                if let Step::Rename(sealed) = &p.step
-                    && let Err(e) = crate::resource::stash_take(&sealed.partial, file)
-                {
-                    out.lines.push(format!(
-                        "could not save the resources of {}: {e:#}",
-                        display(&p.name)
-                    ));
-                }
+        for p in pending {
+            if let Step::Rename(sealed) = &p.step
+                && let Err(e) = crate::resource::stash_take(&sealed.partial, &resource_take)
+            {
+                out.lines.push(format!(
+                    "could not save the resources of {}: {e:#}",
+                    display(&p.name)
+                ));
             }
         }
         return out;
@@ -118,10 +118,8 @@ pub fn end_of_run(
             Step::Keep => continue,
             Step::Rename(sealed) => sealed.commit(),
             Step::Remove(path) => {
-                let stashed = resource_take.map_or(Ok(0), |file| {
-                    crate::resource::stash_superseded(path, None, file)
-                });
-                match std::fs::remove_file(path) {
+                let stashed = crate::resource::stash_superseded(path, None, &resource_take);
+                match takes_dir.remove_file(path) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                         Err(anyhow::anyhow!("cannot remove {}: {e}", path.display()))
                     }
@@ -173,6 +171,14 @@ pub fn end_of_run(
 /// memory only; after a crash its previous take stays.
 pub fn from_disk(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Outcome> {
     let mut out = Outcome::default();
+    let takes_dir = TakesDir::new(dir);
+    let linked = leftovers::linked_dirs(dir)
+        .map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))?;
+    out.lines.extend(
+        linked
+            .iter()
+            .map(|l| format!("warning: {l}; nothing in it is finalized")),
+    );
     let session_partial = dir.join(format!("{SESSION_TAKE}.partial"));
     let partials = leftovers::partials(dir)
         .map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))?;
@@ -228,7 +234,8 @@ pub fn from_disk(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Outcome> {
                 .to_owned(),
         );
         if session_empty && name == Path::new(SESSION_TAKE) {
-            std::fs::remove_file(&partial)
+            takes_dir
+                .remove_file(&partial)
                 .map_err(|e| anyhow::anyhow!("cannot remove {}: {e}", partial.display()))?;
             pending.push(Pending {
                 name,
@@ -256,6 +263,7 @@ pub fn from_disk(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Outcome> {
                 step: Step::Rename(Sealed {
                     path: dir.join(&name),
                     partial,
+                    takes_dir: takes_dir.clone(),
                     resource_take: Some(dir.join(crate::resource::RESOURCE_TAKE)),
                 }),
                 name,
@@ -267,8 +275,7 @@ pub fn from_disk(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Outcome> {
             .map(|r| format!(".partial {r}"))
             .unwrap_or_else(|| "no .partial left by the run".to_owned())
     };
-    let resource_take = dir.join(crate::resource::RESOURCE_TAKE);
-    let result = end_of_run(&found.dependents, &pending, Some(&resource_take), why);
+    let result = end_of_run(&found.dependents, &pending, &takes_dir, why);
     out.lines.extend(result.lines);
     out.failed = result.failed;
     if !out.failed {
@@ -305,6 +312,7 @@ mod tests {
             step: Step::Rename(Sealed {
                 partial,
                 path,
+                takes_dir: TakesDir::new(dir),
                 resource_take: None,
             }),
         }
@@ -342,7 +350,7 @@ mod tests {
             },
             sealed(d, "t.py/test_c.take"),
         ];
-        let out = end_of_run(&deps, &pending, None, |_| unreachable!());
+        let out = end_of_run(&deps, &pending, &TakesDir::new(d), |_| unreachable!());
         assert!(!out.failed, "{:?}", out.lines);
         assert_eq!(
             out.lines[0],
@@ -365,7 +373,7 @@ mod tests {
         let d = dir.path();
         let deps = [dependent("test_a"), dependent("test_b")];
         let mut pending = vec![sealed(d, SESSION_TAKE), sealed(d, "t.py/test_a.take")];
-        let out = end_of_run(&deps, &pending, None, |_| "not run".into());
+        let out = end_of_run(&deps, &pending, &TakesDir::new(d), |_| "not run".into());
         assert!(out.failed);
         let text = out.lines.join("\n");
         assert!(
@@ -379,7 +387,7 @@ mod tests {
         );
 
         let only_tests = [sealed(d, "t.py/test_a.take"), sealed(d, "t.py/test_b.take")];
-        let out = end_of_run(&deps, &only_tests, None, |_| "refused".into());
+        let out = end_of_run(&deps, &only_tests, &TakesDir::new(d), |_| "refused".into());
         assert!(out.failed);
         assert!(out.lines[1].contains("_session.take was not re-recorded: refused"));
 
@@ -389,7 +397,7 @@ mod tests {
             name: "t.py/gone.take".into(),
             step: Step::Remove(d.join("t.py/gone.take")),
         });
-        let out = end_of_run(&deps, &pending, None, |_| unreachable!());
+        let out = end_of_run(&deps, &pending, &TakesDir::new(d), |_| unreachable!());
         assert!(!out.failed, "{:?}", out.lines);
         assert!(
             out.lines[0].starts_with("finalized 4 take(s)"),

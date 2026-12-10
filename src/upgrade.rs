@@ -6,7 +6,8 @@
 //! (written to a temporary file, then renamed over the original), and
 //! [`crate::take::format::PREVIOUS`] becomes `Some(1)`.
 
-use crate::leftovers::files_ending;
+use crate::leftovers::{files_ending, linked_dirs, links, links_ending};
+use crate::take::files::TakesDir;
 use crate::take::format::{self, Readable};
 use anyhow::Context;
 use serde_json::Value;
@@ -29,31 +30,38 @@ pub fn run(dir: &Path) -> anyhow::Result<Outcome> {
         "{} is not a directory (pass --takes-dir)",
         dir.display()
     );
-    let takes =
-        files_ending(dir, ".take").with_context(|| format!("cannot list {}", dir.display()))?;
-    let mut out = Outcome::default();
+    let listing = || format!("cannot list {}", dir.display());
+    let mut takes = files_ending(dir, ".take").with_context(listing)?;
+    takes.extend(links_ending(&links(dir).with_context(listing)?, ".take"));
+    takes.sort();
+    let linked = linked_dirs(dir).with_context(listing)?;
+    // ADR 0003 item 10: reported, never followed.
+    let mut out = Outcome {
+        lines: linked.iter().map(ToString::to_string).collect(),
+        failed: !linked.is_empty(),
+    };
+    let files = TakesDir::new(dir);
     let (mut current, mut upgraded) = (0, 0);
     for take in &takes {
-        match header_format(take).and_then(|(f, by)| format::readable(f, by.as_deref())) {
+        let name = crate::escape::line(&take.display().to_string());
+        match header_format(&files, take).and_then(|(f, by)| format::readable(f, by.as_deref())) {
             Ok(Readable::Current) => current += 1,
             Ok(Readable::Previous(from)) => match rewrite(take, from) {
                 Ok(()) => {
                     upgraded += 1;
                     out.lines.push(format!(
-                        "upgraded {} from format {from} to format {}",
-                        take.display(),
+                        "upgraded {name} from format {from} to format {}",
                         format::CURRENT
                     ));
                 }
                 Err(e) => {
                     out.failed = true;
-                    out.lines
-                        .push(format!("cannot upgrade {}: {e:#}", take.display()));
+                    out.lines.push(format!("cannot upgrade {name}: {e:#}"));
                 }
             },
             Err(e) => {
                 out.failed = true;
-                out.lines.push(format!("{}: {e:#}", take.display()));
+                out.lines.push(format!("{name}: {e:#}"));
             }
         }
     }
@@ -74,8 +82,8 @@ pub fn run(dir: &Path) -> anyhow::Result<Outcome> {
     Ok(out)
 }
 
-fn header_format(path: &Path) -> anyhow::Result<(u32, Option<String>)> {
-    let file = std::fs::File::open(path).context("cannot open")?;
+fn header_format(files: &TakesDir, path: &Path) -> anyhow::Result<(u32, Option<String>)> {
+    let file = files.open(path)?;
     let mut first = String::new();
     BufReader::new(file).read_line(&mut first)?;
     let header: Value = serde_json::from_str(first.trim()).context("line 1 is not JSON")?;

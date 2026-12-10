@@ -13,6 +13,7 @@ use crate::proxy::{Counters, Mode, Proxy, ProxyState, SharedMatcher, SharedWrite
 use crate::redact::body::MediaRange;
 use crate::redact::policy::Policy;
 use crate::staleness::StaleTake;
+use crate::take::files::LinkedDir;
 use crate::take::{TakeFooter, TakeHeader, TakeStore, jsonl::JsonlTakeStore};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -158,14 +159,10 @@ fn ls(args: &crate::cli::LsArgs) -> anyhow::Result<i32> {
 }
 
 fn warn_of_linked_dirs(takes_dir: &Path) -> anyhow::Result<()> {
-    let links = crate::leftovers::links(takes_dir)
+    let linked = crate::leftovers::linked_dirs(takes_dir)
         .map_err(|e| anyhow::anyhow!("cannot list {}: {e}", takes_dir.display()))?;
-    for linked in crate::leftovers::linked_dirs(&links) {
-        eprintln!(
-            "retake: warning: {} is a symbolic link to a directory; the takes in it are not \
-             read",
-            escape::line(&crate::ls::display(&linked))
-        );
+    for l in linked {
+        eprintln!("retake: warning: {l}; the takes in it are not read");
     }
     Ok(())
 }
@@ -179,9 +176,7 @@ fn show(args: &crate::cli::ShowArgs) -> anyhow::Result<i32> {
         color: std::io::stdout().is_terminal() && !no_color,
     };
     let targets = crate::show::resolve(&args.takes.takes_dir, &args.takes_or_ids)?;
-    if args.takes_or_ids.is_empty() {
-        warn_of_linked_dirs(&args.takes.takes_dir)?;
-    }
+    warn_of_linked_dirs(&args.takes.takes_dir)?;
     if targets.is_empty() {
         eprintln!("retake: no takes in {}", args.takes.takes_dir.display());
     }
@@ -190,8 +185,13 @@ fn show(args: &crate::cli::ShowArgs) -> anyhow::Result<i32> {
     let mut first = true;
     for target in targets {
         let shown = target.and_then(|t| {
-            let view = crate::show::load(&t, SystemTime::now())
-                .map_err(|e| escape::line(&format!("cannot read {}: {e:#}", t.path.display())))?;
+            let view =
+                crate::show::load(&t, SystemTime::now()).map_err(|e| {
+                    match LinkedDir::caused(&e) {
+                        true => format!("{e:#}"),
+                        false => escape::line(&format!("cannot read {}: {e:#}", t.path.display())),
+                    }
+                })?;
             match args.exchange {
                 Some(n) if !view.exchanges.iter().any(|e| e.index == n) => Err(format!(
                     "{} has no exchange {n} ({})",
@@ -659,7 +659,9 @@ async fn discard_partial(writer: &SharedWriter, path: &Path) {
 }
 
 fn needs_main_take(path: &Path, takes_dir: &Path) -> bool {
-    path.exists() || !has_any_take(takes_dir)
+    path.exists()
+        || !has_any_take(takes_dir)
+            && crate::leftovers::linked_dirs(takes_dir).is_ok_and(|l| l.is_empty())
 }
 
 fn has_any_take(dir: &Path) -> bool {

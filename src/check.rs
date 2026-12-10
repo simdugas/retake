@@ -12,10 +12,11 @@
 //! - the guard passes with the current `retake.toml` (ADR 0008 item 16);
 //! - the redaction scan with the current patterns finds no secret (ADR 0005).
 //!
-//! A symbolic link at the name of a take or `.partial` is an error, and is not followed
-//! (ADR 0003 item 10).
+//! A symbolic link at the name of a take or `.partial`, or to a directory, is an error,
+//! and is not followed (ADR 0003 item 10).
 //!
-//! It also reports, as warnings: linked directories, which are not checked, stray `.partial` files and temporary copies of them, takes recorded from failing or
+//! It also reports, as warnings: stray `.partial` files and temporary copies of them,
+//! takes recorded from failing or
 //! unfinished runs, streams that never ended, streams holding a transient or account
 //! `error` event and non-streamed error responses whose body's error type makes them
 //! transient or account where their status alone did not (ADR 0003 item 4), and takes
@@ -31,6 +32,7 @@ use crate::matcher::Role;
 use crate::matcher::content::ContentMatcher;
 use crate::redact::policy::Policy;
 use crate::take::blobs::BlobDir;
+use crate::take::files::{LINK, TakesDir};
 use crate::take::format::{self, Readable};
 use crate::take::jsonl;
 use crate::take::{SESSION_TEST_ID, Take, TestOutcome};
@@ -111,6 +113,8 @@ pub fn run(dir: &Path, policy: &Arc<Policy>, fail_on_stale: bool) -> anyhow::Res
     };
     // ADR 0003 item 10: a link at a name Retake uses is reported, never followed.
     let links = listed(leftovers::links(dir))?;
+    let linked = leftovers::linked_dirs(dir)
+        .map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))?;
     let mut takes = Vec::new();
     for suffix in [".take", ".take.zst"] {
         takes.extend(listed(files_ending(dir, suffix))?);
@@ -126,9 +130,16 @@ pub fn run(dir: &Path, policy: &Arc<Policy>, fail_on_stale: bool) -> anyhow::Res
     }
     copies.sort();
 
+    let files = TakesDir::new(dir);
     let mut findings = Vec::new();
     for take in &takes {
-        check_take(take, policy, &BlobDir::within(dir, take), &mut findings);
+        check_take(
+            &files,
+            take,
+            policy,
+            &BlobDir::within(dir, take),
+            &mut findings,
+        );
     }
     for partial in &partials {
         if links.contains(partial) {
@@ -137,11 +148,11 @@ pub fn run(dir: &Path, policy: &Arc<Policy>, fail_on_stale: bool) -> anyhow::Res
                 line: None,
                 severity: Severity::Error,
                 kind: "unreadable",
-                message: crate::take::files::LINK.to_owned(),
+                message: LINK.to_owned(),
             });
             continue;
         }
-        let message = match crate::take::jsonl::refused(partial) {
+        let message = match crate::take::jsonl::refused(&files, partial) {
             Ok(Some(why)) => format!(
                 "leftover .partial file of a refused recording ({}), kept for debugging; \
                  it is never finalized; `retake clean` removes it",
@@ -175,15 +186,13 @@ pub fn run(dir: &Path, policy: &Arc<Policy>, fail_on_stale: bool) -> anyhow::Res
             message: message.to_owned(),
         });
     }
-    for linked in leftovers::linked_dirs(&links) {
+    for linked in linked {
         findings.push(Finding {
-            path: display(&linked),
+            path: display(&linked.0),
             line: None,
-            severity: Severity::Warning,
+            severity: Severity::Error,
             kind: "unreadable",
-            message: "it is a symbolic link to a directory, which `retake check` does not \
-                      follow; the takes in it are not checked"
-                .to_owned(),
+            message: LINK.to_owned(),
         });
     }
     let count = |s| findings.iter().filter(|f| f.severity == s).count();
@@ -208,7 +217,13 @@ fn is_resource_take(path: &Path) -> bool {
         .is_some_and(|n| n == crate::resource::RESOURCE_TAKE)
 }
 
-fn check_take(path: &Path, policy: &Arc<Policy>, blobs: &BlobDir, findings: &mut Vec<Finding>) {
+fn check_take(
+    files: &TakesDir,
+    path: &Path,
+    policy: &Arc<Policy>,
+    blobs: &BlobDir,
+    findings: &mut Vec<Finding>,
+) {
     let mut add = |line, severity, kind, message: String| {
         findings.push(Finding {
             path: display(path),
@@ -218,7 +233,7 @@ fn check_take(path: &Path, policy: &Arc<Policy>, blobs: &BlobDir, findings: &mut
             message,
         })
     };
-    let bytes = match crate::take::files::read(path) {
+    let bytes = match files.read(path) {
         Ok(b) => b,
         Err(e) => return add(None, Severity::Error, "unreadable", e.to_string()),
     };

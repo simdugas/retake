@@ -20,10 +20,10 @@ running tests or calling any API, so it needs no API key. For each take it check
 `_resource.take` (see [`retake reap`](resources.md)) is checked too, but not counted as a
 take, as `retake ls` does not list it.
 
-A take, `.partial` file, `_resource.take` or blob that is a symbolic link is an error,
-because Retake does not follow links to these files. A link to a directory is a warning:
-replay reads the takes in it, but `retake check`, `retake ls` and `retake show` do not. A
-linked `_blobs/`, or a takes directory that is itself a link, is followed.
+A take, `.partial` file, `_resource.take` or blob that is a symbolic link is an error, and
+so is a link to a directory inside the takes directory, `_blobs/` included. Retake does
+not follow these links: recording and replay refuse a take whose path goes through one.
+Replace the link with a real directory. The takes directory itself may be a link.
 
 `retake check` also warns about leftover `.partial` files
 (and temporary copies of them left by a run that stopped while rewriting one),
@@ -71,7 +71,8 @@ and `_session.take`), its age, the Retake version that recorded it (`unknown` fo
 recorded before Retake wrote it), the models in its exchanges (requested and serving),
 how the recording ended (`passed`, `failed`, `exit N`, `run unfinished` or `incomplete`)
 and why it is stale. Takes that cannot be read are listed with the reason, and make
-`retake ls` exit 1 after listing everything else.
+`retake ls` exit 1 after listing everything else. A linked directory is not searched;
+`retake ls` warns about it.
 
 ```text
 $ retake ls --takes-dir examples
@@ -120,7 +121,9 @@ misread; the Retake version and the format version are independent. Retake:
 
 `retake upgrade --takes-dir <dir>` rewrites takes in the previous format to the current
 one, changing their bytes but not their meaning. Format 1 is the only format so far, so
-today it reports that every take is already current. Before 1.0 any minor release may
-raise the format (with read support for the previous one and `retake upgrade`); from 1.0
-only major releases may. `retake.toml` has no version key, and the `--json` output of
+today it reports that every take is already current. A take it cannot read, or one that
+is a symbolic link, is reported and makes it exit 1; so does a linked directory. Before
+1.0 any minor release may raise the format (with read support for the previous one and
+`retake upgrade`); from 1.0 only major releases may. `retake.toml` has no version key,
+and the `--json` output of
 `retake check` and `retake ls` carries its own `"version"`.

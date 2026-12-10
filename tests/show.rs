@@ -1,5 +1,6 @@
 use retake::show::terminal::{JSON_CHARS, Options, render};
 use retake::show::{Target, load, resolve};
+use retake::take::files::TakesDir;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -141,6 +142,7 @@ fn write_take(dir: &Path, name: &str, records: &[serde_json::Value]) -> Target {
     let path = dir.join(name);
     std::fs::write(&path, text).unwrap();
     Target {
+        takes_dir: TakesDir::holding(&path),
         path,
         label: name.to_owned(),
     }
@@ -298,6 +300,7 @@ fn control_characters_are_escaped() {
     let path = dir.path().join("controls.take");
     std::fs::write(&path, text).unwrap();
     let target = Target {
+        takes_dir: TakesDir::holding(&path),
         path,
         label: "controls.take".to_owned(),
     };
@@ -516,6 +519,7 @@ fn no_string_from_a_take_reaches_the_terminal_unescaped() {
         let path = dir.path().join(format!("{n}.take"));
         std::fs::write(&path, poisoned).unwrap();
         let target = Target {
+            takes_dir: TakesDir::holding(&path),
             path,
             label: format!("{n}.take"),
         };
@@ -589,6 +593,7 @@ fn single_line_fields_cannot_forge_lines() {
     let path = dir.path().join("forged.take");
     std::fs::write(&path, text).unwrap();
     let target = Target {
+        takes_dir: TakesDir::holding(&path),
         path,
         label: "forged.take".to_owned(),
     };
@@ -687,6 +692,7 @@ fn a_linked_take_is_refused() {
     let path = dir.path().join("linked.take");
     std::os::unix::fs::symlink(&real.path, &path).unwrap();
     let linked = Target {
+        takes_dir: TakesDir::holding(&path),
         path,
         label: "linked.take".to_owned(),
     };

@@ -3,7 +3,8 @@
 A take is JSON Lines, readable but long: every request repeats the whole conversation,
 and a streamed reply is spread over dozens of event records. `retake show` prints a take
 as the conversation it recorded. Like `retake check` and `retake ls`, it only reads files:
-it calls no API, needs no key, and shows redacted values as they were recorded.
+it calls no API, needs no key, and shows redacted values as they were recorded. It does not
+follow symbolic links inside the takes directory, and warns about linked directories.
 
 ```text
 $ retake show --takes-dir examples/pytest_refund/takes test_refund.py::test_refund_half_streamed
