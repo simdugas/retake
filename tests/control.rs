@@ -978,3 +978,35 @@ fn a_linked_per_test_take_is_refused_naming_it_once() {
         "{message}"
     );
 }
+
+#[test]
+fn replay_escapes_the_test_id_and_path_of_a_take_of_another_test() {
+    // ADR 0015 item 7.
+    let dir = tempfile::tempdir().unwrap();
+    let osc = "\u{1b}]0;X\u{7}\u{202e}\nretake: forged";
+    let takes = dir.path().join(format!("takes{osc}"));
+    std::fs::create_dir(&takes).unwrap();
+    let header = json!({"type": "header", "format": 1, "test_id": format!("other{osc}"),
+        "recorded_at": "2026-12-01T00:00:00.000Z",
+        "retake_version": env!("CARGO_PKG_VERSION")});
+    std::fs::write(
+        takes.join("t.take"),
+        format!("{header}\n{{\"type\":\"footer\",\"outcome\":\"passed\"}}\n"),
+    )
+    .unwrap();
+    let out = run(sh(&mut retake("replay", &takes, dir.path(), REPLAY_T)));
+    let err = stderr(&out);
+    let warning = err
+        .lines()
+        .find(|l| l.contains("was recorded for test"))
+        .unwrap_or_else(|| panic!("no warning in {err:?}"));
+    let escaped = "\\x1b]0;X\\x07\\u{202e}\\x0aretake: forged";
+    assert!(
+        warning.starts_with("retake: warning: ")
+            && warning.ends_with(&format!(
+                "/takes{escaped}/t.take was recorded for test \"other{escaped}\"; \
+                 replaying it as \"t\""
+            )),
+        "{warning:?}"
+    );
+}
