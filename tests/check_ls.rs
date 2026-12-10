@@ -769,3 +769,275 @@ fn check_escapes_strings_from_takes() {
         "--json keeps paths as they are: {report}"
     );
 }
+
+#[cfg(unix)]
+mod links {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    const LINK_ERROR: &str =
+        "it is a symbolic link; Retake does not follow links in a takes directory";
+
+    fn good_take() -> String {
+        format!(
+            "{}\n{}{{\"type\":\"footer\",\"outcome\":\"passed\"}}\n",
+            header("t::good", current()),
+            exchange(0, "hi", "yo")
+        )
+    }
+
+    fn check(dir: &Path, json: bool) -> Output {
+        let mut cmd = retake(dir);
+        cmd.args(["check", "--takes-dir", "takes"]);
+        if json {
+            cmd.arg("--json");
+        }
+        run(&mut cmd)
+    }
+
+    fn findings(report: &Value) -> Vec<(String, String, String, String)> {
+        let field = |f: &Value, k: &str| f[k].as_str().unwrap().to_owned();
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| {
+                (
+                    field(f, "path"),
+                    field(f, "severity"),
+                    field(f, "kind"),
+                    field(f, "message"),
+                )
+            })
+            .collect()
+    }
+
+    /// `takes/t/good.take`, and a link to each kind of target a commit could name.
+    fn linked_takes(dir: &Path) {
+        let takes = dir.join("takes");
+        write(&takes, "t/good.take", &good_take());
+        write(dir, "outside.take", &good_take());
+        symlink("/dev/zero", takes.join("t/endless.take")).unwrap();
+        symlink("nowhere", takes.join("t/dangling.take")).unwrap();
+        symlink(dir.join("outside.take"), takes.join("t/outside.take")).unwrap();
+        symlink("good.take", takes.join("t/inside.take")).unwrap();
+        symlink("/", takes.join("t/directory.take")).unwrap();
+        symlink("nowhere", takes.join("t/packed.take.zst")).unwrap();
+    }
+
+    const LINKED: [&str; 6] = [
+        "t/dangling.take",
+        "t/directory.take",
+        "t/endless.take",
+        "t/inside.take",
+        "t/outside.take",
+        "t/packed.take.zst",
+    ];
+
+    #[test]
+    fn check_reports_linked_takes() {
+        let dir = tempfile::tempdir().unwrap();
+        linked_takes(dir.path());
+        let out = check(dir.path(), true);
+        assert_eq!(out.status.code(), Some(1));
+        let report = json_output(&out, retake::schema::check_v1());
+        let expected: Vec<_> = LINKED
+            .iter()
+            .map(|p| {
+                (
+                    format!("takes/{p}"),
+                    "error".to_owned(),
+                    "unreadable".to_owned(),
+                    LINK_ERROR.to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(findings(&report), expected);
+        assert_eq!(report["takes"], 7);
+
+        let out = check(dir.path(), false);
+        assert_eq!(out.status.code(), Some(1));
+        let text = stdout(&out);
+        for path in LINKED {
+            let line = format!("takes/{path}: error: unreadable: {LINK_ERROR}\n");
+            assert!(text.contains(&line), "missing {line:?} in\n{text}");
+        }
+    }
+
+    #[test]
+    fn check_reports_links_at_the_other_names_retake_uses() {
+        let dir = tempfile::tempdir().unwrap();
+        let takes = dir.path().join("takes");
+        write(&takes, "t/good.take", &good_take());
+        write(dir.path(), "elsewhere/hidden.take", "not a take\n");
+        symlink("/dev/zero", takes.join("_resource.take")).unwrap();
+        symlink("/dev/zero", takes.join("t/x.take.partial")).unwrap();
+        symlink("nowhere", takes.join("t/x.take.partial.refusing")).unwrap();
+        symlink(dir.path().join("elsewhere"), takes.join("linked")).unwrap();
+        symlink("..", takes.join("t/cycle")).unwrap();
+        symlink("nowhere", takes.join("notes.md")).unwrap();
+
+        let out = check(dir.path(), true);
+        assert_eq!(out.status.code(), Some(1));
+        let report = json_output(&out, retake::schema::check_v1());
+        let found = findings(&report);
+        let found: Vec<_> = found
+            .iter()
+            .map(|(p, s, k, m)| (p.as_str(), s.as_str(), k.as_str(), m.as_str()))
+            .collect();
+        let not_checked = "it is a symbolic link to a directory, which `retake check` does not \
+                           follow; the takes in it are not checked";
+        assert_eq!(
+            found,
+            [
+                ("takes/_resource.take", "error", "unreadable", LINK_ERROR),
+                ("takes/t/x.take.partial", "error", "unreadable", LINK_ERROR),
+                (
+                    "takes/t/x.take.partial.refusing",
+                    "warning",
+                    "partial",
+                    "a symbolic link where Retake keeps a temporary copy of a .partial file; \
+                     remove it"
+                ),
+                ("takes/linked", "warning", "unreadable", not_checked),
+                ("takes/t/cycle", "warning", "unreadable", not_checked),
+            ]
+        );
+        assert_eq!(report["takes"], 1, "_resource.take is not counted");
+        assert_eq!(report["partials"], 1);
+    }
+
+    #[test]
+    fn a_linked_directory_alone_passes_with_a_warning() {
+        // ADR 0003 item 10: links in the directories above a take are followed as usual.
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "elsewhere/good.take", &good_take());
+        std::fs::create_dir(dir.path().join("takes")).unwrap();
+        symlink("../elsewhere", dir.path().join("takes/linked")).unwrap();
+        let out = check(dir.path(), true);
+        assert_eq!(out.status.code(), Some(0));
+        let report = json_output(&out, retake::schema::check_v1());
+        assert_eq!(
+            (&report["errors"], &report["warnings"]),
+            (&json!(0), &json!(1))
+        );
+
+        for command in ["ls", "show"] {
+            let out = run(retake(dir.path()).args([command, "--takes-dir", "takes"]));
+            assert_eq!(out.status.code(), Some(0));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                err.contains(
+                    "retake: warning: takes/linked is a symbolic link to a directory; the \
+                     takes in it are not read"
+                ),
+                "{command}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_reports_a_linked_blob_and_follows_a_linked_blobs_directory() {
+        use retake::take::blobs::{BlobDir, BlobRef};
+        let dir = tempfile::tempdir().unwrap();
+        let takes = dir.path().join("takes");
+        let blob = BlobRef::of(b"png bytes", "image/png");
+        let mut source = blob.to_json();
+        source["type"] = json!("base64");
+        let content = json!([{"type": "image", "source": source}]);
+        write(
+            &takes,
+            "t/good.take",
+            &good_take().replace("\"hi\"", &content.to_string()),
+        );
+        let elsewhere = BlobDir {
+            dir: dir.path().join("elsewhere"),
+        };
+        elsewhere.write(&blob, b"png bytes").unwrap();
+        symlink("../elsewhere", takes.join("_blobs")).unwrap();
+        let out = check(dir.path(), true);
+        assert_eq!(out.status.code(), Some(0));
+        let report = json_output(&out, retake::schema::check_v1());
+        assert_eq!(report["findings"], json!([]));
+
+        std::fs::remove_file(takes.join("_blobs")).unwrap();
+        let blobs = BlobDir::of_takes_dir(&takes);
+        std::fs::create_dir(&blobs.dir).unwrap();
+        symlink(elsewhere.path(&blob), blobs.path(&blob)).unwrap();
+        let out = check(dir.path(), true);
+        assert_eq!(out.status.code(), Some(1));
+        let report = json_output(&out, retake::schema::check_v1());
+        assert_eq!(
+            findings(&report),
+            [(
+                "takes/t/good.take".to_owned(),
+                "error".to_owned(),
+                "blob".to_owned(),
+                format!(
+                    "cannot read blob takes/_blobs/{}: {LINK_ERROR}",
+                    blob.file_name()
+                )
+            )]
+        );
+    }
+
+    #[test]
+    fn ls_lists_linked_takes_as_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        linked_takes(dir.path());
+        let out = run(retake(dir.path()).args(["ls", "--json", "--takes-dir", "takes"]));
+        assert_eq!(out.status.code(), Some(1));
+        let listing = json_output(&out, retake::schema::ls_v1());
+        let unreadable: Vec<_> = listing["takes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t.get("error").is_some())
+            .map(|t| (t["path"].as_str().unwrap(), t["error"].as_str().unwrap()))
+            .collect();
+        assert_eq!(unreadable, LINKED.map(|p| (p, LINK_ERROR)));
+        assert_eq!(listing["takes"].as_array().unwrap().len(), 7);
+    }
+
+    #[test]
+    fn show_refuses_linked_takes() {
+        let dir = tempfile::tempdir().unwrap();
+        linked_takes(dir.path());
+        let show = |args: &[&str]| {
+            run(retake(dir.path())
+                .args(["show", "--takes-dir", "takes"])
+                .args(args))
+        };
+        let out = show(&[]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(stdout(&out).contains("t::good"), "the rest is shown");
+        let err = String::from_utf8_lossy(&out.stderr);
+        for path in LINKED {
+            let line = format!("retake: cannot read takes/{path}: {LINK_ERROR}\n");
+            assert!(err.contains(&line), "missing {line:?} in\n{err}");
+        }
+        for arg in [
+            "t/dangling",
+            "t/endless.take",
+            "takes/t/dangling.take",
+            "takes/t/outside.take",
+        ] {
+            let out = show(&[arg]);
+            assert_eq!(out.status.code(), Some(1));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(err.contains(LINK_ERROR), "{arg}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_linked_takes_directory_is_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "real/t/good.take", &good_take());
+        symlink("real", dir.path().join("takes")).unwrap();
+        let out = check(dir.path(), true);
+        assert_eq!(out.status.code(), Some(0));
+        let report = json_output(&out, retake::schema::check_v1());
+        assert_eq!(report["takes"], 1);
+        assert_eq!(report["findings"], json!([]));
+    }
+}

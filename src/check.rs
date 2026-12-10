@@ -12,7 +12,10 @@
 //! - the guard passes with the current `retake.toml` (ADR 0008 item 16);
 //! - the redaction scan with the current patterns finds no secret (ADR 0005).
 //!
-//! It also reports, as warnings: stray `.partial` files and temporary copies of them, takes recorded from failing or
+//! A symbolic link at the name of a take or `.partial` is an error, and is not followed
+//! (ADR 0003 item 10).
+//!
+//! It also reports, as warnings: linked directories, which are not checked, stray `.partial` files and temporary copies of them, takes recorded from failing or
 //! unfinished runs, streams that never ended, streams holding a transient or account
 //! `error` event and non-streamed error responses whose body's error type makes them
 //! transient or account where their status alone did not (ADR 0003 item 4), and takes
@@ -23,7 +26,7 @@ use crate::app::MAIN_TAKE;
 use crate::control::SESSION_TAKE;
 use crate::errors::ErrorClass;
 use crate::exchange::ResponseBody;
-use crate::leftovers::{PARTIAL_SUFFIX, files_ending};
+use crate::leftovers::{self, PARTIAL_SUFFIX, files_ending, links_ending};
 use crate::matcher::Role;
 use crate::matcher::content::ContentMatcher;
 use crate::redact::policy::Policy;
@@ -34,7 +37,7 @@ use crate::take::{SESSION_TEST_ID, Take, TestOutcome};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const MAX_SCHEMA_FINDINGS: usize = 20;
@@ -49,7 +52,7 @@ pub enum Severity {
 /// One problem found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Finding {
-    /// The take or `.partial`, as found under the takes directory.
+    /// The take, `.partial` or linked directory, as found under the takes directory.
     pub path: String,
     /// 1-based line, for problems with one line.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -71,7 +74,7 @@ pub struct Report {
     /// Takes checked (`*.take`, `*.take.zst`), not counting `_resource.take`, which is
     /// checked too.
     pub takes: usize,
-    /// Leftover `.partial` files found.
+    /// Leftover `.partial` files found, links included.
     pub partials: usize,
     pub errors: usize,
     pub warnings: usize,
@@ -103,21 +106,41 @@ pub fn run(dir: &Path, policy: &Arc<Policy>, fail_on_stale: bool) -> anyhow::Res
         "{} is not a directory (pass --takes-dir)",
         dir.display()
     );
-    let list = |suffix| {
-        files_ending(dir, suffix).map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))
+    let listed = |found: std::io::Result<Vec<PathBuf>>| {
+        found.map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))
     };
-    let mut takes = list(".take")?;
-    takes.extend(list(".take.zst")?);
+    // ADR 0003 item 10: a link at a name Retake uses is reported, never followed.
+    let links = listed(leftovers::links(dir))?;
+    let mut takes = Vec::new();
+    for suffix in [".take", ".take.zst"] {
+        takes.extend(listed(files_ending(dir, suffix))?);
+        takes.extend(links_ending(&links, suffix));
+    }
     takes.sort();
-    let partials = list(PARTIAL_SUFFIX)?;
-    let copies = crate::leftovers::partial_copies(dir)
-        .map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))?;
+    let mut partials = listed(files_ending(dir, PARTIAL_SUFFIX))?;
+    partials.extend(links_ending(&links, PARTIAL_SUFFIX));
+    partials.sort();
+    let mut copies = listed(leftovers::partial_copies(dir))?;
+    for suffix in [leftovers::REFUSING_SUFFIX, leftovers::COMPLETING_SUFFIX] {
+        copies.extend(links_ending(&links, &format!("{PARTIAL_SUFFIX}{suffix}")));
+    }
+    copies.sort();
 
     let mut findings = Vec::new();
     for take in &takes {
         check_take(take, policy, &BlobDir::within(dir, take), &mut findings);
     }
     for partial in &partials {
+        if links.contains(partial) {
+            findings.push(Finding {
+                path: display(partial),
+                line: None,
+                severity: Severity::Error,
+                kind: "unreadable",
+                message: crate::take::files::LINK.to_owned(),
+            });
+            continue;
+        }
         let message = match crate::take::jsonl::refused(partial) {
             Ok(Some(why)) => format!(
                 "leftover .partial file of a refused recording ({}), kept for debugging; \
@@ -137,14 +160,29 @@ pub fn run(dir: &Path, policy: &Arc<Policy>, fail_on_stale: bool) -> anyhow::Res
         });
     }
     for copy in &copies {
+        let message = if links.contains(copy) {
+            "a symbolic link where Retake keeps a temporary copy of a .partial file; remove it"
+        } else {
+            "leftover temporary copy of a .partial file, from a run that stopped while \
+             rewriting it; not scanned for secrets and not covered by `.gitignore`; \
+             `retake clean` removes it"
+        };
         findings.push(Finding {
             path: display(copy),
             line: None,
             severity: Severity::Warning,
             kind: "partial",
-            message: "leftover temporary copy of a .partial file, from a run that stopped \
-                      while rewriting it; not scanned for secrets and not covered by \
-                      `.gitignore`; `retake clean` removes it"
+            message: message.to_owned(),
+        });
+    }
+    for linked in leftovers::linked_dirs(&links) {
+        findings.push(Finding {
+            path: display(&linked),
+            line: None,
+            severity: Severity::Warning,
+            kind: "unreadable",
+            message: "it is a symbolic link to a directory, which `retake check` does not \
+                      follow; the takes in it are not checked"
                 .to_owned(),
         });
     }

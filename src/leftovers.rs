@@ -43,12 +43,65 @@ pub fn partial_copies(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
 /// `dir` has none.
 pub fn files_ending(dir: &Path, suffix: &str) -> std::io::Result<Vec<PathBuf>> {
     let mut found = Vec::new();
-    walk(dir, suffix, &mut found)?;
+    walk(dir, &mut |path, kind| {
+        if kind.is_file() && path.to_string_lossy().ends_with(suffix) {
+            found.push(path);
+        }
+    })?;
     found.sort();
     Ok(found)
 }
 
-fn walk(dir: &Path, suffix: &str, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
+/// Every symbolic link under `dir`, at any depth, sorted. None is followed. A missing
+/// `dir` has none.
+pub fn links(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    walk(dir, &mut |path, kind| {
+        if kind.is_symlink() {
+            found.push(path);
+        }
+    })?;
+    found.sort();
+    Ok(found)
+}
+
+/// Those of `links` whose names end with `suffix`.
+pub fn links_ending(links: &[PathBuf], suffix: &str) -> Vec<PathBuf> {
+    links
+        .iter()
+        .filter(|l| l.to_string_lossy().ends_with(suffix))
+        .cloned()
+        .collect()
+}
+
+/// Those of `links` that lead to a directory which may hold takes: not a `_blobs/`, and
+/// not a link in a take's place, which is refused whatever it leads to (ADR 0003 item 10).
+pub fn linked_dirs(links: &[PathBuf]) -> Vec<PathBuf> {
+    links
+        .iter()
+        .filter(|l| {
+            l.file_name().is_some_and(|n| n != crate::take::blobs::DIR)
+                && !is_take_name(l)
+                && l.is_dir()
+        })
+        .cloned()
+        .collect()
+}
+
+fn is_take_name(path: &Path) -> bool {
+    let name = path.to_string_lossy();
+    let copy = |suffix| {
+        name.strip_suffix(suffix)
+            .is_some_and(|n| n.ends_with(PARTIAL_SUFFIX))
+    };
+    [".take", ".take.zst", PARTIAL_SUFFIX]
+        .iter()
+        .any(|s| name.ends_with(s))
+        || copy(REFUSING_SUFFIX)
+        || copy(COMPLETING_SUFFIX)
+}
+
+fn walk(dir: &Path, found: &mut impl FnMut(PathBuf, std::fs::FileType)) -> std::io::Result<()> {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -59,9 +112,9 @@ fn walk(dir: &Path, suffix: &str, found: &mut Vec<PathBuf>) -> std::io::Result<(
         let path = entry.path();
         let kind = entry.file_type()?;
         if kind.is_dir() {
-            walk(&path, suffix, found)?;
-        } else if kind.is_file() && path.to_string_lossy().ends_with(suffix) {
-            found.push(path);
+            walk(&path, found)?;
+        } else {
+            found(path, kind);
         }
     }
     Ok(())

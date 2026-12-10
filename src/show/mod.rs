@@ -50,7 +50,7 @@ pub fn resolve(takes_dir: &Path, args: &[String]) -> anyhow::Result<Vec<Result<T
     let mut targets = Vec::new();
     for arg in args {
         let given = Path::new(arg);
-        if given.is_file() {
+        if is_take(given) {
             targets.push(Ok(Target {
                 path: given.to_path_buf(),
                 label: arg.clone(),
@@ -58,7 +58,7 @@ pub fn resolve(takes_dir: &Path, args: &[String]) -> anyhow::Result<Vec<Result<T
             continue;
         }
         let relative = [takes_dir.join(arg), takes_dir.join(format!("{arg}.take"))];
-        if let Some(path) = relative.iter().find(|p| p.is_file()) {
+        if let Some(path) = relative.iter().find(|p| is_take(p)) {
             targets.push(Ok(under(path)));
             continue;
         }
@@ -81,6 +81,10 @@ pub fn resolve(takes_dir: &Path, args: &[String]) -> anyhow::Result<Vec<Result<T
         targets.extend(found);
     }
     Ok(targets)
+}
+
+fn is_take(path: &Path) -> bool {
+    path.is_file() || (path.is_symlink() && !path.is_dir())
 }
 
 fn test_ids(dir: &Path) -> anyhow::Result<Vec<(PathBuf, String)>> {
