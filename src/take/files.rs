@@ -5,10 +5,15 @@
 //! link to a file elsewhere. Every take file is read or written through these functions,
 //! which refuse a symbolic link or anything else that is not a regular file, and create
 //! temporary files only under a name that did not exist.
+//!
+//! Their errors do not name the file, like any other [`io::Error`]: the caller does.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
+
+/// Why a symbolic link is refused.
+pub const LINK: &str = "it is a symbolic link; Retake does not follow links in a takes directory";
 
 /// Opens the regular file at `path` for reading.
 pub fn open(path: &Path) -> io::Result<File> {
@@ -76,8 +81,8 @@ pub fn replace(path: &Path, tmp: &Path, bytes: &[u8]) -> io::Result<()> {
 
 fn not_a_link(path: &Path) -> io::Result<()> {
     match std::fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() => Err(symlink(path)),
-        Ok(m) if !m.is_file() => Err(not_regular(path)),
+        Ok(m) if m.file_type().is_symlink() => Err(symlink()),
+        Ok(m) if !m.is_file() => Err(not_regular()),
         _ => Ok(()),
     }
 }
@@ -85,10 +90,10 @@ fn not_a_link(path: &Path) -> io::Result<()> {
 fn regular(path: &Path) -> io::Result<()> {
     let m = std::fs::symlink_metadata(path)?;
     if m.file_type().is_symlink() {
-        return Err(symlink(path));
+        return Err(symlink());
     }
     if !m.is_file() {
-        return Err(not_regular(path));
+        return Err(not_regular());
     }
     Ok(())
 }
@@ -101,26 +106,23 @@ fn checked(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
     }
     let file = options.open(path).map_err(|e| {
         if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
-            symlink(path)
+            symlink()
         } else {
             e
         }
     })?;
     if !file.metadata()?.is_file() {
-        return Err(not_regular(path));
+        return Err(not_regular());
     }
     Ok(file)
 }
 
-fn symlink(path: &Path) -> io::Error {
-    io::Error::other(format!(
-        "{} is a symbolic link; Retake does not follow links in a takes directory",
-        path.display()
-    ))
+fn symlink() -> io::Error {
+    io::Error::other(LINK)
 }
 
-fn not_regular(path: &Path) -> io::Error {
-    io::Error::other(format!("{} is not a regular file", path.display()))
+fn not_regular() -> io::Error {
+    io::Error::other("it is not a regular file")
 }
 
 #[cfg(all(test, unix))]

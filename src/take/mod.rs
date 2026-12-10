@@ -249,7 +249,7 @@ pub trait TakeStore: Send + Sync {
     ///   dropped rather than failing the load.
     ///
     /// Returns an error (not a panic) when the take does not exist or cannot be parsed;
-    /// replay reports it and exits.
+    /// replay reports it and exits. The error does not name `path`: the caller does.
     fn load(&self, path: &Path) -> anyhow::Result<Take>;
 
     /// Turns a `.partial` left without a footer by a crash into a finished one, in place,

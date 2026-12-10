@@ -475,8 +475,7 @@ impl TakeStore for JsonlTakeStore {
     }
 
     fn load(&self, path: &Path) -> anyhow::Result<Take> {
-        let file =
-            super::files::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+        let file = super::files::open(path).context("cannot open")?;
         let mut reader = BufReader::new(file);
         if reader.fill_buf()?.starts_with(&ZSTD_MAGIC) {
             bail!("compressed takes (ADR 0001 item 6) are not supported yet");
