@@ -550,6 +550,37 @@ fn replay_escapes_strings_from_takes_in_warnings_and_errors() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn an_unopenable_take_is_named_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    std::fs::create_dir_all(&takes).unwrap();
+    let take = takes.join("_main.take");
+    let shown = take.display().to_string();
+    let replay = || {
+        let out = run(retake()
+            .args(["replay", "--takes-dir"])
+            .arg(&takes)
+            .args(["--", "true"]));
+        assert_eq!(out.status.code(), Some(2));
+        stderr(&out)
+    };
+    std::os::unix::fs::symlink("/dev/zero", &take).unwrap();
+    let err = replay();
+    assert!(
+        err.contains("it is a symbolic link; Retake does not follow links"),
+        "{err}"
+    );
+    assert_eq!(err.matches(&shown).count(), 1, "{err}");
+
+    std::fs::remove_file(&take).unwrap();
+    std::fs::create_dir(&take).unwrap();
+    let err = replay();
+    assert!(err.contains("it is not a regular file"), "{err}");
+    assert_eq!(err.matches(&shown).count(), 1, "{err}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn replay_reports_a_different_api_version_as_stale() {
     // ADR 0007 item 14, ADR 0010 item 4.

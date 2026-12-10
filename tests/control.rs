@@ -953,3 +953,28 @@ end e2 t.py::test_other passed
     assert!(err.contains("no requests outside tests; previous"), "{err}");
     assert_eq!(std::fs::read(&session).unwrap(), session_before);
 }
+
+const REPLAY_T: &str = r#"
+ctl hello /_retake/hello
+begin begin t
+ask reply t hi
+"#;
+
+#[test]
+fn a_linked_per_test_take_is_refused_naming_it_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    std::fs::create_dir(&takes).unwrap();
+    let take = takes.join("t.take");
+    std::os::unix::fs::symlink("/dev/zero", &take).unwrap();
+    run(sh(&mut retake("replay", &takes, dir.path(), REPLAY_T)));
+    let (status, body) = read(dir.path(), "begin");
+    assert_eq!(status, "409", "{body}");
+    let message = body.to_string();
+    assert!(message.contains("it is a symbolic link"), "{message}");
+    assert_eq!(
+        message.matches(take.to_str().unwrap()).count(),
+        1,
+        "{message}"
+    );
+}
