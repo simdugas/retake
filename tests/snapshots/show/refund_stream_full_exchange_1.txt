@@ -1,23 +1,23 @@
 _main.take
   test      _main
-  recorded  2026-12-06T03:50:29.735Z (20h ago) by Retake 0.1.0
+  recorded  2026-12-10T12:21:37.280Z (0s ago) by Retake <this version>
   result    exit 0
   stale     no
   models    claude-haiku-5-5
   exchanges 3
 
 #1 POST /v1/messages -> 200, streamed
-   model claude-haiku-5-5, request-id req_011ChjnrAECy3aqcCBF2F7Ay, anthropic-version 2026-10-21
+   model claude-haiku-5-5, request-id req_011Cht34UJtD9rb9cXEqfJ1g, anthropic-version 2026-10-21
    tools     get_order, refund_order
    user
      refund half of order 100
    assistant
      thinking (no text returned, only its signature)
-     tool_use get_order {"id":100}  toolu_01HfeKUiKLpyHB5novQHJ1SH
+     tool_use get_order {"id":100}  toolu_01UcahtBhM9kZfKTgLNe125g
    user
-     tool_result  toolu_01HfeKUiKLpyHB5novQHJ1SH
+     tool_result  toolu_01UcahtBhM9kZfKTgLNe125g
        {"id":100,"status":"Arrived","total":8000,"refund":0}
-   assistant  stop tool_use, tokens 621 in, 102 out
+   assistant  stop tool_use, tokens 625 in, 102 out
      thinking (no text returned, only its signature)
-     tool_use refund_order {"amount":4000,"id":100}  toolu_01BoxekxA7GMnhX3sb9FaAax
-   stream    16 events, complete after 0.305s
+     tool_use refund_order {"amount":4000,"id":100}  toolu_01QqXSrG5KGcYa3JtfB54hLZ
+   stream    16 events, complete after 0.265s

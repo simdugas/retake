@@ -1,37 +1,37 @@
 _main.take
   test      _main
-  recorded  2026-12-06T03:50:26.507Z (20h ago) by Retake 0.1.0
+  recorded  2026-12-10T12:21:31.748Z (0s ago) by Retake <this version>
   result    exit 0
   stale     no
   models    claude-haiku-5-5
   exchanges 3
 
 #0 POST /v1/messages -> 200
-   model claude-haiku-5-5, request-id req_011ChjnqpFRKKPGwczRHNdgB, anthropic-version 2026-10-21
+   model claude-haiku-5-5, request-id req_011Cht33zGAueqXj771PJsTT, anthropic-version 2026-10-21
    tools     get_order, refund_order
    user
      refund half of order 100
    assistant  stop tool_use, tokens 507 in, 86 out
      thinking (no text returned, only its signature)
-     tool_use get_order {"id":100}  toolu_01Bm4GkA5aLZM4xX7kNonrXM
+     tool_use get_order {"id":100}  toolu_01RMajAP7Gzqc9kj9QV36qxh
 
 #1 POST /v1/messages -> 200
-   model claude-haiku-5-5, request-id req_011ChjnqtjJFicwMJADW4Z3e, anthropic-version 2026-10-21
+   model claude-haiku-5-5, request-id req_011Cht345D5EbMBedonapXEA, anthropic-version 2026-10-21
    tools     get_order, refund_order
    (2 messages before this turn; --full shows them)
    user
-     tool_result  toolu_01Bm4GkA5aLZM4xX7kNonrXM
+     tool_result  toolu_01RMajAP7Gzqc9kj9QV36qxh
        {"id":100,"status":"Arrived","total":8000,"refund":0}
    assistant  stop tool_use, tokens 624 in, 102 out
      thinking (no text returned, only its signature)
-     tool_use refund_order {"amount":4000,"id":100}  toolu_01N9yqUY4mRebkKJ8KU9oWTq
+     tool_use refund_order {"amount":4000,"id":100}  toolu_01TYG54uM89Dq6PstDw1FmqU
 
 #2 POST /v1/messages -> 200
-   model claude-haiku-5-5, request-id req_011ChjnqxRYpxsCNVoC2VYMK, anthropic-version 2026-10-21
+   model claude-haiku-5-5, request-id req_011Cht34AAyeZhAxiMCFx3uY, anthropic-version 2026-10-21
    tools     get_order, refund_order
    (4 messages before this turn; --full shows them)
    user
-     tool_result  toolu_01N9yqUY4mRebkKJ8KU9oWTq
+     tool_result  toolu_01TYG54uM89Dq6PstDw1FmqU
        order 100 refunded 4000 cents
-   assistant  stop end_turn, tokens 744 in, 46 out
-     Order 100 has been refunded half its total: $40.00 (4000 cents) of the $80.00 order. It had no prior refunds.
+   assistant  stop end_turn, tokens 744 in, 45 out
+     Order 100 has been refunded $40.00 (4000 cents), which is half of its $80.00 total. It had no previous refunds.
