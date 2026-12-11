@@ -344,18 +344,12 @@ pub fn stash(file: &Path, records: &[ResourceRecord]) -> anyhow::Result<usize> {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let files = TakesDir::holding(file);
-    let exists = std::fs::symlink_metadata(file).is_ok();
-    let existing = if exists {
-        read(&files, file)?.1
-    } else {
-        Vec::new()
-    };
-    let mut have: BTreeSet<(String, String, String, Action)> = existing
-        .iter()
-        .map(|r| (r.provider.clone(), r.kind.clone(), r.id.clone(), r.action))
-        .collect();
+    let new = not_in(file, records)?;
+    if new.is_empty() {
+        return Ok(0);
+    }
     let mut out = Vec::new();
-    if exists {
+    if std::fs::symlink_metadata(file).is_ok() {
         if !ends_with_newline(&files, file)? {
             out.push(b'\n');
         }
@@ -366,15 +360,8 @@ pub fn stash(file: &Path, records: &[ResourceRecord]) -> anyhow::Result<usize> {
             .with_context(|| format!("cannot create {}", dir.display()))?;
         out.extend_from_slice(&header_line()?);
     }
-    let mut added = 0;
-    for r in records {
-        if have.insert((r.provider.clone(), r.kind.clone(), r.id.clone(), r.action)) {
-            out.extend_from_slice(&record_line(r)?);
-            added += 1;
-        }
-    }
-    if added == 0 {
-        return Ok(0);
+    for r in &new {
+        out.extend_from_slice(&record_line(r)?);
     }
     let mut f = files
         .append(file)
@@ -382,7 +369,24 @@ pub fn stash(file: &Path, records: &[ResourceRecord]) -> anyhow::Result<usize> {
     f.write_all(&out)
         .and_then(|()| f.sync_all())
         .with_context(|| format!("cannot append to {}", file.display()))?;
-    Ok(added)
+    Ok(new.len())
+}
+
+/// Those of `records`, once each, that the `_resource.take` at `file` does not hold.
+fn not_in<'a>(
+    file: &Path,
+    records: &'a [ResourceRecord],
+) -> anyhow::Result<Vec<&'a ResourceRecord>> {
+    let existing = if std::fs::symlink_metadata(file).is_ok() {
+        read(&TakesDir::holding(file), file)?.1
+    } else {
+        Vec::new()
+    };
+    let mut have: BTreeSet<_> = existing.iter().map(|r| (r.key(), r.action)).collect();
+    Ok(records
+        .iter()
+        .filter(|r| have.insert((r.key(), r.action)))
+        .collect())
 }
 
 /// Whether the file at `file` is empty or ends with a newline, so that an appended record
@@ -440,6 +444,17 @@ pub fn stash_take(take: &Path, file: &Path) -> anyhow::Result<usize> {
     let files = TakesDir::holding(file);
     let (test_id, records) = read(&files, take)?;
     stash(file, &labelled(net(&records), take, files.path(), test_id))
+}
+
+/// How many records [`stash_take`] would append, or why it would fail to read them,
+/// appending none.
+pub fn unsaved(take: &Path, file: &Path) -> anyhow::Result<usize> {
+    let (_, records) = read(&TakesDir::holding(file), take)?;
+    let records = net(&records);
+    if records.is_empty() {
+        return Ok(0);
+    }
+    Ok(not_in(file, &records)?.len())
 }
 
 /// Before the take at `old` is replaced by `new` (or removed, `new` is `None`): copies

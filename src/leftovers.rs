@@ -86,6 +86,17 @@ pub fn linked_dirs(dir: &Path) -> std::io::Result<Vec<LinkedDir>> {
         .collect())
 }
 
+/// The links under `dir` in a take's place, whether they lead to a file or not, sorted.
+/// `dir/_resource.take`, which is not a take, is left out.
+pub fn linked_takes(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let links = links(dir)?;
+    let mut found = links_ending(&links, ".take");
+    found.extend(links_ending(&links, ".take.zst"));
+    found.retain(|l| l != &dir.join(crate::resource::RESOURCE_TAKE));
+    found.sort();
+    Ok(found)
+}
+
 fn is_take_name(path: &Path) -> bool {
     let name = path.to_string_lossy();
     let copy = |suffix| {
@@ -122,16 +133,19 @@ fn walk(dir: &Path, found: &mut impl FnMut(PathBuf, std::fs::FileType)) -> std::
 /// `dir` and every temporary copy of one ([`partial_copies`]), then every blob in
 /// `dir/_blobs/` that no take refers to (ADR 0009 item 4), writing one line per file to
 /// `out`. A linked `.partial` or copy is removed itself, never its target. Fails when a
-/// directory under `dir` is a link, without removing blobs (ADR 0003 item 10). Returns
-/// how many files it found.
+/// take or a directory under `dir` is a link, without removing blobs (ADR 0003 item 10).
+/// Returns how many files it found.
 pub fn clean(dir: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<usize> {
     let listed = |found: std::io::Result<Vec<PathBuf>>| {
         found.map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))
     };
     let files = TakesDir::new(dir);
     let links = listed(links(dir))?;
-    let linked =
+    let mut linked = listed(linked_takes(dir))?;
+    let dirs =
         linked_dirs(dir).map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))?;
+    linked.extend(dirs.into_iter().map(|d| d.0));
+    linked.sort();
     let mut partials = listed(partials(dir))?;
     partials.extend(links_ending(&links, PARTIAL_SUFFIX));
     partials.sort();
@@ -150,13 +164,18 @@ pub fn clean(dir: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<
     }
     for path in &partials {
         // ADR 0003 item 9: a leftover's resources stay findable by `retake reap`.
-        if !dry_run && !links.contains(path) {
+        if !links.contains(path) {
             let file = dir.join(crate::resource::RESOURCE_TAKE);
-            match crate::resource::stash_take(path, &file) {
+            let (saved, verb) = if dry_run {
+                (crate::resource::unsaved(path, &file), "would save")
+            } else {
+                (crate::resource::stash_take(path, &file), "saved")
+            };
+            match saved {
                 Ok(0) => {}
                 Ok(n) => writeln!(
                     out,
-                    "retake: saved {n} resource record(s) of {} to {}",
+                    "retake: {verb} {n} resource record(s) of {} to {}",
                     path.display(),
                     file.display()
                 )?,
@@ -177,11 +196,12 @@ pub fn clean(dir: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<
     }
     if !linked.is_empty() {
         for l in &linked {
-            writeln!(out, "retake: {l}")?;
+            writeln!(out, "retake: {}", crate::take::files::linked(l))?;
         }
         anyhow::bail!(
-            "{} linked directory(ies) in {} were not cleaned, so no blobs were either: a \
-             take in them may use one; remove the links and run `retake clean` again",
+            "{} linked take(s) or directory(ies) in {} were not read, so no blobs were \
+             removed, since a take behind a link may use one; replace each link with the \
+             real file or directory, or remove it, and run `retake clean` again",
             linked.len(),
             dir.display()
         );

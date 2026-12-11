@@ -67,8 +67,14 @@ nothing.
 since it could refer to any of them.
 
 A `.partial` file that is a symbolic link is removed too: the link, never the file it
-leads to. `retake clean` does not search a linked directory. It names the link, removes no
-blobs and exits 2.
+leads to. `retake clean` does not read a linked take or search a linked directory, so it
+cannot tell which blobs are used there. It names the link, removes the other leftovers but
+no blobs, and exits 2, also with `--dry-run`. Replace the link with the real file or
+directory before you run it again.
+
+`retake finalize` warns about a linked `.partial` file and does not finalize it. If
+`_session.take.partial` is a link to something that exists, it finalizes nothing and exits
+2.
 
 `retake clean` only deletes local files. Resources a removed `.partial` created on the
 provider are first copied to `_resource.take`, so `retake reap` can still delete them.

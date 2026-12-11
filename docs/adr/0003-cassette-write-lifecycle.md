@@ -194,12 +194,20 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
       tell what it was meant for.
     - `ls` and `show` treat a linked take as unreadable, and warn about a linked
       directory, as `reap` and `finalize` do.
+    - `reap` also warns about each linked take, since it cannot list the resources in
+      it. It refuses a linked `_resource.take`, wherever the link leads, and then deletes
+      nothing: it could not record there what it deleted. It reads no `.partial`, linked
+      or not.
+    - `finalize` also warns about each linked `.partial`, which it does not finalize. It
+      fails when `_session.take.partial` is a link to something that exists.
     - `upgrade` reports linked takes and directories, and fails.
     - `clean` removes a linked `.partial`, or a link at the name of a temporary copy,
       like any leftover (item 5). It removes the link, never its target, and saves no
-      resources from it (item 9). A linked directory makes `clean` fail, after it has
-      removed the other leftovers. It then removes no blobs, since a take it cannot see
-      may use them.
+      resources from it (item 9). A linked take or directory makes `clean` fail, after
+      it has removed the other leftovers. It then removes no blobs, since a take it does
+      not read may use them. A linked `.partial` does not stop it: a `.partial` keeps no
+      blob, linked or not (ADR 0009 item 4). Nor does a linked `_resource.take`, which
+      refers to none. `clean --dry-run` reports the same and exits with the same code.
     - `check` warns about a link at the name of a temporary copy of a `.partial`, which
       Retake never reads and removes before writing.
 
