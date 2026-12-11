@@ -814,16 +814,13 @@ fn finalize_names_each_linked_partial() {
         p.link("../outside/b.take.partial", "takes/b.take.partial");
         p.link("nowhere", "takes/t/c.take.partial");
         p.link("nowhere", &format!("takes/{ESCAPE}.take.partial"));
-        let mut names = vec![
+        let names = [
             "b.take.partial".to_owned(),
             "t/c.take.partial".to_owned(),
             format!("{ESCAPED}.take.partial"),
         ];
         if session {
             p.write("takes/_session.take.partial", &crashed);
-        } else {
-            p.link("nowhere", "takes/_session.take.partial");
-            names.push("_session.take.partial".to_owned());
         }
         let outside = p.files("outside");
         let out = p.retake(&["finalize", "--takes-dir", "takes"]);
@@ -1054,5 +1051,156 @@ fn finalize_never_replaces_a_linked_take() {
         assert!(std::fs::symlink_metadata(link).unwrap().is_symlink());
         assert!(there(&p, "takes/test_a.take.partial"));
         assert_eq!(outside, p.files("outside"));
+    }
+}
+
+const SESSION_ID: &str = "file_011CNha8iCJcU1wXNR6q4V8w";
+
+/// A `_session.take`, and a take whose request holds an ID from it.
+fn session_and_dependent() -> (String, String) {
+    (
+        take("_session").replace("\"content\":[]", &format!("\"id\":\"{SESSION_ID}\"")),
+        take("t::a").replace(
+            "\"content\":\"hi\"",
+            &format!("\"content\":\"{SESSION_ID}\""),
+        ),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_linked_session_take_stops_record_and_finalize() {
+    let server = upstream().await;
+    let uri = server.uri();
+    let (session, dependent) = session_and_dependent();
+    for target in TAKE_TARGETS {
+        let p = linked_take(target, "_session.take");
+        p.write("takes/test_a.take", &dependent);
+        p.write("takes/_session.take.partial", &session);
+        let before = (p.files("takes"), p.files("outside"));
+        let url = ["--record-anthropic-url", &uri];
+        for args in [
+            &["finalize", "--takes-dir", "takes"][..],
+            &[
+                "record",
+                "--yes",
+                "--takes-dir",
+                "takes",
+                url[0],
+                url[1],
+                "--",
+                "touch",
+                "ran",
+            ],
+        ] {
+            let out = p.retake(args);
+            assert_eq!(out.status.code(), Some(2), "{target} {args:?}");
+            let err = text(&out);
+            let reason = "cannot read takes/_session.take: cannot open: it is a symbolic link";
+            assert!(err.contains(reason), "{target} {args:?}: {err}");
+            assert!(!there(&p, "ran"), "{target}");
+            assert_eq!(before, (p.files("takes"), p.files("outside")), "{target}");
+        }
+    }
+}
+
+#[test]
+fn finalize_refuses_a_session_partial_wherever_its_link_leads() {
+    for target in ["nowhere", "../outside", "_session.take.partial"] {
+        let p = Project::new();
+        p.link(target, "takes/_session.take.partial");
+        p.write("takes/test_a.take.partial", &take("t::a"));
+        let before = p.files("takes");
+        let out = p.retake(&["finalize", "--takes-dir", "takes"]);
+        assert_eq!(out.status.code(), Some(2), "{target}");
+        let err = text(&out);
+        assert!(err.contains("takes/_session.take.partial"), "{err}");
+        assert!(err.contains("symbolic link"), "{err}");
+        assert_eq!(before, p.files("takes"));
+    }
+}
+
+#[test]
+fn replay_names_a_linked_take_wherever_it_leads() {
+    for target in TAKE_TARGETS {
+        let p = linked_take(target, "test_a.take");
+        assert!(!p.replay("takes", "t::a", Some("test_a")).status.success());
+        let (status, message) = p.begin();
+        assert_eq!(status, "409", "{target}: {message}");
+        assert!(message.contains("it is a symbolic link"), "{message}");
+
+        let p = linked_take(target, "_main.take");
+        p.write("takes/other.take", &take("t::other"));
+        let args = ["replay", "--takes-dir", "takes", "--", "touch", "ran"];
+        let out = p.retake(&args);
+        assert_eq!(out.status.code(), Some(2), "{target}");
+        let err = text(&out);
+        assert!(err.contains("cannot load takes/_main.take"), "{err}");
+        assert!(err.contains("symbolic link"), "{err}");
+        assert!(!there(&p, "ran"), "{target}");
+    }
+}
+
+#[test]
+fn a_take_that_is_not_there_is_still_only_missing() {
+    let p = Project::new();
+    p.write("takes/other.take", &take("t::other"));
+    assert!(!p.replay("takes", "t::a", Some("test_a")).status.success());
+    let (status, _) = p.begin();
+    assert_eq!(status, "200");
+    let out = p.retake(&["finalize", "--takes-dir", "takes"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(text(&out).contains("nothing to finalize"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn record_asks_about_a_linked_compressed_main_take_wherever_it_leads() {
+    let server = upstream().await;
+    let uri = server.uri();
+    for target in TAKE_TARGETS {
+        let p = linked_take(target, "_main.take.zst");
+        let url = ["--record-anthropic-url", &uri];
+        let mut args = vec!["record", "--takes-dir", "takes"];
+        args.extend(url);
+        args.extend(["--", "touch", "ran"]);
+        let out = p.retake(&args);
+        assert_eq!(out.status.code(), Some(2), "{target}");
+        let err = text(&out);
+        assert!(
+            err.contains("refusing to replace takes/_main.take.zst"),
+            "{err}"
+        );
+        assert!(!there(&p, "ran"));
+    }
+}
+
+#[test]
+fn check_refuses_a_nested_linked_blobs_directory_wherever_it_leads() {
+    for target in ["../../outside", "nowhere"] {
+        let p = Project::new();
+        let (_, text_of_take) = blob(&p);
+        p.write("takes/t/test_a.take", &text_of_take);
+        p.link(target, "takes/t/_blobs");
+        let out = p.retake(&["check", "--takes-dir", "takes"]);
+        assert_eq!(out.status.code(), Some(1), "{target}");
+        let found = text(&out);
+        let line = "takes/t/test_a.take: error: ";
+        assert!(found.contains(line), "{target}: {found}");
+    }
+}
+
+#[test]
+fn show_takes_no_session_take_from_beyond_a_linked_one() {
+    let (session, dependent) = session_and_dependent();
+    for target in ["../../outside/uploads.take", "nowhere"] {
+        let p = Project::new();
+        p.write("outside/uploads.take", &session);
+        p.write("takes/_session.take", &session);
+        p.write("takes/t/test_a.take", &dependent);
+        p.link(target, "takes/t/_session.take");
+        let show = || text(&p.retake(&["show", "--takes-dir", "takes", "t/test_a"]));
+        let linked = show();
+        assert!(!linked.contains("_session.take"), "{target}: {linked}");
+        std::fs::remove_file(p.path("takes/t/_session.take")).unwrap();
+        assert!(show().contains("_session.take"), "{target}");
     }
 }

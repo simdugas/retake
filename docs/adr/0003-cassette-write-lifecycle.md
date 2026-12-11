@@ -191,12 +191,14 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
 
     What the commands do with links:
 
+    - A link that leads nowhere is still a link, not a missing file: at every name Retake
+      looks for, it is treated as one that leads to a file there.
     - `retake check`, `retake ls`, `retake show`, `retake upgrade`, `retake clean`,
       `retake reap` and `retake finalize` search a takes directory without following any
       link in it.
     - `check` reports a linked take, `.partial`, `_resource.take` or directory as an
-      error. A link that leads nowhere counts as a linked directory, since Retake cannot
-      tell what it was meant for.
+      error. A link that leads nowhere, at a name Retake does not look for, counts as a
+      linked directory, since Retake cannot tell what it was meant for.
     - `ls` and `show` treat a linked take as unreadable, and warn about a linked
       directory, as `reap` and `finalize` do.
     - `record` refuses to start over a linked `_main.take` or `_session.take`, and refuses
@@ -208,7 +210,7 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
       nothing: it could not record there what it deleted. It reads no `.partial`, linked
       or not.
     - `finalize` also warns about each linked `.partial`, which it does not finalize. It
-      fails when `_session.take.partial` is a link to something that exists.
+      fails when `_session.take.partial` is a link, wherever it leads.
     - `upgrade` reports linked takes and directories, and fails.
     - `clean` removes a linked `.partial`, or a link at the name of a temporary copy,
       like any leftover (item 5). It removes the link, never its target, and saves no

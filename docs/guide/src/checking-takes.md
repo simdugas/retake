@@ -23,7 +23,9 @@ take, as `retake ls` does not list it.
 A take, `.partial` file, `_resource.take` or blob that is a symbolic link is an error, and
 so is a link to a directory inside the takes directory, `_blobs/` included. Retake does
 not follow these links: recording and replay refuse a take whose path goes through one.
-Replace the link with a real directory. The takes directory itself may be a link.
+A link that leads nowhere is not a missing file: replay refuses it too, and recording
+does not replace it. Replace the link with a real file or directory. The takes directory
+itself may be a link.
 
 `retake check` also warns about leftover `.partial` files
 (and temporary copies of them left by a run that stopped while rewriting one),

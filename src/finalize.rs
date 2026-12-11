@@ -187,7 +187,7 @@ pub fn from_disk(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Outcome> {
     let session_partial = dir.join(format!("{SESSION_TAKE}.partial"));
     let partials = leftovers::partials(dir)
         .map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))?;
-    if !session_partial.exists() {
+    if !crate::take::files::present(&session_partial) {
         out.lines.push(format!(
             "nothing to finalize: no {SESSION_TAKE}.partial in {}",
             dir.display()

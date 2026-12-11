@@ -156,7 +156,7 @@ fn session(path: &Path, take: &Take) -> Option<Session> {
     let file = parent
         .ancestors()
         .map(|a| a.join(crate::control::SESSION_TAKE))
-        .find(|f| f.is_file())?;
+        .find(|f| f.is_file() || f.is_symlink())?;
     let ids = dependents::session_ids(&read(&file)?);
     let used = dependents::referenced(take, &ids);
     (!used.is_empty()).then(|| Session::Uses(used.into_iter().collect()))

@@ -73,8 +73,9 @@ no blobs, and exits 2, also with `--dry-run`. Replace the link with the real fil
 directory before you run it again.
 
 `retake finalize` warns about a linked `.partial` file and does not finalize it. If
-`_session.take.partial` is a link to something that exists, it finalizes nothing and exits
-2.
+`_session.take.partial` is a link, wherever it leads, it finalizes nothing and exits 2. If
+`_session.take` is a link, `retake record` and `retake finalize` exit 2, since they cannot
+tell which takes depend on it.
 
 `retake clean` only deletes local files. Resources a removed `.partial` created on the
 provider are first copied to `_resource.take`, so `retake reap` can still delete them.

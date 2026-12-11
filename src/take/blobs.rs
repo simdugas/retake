@@ -154,7 +154,7 @@ impl BlobDir {
         let parent = take.parent().unwrap_or(Path::new("."));
         parent
             .ancestors()
-            .find(|a| a.join(DIR).is_dir())
+            .find(|a| holds_blobs(a))
             .map_or_else(|| BlobDir::of_takes_dir(parent), BlobDir::of_takes_dir)
     }
 
@@ -167,7 +167,7 @@ impl BlobDir {
             .into_iter()
             .flat_map(Path::ancestors)
             .take_while(|a| a.starts_with(root))
-            .find(|a| a.join(DIR).is_dir())
+            .find(|a| holds_blobs(a))
             .map_or_else(
                 || BlobDir::of_takes_dir(root),
                 |a| BlobDir {
@@ -265,6 +265,13 @@ impl BlobDir {
         files.sort();
         Ok(files)
     }
+}
+
+/// Whether `dir` has a `_blobs/`. A symbolic link there counts wherever it leads, so that
+/// it is refused (ADR 0003 item 10).
+fn holds_blobs(dir: &Path) -> bool {
+    let blobs = dir.join(DIR);
+    blobs.is_dir() || blobs.is_symlink()
 }
 
 /// Where blob content comes from when a stored body is put back in wire form.

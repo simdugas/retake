@@ -152,7 +152,7 @@ pub struct Found {
 pub fn find(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Found> {
     let session = dir.join(SESSION_TAKE);
     let mut found = Found::default();
-    if !session.exists() {
+    if !crate::take::files::present(&session) {
         return Ok(found);
     }
     let take = store
