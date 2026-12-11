@@ -2,8 +2,8 @@
 //! becomes a take. It reads the file back line by line and looks for any pattern match
 //! outside placeholders: in every JSON string (keys included) and number, and in each
 //! content block's streamed text joined across events, with a window-sized tail so memory
-//! stays bounded. The tail is cut only between escape sequences, so it is read through
-//! them as the window reads them ([`super::escapes`]).
+//! stays bounded. The tail is measured with its escapes decoded and cut only between
+//! them, so it is read through them as the window reads them ([`super::escapes`]).
 //!
 //! Findings name the pattern and the line, never the value.
 
@@ -38,7 +38,7 @@ pub fn describe(findings: &[Finding]) -> String {
 /// Scans a take file. Returns its findings in line order.
 pub fn scan(set: &PatternSet, reader: impl BufRead) -> anyhow::Result<Vec<Finding>> {
     let mut findings = BTreeSet::new();
-    let window = set.window() + 8;
+    let window = set.window() + super::escapes::MARGIN;
     let mut blocks: HashMap<DeltaStream, String> = HashMap::new();
     for (n, line) in reader.lines().enumerate() {
         let line = line?;
@@ -59,12 +59,7 @@ pub fn scan(set: &PatternSet, reader: impl BufRead) -> anyhow::Result<Vec<Findin
                     found.push(name.to_owned());
                 }
             }
-            let cut = tail.len().saturating_sub(window);
-            let cut = (cut..=tail.len())
-                .find(|i| tail.is_char_boundary(*i))
-                .unwrap_or(tail.len());
-            let cut = super::escapes::boundary_after(tail, cut);
-            tail.drain(..cut);
+            tail.drain(..super::escapes::tail_start(tail, window));
         }
         for pattern in found {
             findings.insert(Finding {
@@ -242,6 +237,38 @@ mod tests {
             named(scan(&set(), text.as_bytes()).unwrap()),
             ["line 3: github-token", "line 4: github-token"]
         );
+    }
+
+    #[test]
+    fn finds_escaped_secrets_split_across_events() {
+        use super::super::escapes::MAX_DEPTH;
+        use super::super::spelling::{self, Rng};
+        let set = spelling::set();
+        let mut rng = Rng::default();
+        for &(name, secret) in spelling::SECRETS {
+            for depth in 1..=MAX_DEPTH {
+                let spelled = rng.spell_all(secret, depth);
+                let filler = rng.spell(&"filler ".repeat(40), depth);
+                let text = format!("{filler}{spelled} end");
+                for size in spelling::sizes(&[1, 5, 64], depth) {
+                    let mut records = vec![json!({"type": "header"})];
+                    let deltas = spelling::chunks(&text, size);
+                    records.extend(deltas.iter().map(|c| event(0, 0, c)));
+                    records.push(json!({"type": "response", "body": format!("x {spelled}")}));
+                    let found = scan(&set, lines(&records).as_bytes()).unwrap();
+                    assert_eq!(
+                        found.last().map(|f| f.line),
+                        Some(records.len()),
+                        "{name}, {depth} deep"
+                    );
+                    assert!(
+                        found.iter().any(|f| f.line < records.len()),
+                        "{name}, {depth} deep, {size}-byte deltas"
+                    );
+                    assert!(found.iter().all(|f| f.pattern == name), "{found:?}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -330,6 +330,35 @@ async fn secret_in_tool_use_input_json() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn secret_spelled_with_json_escapes() {
+    let escaped = |text: &str| {
+        let units = text.encode_utf16();
+        units.map(|u| format!("\\u{u:04x}")).collect::<String>()
+    };
+    let spelled = format!("{}{}", escaped(&SECRET[..20]), &SECRET[20..]);
+    let wholly = escaped(SECRET);
+    let input = format!(r#"{{"cmd":"export KEY={wholly}","n":"{spelled}"}}"#);
+    let parts = split(&input, &[3, 21, 24, 100, 201, 340]);
+    let mut steps = vec![block(0, "tool")];
+    steps.extend(parts.iter().map(|p| json_delta(0, p)));
+    steps.push(stop(0));
+    let prompt = format!(r#"{{"key": "{spelled}", "all": "{wholly}"}} {SECRET}"#);
+    let (lines, rep, dir) = round_trip(&prompt, steps).await;
+    let take = std::fs::read_to_string(dir.path().join("takes/_main.take")).unwrap();
+    assert!(!take.contains("u0073"), "{take}");
+    let request = lines.iter().find(|l| l["type"] == "request").unwrap();
+    assert_eq!(
+        request["body"]["messages"][0]["content"],
+        format!(r#"{{"key": "{PLACEHOLDER}", "all": "{PLACEHOLDER}"}} {PLACEHOLDER}"#)
+    );
+    let reassembled: Value = serde_json::from_str(&client_text(&rep, "partial_json")).unwrap();
+    assert_eq!(
+        reassembled,
+        json!({"cmd": format!("export KEY={PLACEHOLDER}"), "n": PLACEHOLDER})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn same_secret_twice_gets_the_same_placeholder() {
     let other = "sk-ant-api03-Other0000000000000000000000000000000000000";
     let text = format!("{SECRET} vs {other} vs {SECRET}");

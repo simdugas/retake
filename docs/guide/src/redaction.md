@@ -13,8 +13,11 @@ number in a response is replayed as that string.
 
 Text is also read through JSON escapes: a key right after `\n`, `\t` or `\"` in raw
 JSON (a streamed tool call's `partial_json`, an NDJSON body, JSON text inside a string)
-is redacted as if the escape were a space. Escapes that spell out the secret itself
-(`\u0067hp_…`) are not decoded.
+is redacted as if the escape were a space, and a key spelled with escapes
+(`\u0067hp_…`, or `\/` for a slash) is redacted whole, with the placeholder the same key
+written plainly gets. JSON nested in JSON strings is read up to three levels of escaping
+deep; a secret escaped more often than that is not found. Other encodings
+(percent-encoding, HTML entities) are not decoded, nor are images and PDFs.
 
 ## Placeholders
 
@@ -102,11 +105,11 @@ response = [{ name = "x-ratelimit-remaining" }]
 
 A secret can be split across server-sent events. For each content block, Retake holds
 deltas back from the take until the text after the oldest one is at least the longest
-possible match of any active pattern (6 KiB with the built-ins, because of PEM blocks),
-or the block ends. The placeholder is then written whole into the event where the secret
-starts, and the rest of the secret is trimmed from the events after it, which can leave
-an event with empty text. On replay, the client reassembles the block with the
-placeholder in place of the secret. Text and thinking deltas are scanned as text;
+possible match of any active pattern (6 KiB with the built-ins, because of PEM blocks;
+JSON escapes count as the characters they stand for), or the block ends. The placeholder
+is then written whole into the event where the secret starts, and the rest of the secret
+is trimmed from the events after it, which can leave an event with empty text. On replay,
+the client reassembles the block with the placeholder in place of the secret.
 `input_json_delta` fragments are scanned as raw JSON, and the reassembled JSON stays
 valid. Other events are written in arrival order behind held deltas.
 

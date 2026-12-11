@@ -20,11 +20,14 @@ pub mod multipart;
 pub mod patterns;
 pub mod policy;
 pub mod scan;
+#[cfg(test)]
+mod spelling;
 pub mod window;
 
 use patterns::PatternSet;
 use regex::Regex;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -40,12 +43,13 @@ static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// What [`rewrite`] found in a string.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Token<'a> {
     /// A placeholder already in the text: pattern name and number.
     Placeholder { name: &'a str, number: &'a str },
-    /// A value matching a pattern.
-    Secret { name: &'a str, value: &'a str },
+    /// A value matching a pattern, with the JSON escapes it was found through decoded, so
+    /// that one secret has one value however it is spelled (ADR 0005 item 7).
+    Secret { name: &'a str, value: Cow<'a, str> },
 }
 
 /// The placeholders in `text` and the pattern matches between them, in order.
@@ -71,7 +75,7 @@ pub fn tokens_in<'a>(
         let base = seg.start;
         for f in set.find_in(&text[seg], from - base, until - base) {
             let range = base + f.start..base + f.end;
-            let value = &text[range.clone()];
+            let value = escapes::read(&text[range.clone()], f.depth);
             out.push((
                 range,
                 Token::Secret {
@@ -139,7 +143,7 @@ impl Placeholders {
             Token::Placeholder { name, number } => format!("<redacted:{name}:{number}>"),
             Token::Secret { name, value } => {
                 changed = true;
-                self.get(name, value)
+                self.get(name, &value)
             }
         })?;
         changed.then_some(out)
@@ -229,6 +233,7 @@ pub fn normalize_json(set: &PatternSet, value: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::patterns::{BUILTINS, Pattern};
+    use super::spelling::Rng;
     use super::*;
     use serde_json::json;
 
@@ -346,6 +351,111 @@ mod tests {
             v["tool_result"],
             r#"{"out":"a\n<redacted:github-token:1>\tb\u0001<redacted:github-token:2>"}"#
         );
+    }
+
+    #[test]
+    fn escaped_secrets_are_redacted_like_the_plain_ones() {
+        let set = spelling::set();
+        let mut rng = Rng::default();
+        for &(name, secret) in spelling::SECRETS {
+            for depth in 1..=escapes::MAX_DEPTH {
+                for _ in 0..40 {
+                    let mut ph = Placeholders::default();
+                    let spelled = rng.spell(secret, depth);
+                    let mut v = json!([secret, format!(r#"{{"k": "x {spelled} y"}}"#)]);
+                    assert!(ph.redact_json(&set, &mut v));
+                    assert_eq!(
+                        v,
+                        json!([
+                            format!("<redacted:{name}:1>"),
+                            format!(r#"{{"k": "x <redacted:{name}:1> y"}}"#)
+                        ]),
+                        "{depth} deep: {spelled}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn escapes_deeper_than_the_limit_are_not_read() {
+        let set = spelling::set();
+        let deep = Rng::default().spell_all(GH, escapes::MAX_DEPTH + 1);
+        assert_eq!(Placeholders::default().redact(&set, &deep), None);
+    }
+
+    #[test]
+    fn escaped_secrets_still_match_on_replay() {
+        let set = spelling::set();
+        let mut rng = Rng::default();
+        for &(_, secret) in spelling::SECRETS {
+            for depth in 1..=escapes::MAX_DEPTH {
+                let real = json!({"a": rng.spell_all(secret, depth), "b": secret, "c": GH2});
+                let mut recorded = real.clone();
+                Placeholders::default().redact_json(&set, &mut recorded);
+                assert_ne!(recorded["a"], real["a"]);
+                let incoming = json!({"a": rng.spell(secret, depth), "b": secret, "c": GH2});
+                assert_eq!(
+                    normalize_json(&set, incoming),
+                    normalize_json(&set, recorded.clone())
+                );
+                let other = json!({"a": rng.spell(GH2, depth), "b": secret, "c": GH2});
+                assert_ne!(normalize_json(&set, other), normalize_json(&set, recorded));
+            }
+        }
+    }
+
+    #[test]
+    fn escaped_text_holding_no_secret_is_left_alone() {
+        let set = spelling::set();
+        for text in [
+            r"\\u0067hp_abcdefghijklmnopqrstuvwxyz012345678",
+            r"\u0041ghp_abc \ud800 \udc00 \ud83d\u0041 \u12 \u \x \\",
+            r"C:\\new\\users\\table \u00e9\u4e2d",
+            r"\u+067hp_abcdefghijklmnopqrstuvwxyz0123456789",
+            r"\",
+        ] {
+            assert_eq!(Placeholders::default().redact(&set, text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn backslash_runs_are_read_with_the_right_parity() {
+        let set = PatternSet::new(
+            vec![Pattern::user("tok", "gXX[0-9]{4}", None).unwrap()],
+            Vec::new(),
+        );
+        for run in 1..=33 {
+            let text = format!("{}u0067XX1234", r"\".repeat(run));
+            let out = Placeholders::default().redact(&set, &text);
+            assert_eq!(out.is_some(), run % 8 != 0, "{run}: {out:?}");
+        }
+    }
+
+    #[test]
+    fn user_patterns_that_mention_backslashes_match_both_spellings() {
+        let set = PatternSet::new(
+            vec![Pattern::user("login", r"CORP\\[a-z]{5}", None).unwrap()],
+            Vec::new(),
+        );
+        assert_eq!(
+            Placeholders::default()
+                .redact(
+                    &set,
+                    r"as CORP\nadia, CORP\\nadia, CORP\u005cnadia or CORP\nbobby"
+                )
+                .unwrap(),
+            "as <redacted:login:1>, <redacted:login:1>, <redacted:login:1> or <redacted:login:2>y"
+        );
+    }
+
+    #[test]
+    fn an_escaped_secret_overlapping_a_plain_match_is_one_span() {
+        let set = with_bearer();
+        let out = Placeholders::default()
+            .redact(&set, &format!(r"Bearer abcdefgh-\u0073{} end", &KEY[1..]))
+            .unwrap();
+        assert_eq!(out, "<redacted:bearer:1> end");
     }
 
     #[test]

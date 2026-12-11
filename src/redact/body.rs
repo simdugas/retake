@@ -522,6 +522,42 @@ mod tests {
     }
 
     #[test]
+    fn redacts_escaped_secrets_in_text_and_json_bodies() {
+        let spelled = format!(r"\u0067\u0068p\u005F{}", &GH[4..]);
+        let ndjson = format!("{{\"c\":\"{spelled}\"}}\n{{\"d\":\"{GH}\"}}\n");
+        let (form, _) = run(Side::Response, ndjson.as_bytes(), &Vec::new(), &[]);
+        let placeholder = "<redacted:github-token:1>";
+        assert_eq!(
+            form,
+            BodyForm::Text(format!(
+                "{{\"c\":\"{placeholder}\"}}\n{{\"d\":\"{placeholder}\"}}\n"
+            ))
+        );
+        for (body, what) in [
+            (format!(r#"{{"c":"{spelled}"}}"#), "JSON"),
+            (
+                json!({"c": format!(r#"{{"k":"{spelled}"}}"#)}).to_string(),
+                "JSON text in a string",
+            ),
+            (
+                format!(r#"{{"c":"{spelled}","bad":"\ud800"}}"#),
+                "JSON with a lone surrogate",
+            ),
+        ] {
+            let (form, _) = run(Side::Request, body.as_bytes(), &Vec::new(), &[]);
+            let stored = match form {
+                BodyForm::Json(v) => v.to_string(),
+                BodyForm::Text(t) => t,
+                other => panic!("{what}: {other:?}"),
+            };
+            assert!(
+                stored.contains(placeholder) && !stored.contains(&GH[4..]),
+                "{what}: {stored}"
+            );
+        }
+    }
+
+    #[test]
     fn redacts_json_numbers() {
         let set = PatternSet::new(
             vec![Pattern::user("acct", "[0-9]{12}", None).unwrap()],

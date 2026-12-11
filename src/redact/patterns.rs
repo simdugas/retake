@@ -6,6 +6,7 @@
 //! and a regex without an upper bound is rejected unless it declares `max_len`
 //! (ADR 0005 item 6). The longest of them sizes the stream window ([`PatternSet::window`]).
 
+use super::escapes;
 use regex::Regex;
 
 /// A built-in pattern: name (used in placeholders and in `retake.toml`), regex, what it
@@ -165,12 +166,15 @@ pub fn lengths(regex: &str) -> anyhow::Result<Lengths> {
     })
 }
 
-/// A match of one pattern: byte range in the scanned text, and the pattern's index.
+/// A match of one pattern: byte range in the scanned text, the pattern's index, and how
+/// many times the text's JSON escapes were decoded to find it
+/// ([`super::escapes::Readings`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Found {
     pub start: usize,
     pub end: usize,
     pub pattern: usize,
+    pub depth: usize,
 }
 
 /// All active patterns of a run.
@@ -215,24 +219,25 @@ impl PatternSet {
     /// [`PatternSet::find`] for spans starting before `until`. A span starting before
     /// `until` still takes in the matches after `until` that overlap it.
     ///
-    /// `hay` is scanned as it is and again with its JSON escapes blanked out
-    /// ([`super::escapes::shadow`], ADR 0005 item 5); the matches of both count.
+    /// `hay` is scanned as it is and, if it holds JSON escapes, again with them blanked
+    /// out ([`super::escapes::shadow`]) and with them decoded
+    /// ([`super::escapes::Readings`], ADR 0005 item 5); the matches of all count. A
+    /// span's depth is the greatest of its matches'.
     pub fn find_in(&self, hay: &str, from: usize, until: usize) -> Vec<Found> {
         let mut all = Vec::new();
-        let shadow = super::escapes::shadow(hay);
-        for text in std::iter::once(hay).chain(shadow.as_deref()) {
-            for (index, p) in self.patterns.iter().enumerate() {
-                let mut at = from;
-                while at <= text.len() {
-                    let Some(m) = p.regex.find_at(text, at) else {
-                        break;
-                    };
-                    all.push(Found {
-                        start: m.start(),
-                        end: m.end(),
-                        pattern: index,
-                    });
-                    at = m.end();
+        self.matches(hay, from, &mut all);
+        if hay.contains('\\') {
+            if let Some(shadow) = escapes::shadow(hay) {
+                self.matches(&shadow, from, &mut all);
+            }
+            let readings = escapes::Readings::of(hay);
+            for (depth, text) in readings.iter() {
+                let first = all.len();
+                self.matches(text, readings.from_text(depth, from), &mut all);
+                for f in &mut all[first..] {
+                    f.start = readings.to_text(depth, f.start);
+                    f.end = readings.to_text(depth, f.end);
+                    f.depth = depth;
                 }
             }
         }
@@ -240,12 +245,33 @@ impl PatternSet {
         let mut spans: Vec<Found> = Vec::new();
         for f in all {
             match spans.last_mut() {
-                Some(last) if f.start < last.end => last.end = last.end.max(f.end),
+                Some(last) if f.start < last.end => {
+                    last.end = last.end.max(f.end);
+                    last.depth = last.depth.max(f.depth);
+                }
                 _ if f.start >= until => break,
                 _ => spans.push(f),
             }
         }
         spans
+    }
+
+    fn matches(&self, text: &str, from: usize, out: &mut Vec<Found>) {
+        for (pattern, p) in self.patterns.iter().enumerate() {
+            let mut at = from;
+            while at <= text.len() {
+                let Some(m) = p.regex.find_at(text, at) else {
+                    break;
+                };
+                out.push(Found {
+                    start: m.start(),
+                    end: m.end(),
+                    pattern,
+                    depth: 0,
+                });
+                at = m.end();
+            }
+        }
     }
 }
 
