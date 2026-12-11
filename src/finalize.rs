@@ -117,15 +117,13 @@ pub fn end_of_run(
         let result = match &p.step {
             Step::Keep => continue,
             Step::Rename(sealed) => sealed.commit(),
-            Step::Remove(path) => {
-                let stashed = crate::resource::stash_superseded(path, None, &resource_take);
-                match takes_dir.remove_file(path) {
+            Step::Remove(path) => crate::resource::stash_superseded(path, None, &resource_take)
+                .and_then(|_| match takes_dir.remove_file(path) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                         Err(anyhow::anyhow!("cannot remove {}: {e}", path.display()))
                     }
-                    _ => stashed.map(|_| ()),
-                }
-            }
+                    _ => Ok(()),
+                }),
         };
         match result {
             Ok(()) => done += 1,

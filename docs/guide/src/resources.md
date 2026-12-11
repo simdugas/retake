@@ -35,6 +35,10 @@ and did not delete are appended to `_resource.take` in the takes directory. That
 accumulates across runs as the worklist for `retake reap`. It describes the recording
 account, not test behaviour, so `retake init` adds it to `.gitignore`.
 
+If the take to replace is a symbolic link, or Retake may not read it, its resources cannot
+be saved, so `retake record` refuses to record over it. If only some of its lines cannot
+be read, Retake replaces it and warns.
+
 `retake reap` lists every resource that the committed takes and `_resource.take` say was
 created and never deleted, then deletes them with your own credentials
 (`ANTHROPIC_API_KEY`, or else `ANTHROPIC_AUTH_TOKEN` as a bearer token, as the SDK takes

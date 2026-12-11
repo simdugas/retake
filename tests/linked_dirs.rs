@@ -873,3 +873,186 @@ fn finalize_says_that_a_dependents_partial_is_linked() {
     );
     assert!(there(&p, "takes/_session.take.partial"));
 }
+
+/// What a link in a take's place leads to: a take, nothing, a directory, and itself.
+const TAKE_TARGETS: [&str; 4] = ["../outside/uploads.take", "nowhere", "../outside", "LOOP"];
+
+fn linked_take(target: &str, name: &str) -> Project {
+    let p = Project::new();
+    p.write("outside/uploads.take", &take_creating("file_outside"));
+    p.link(
+        if target == "LOOP" { name } else { target },
+        &format!("takes/{name}"),
+    );
+    p
+}
+
+async fn upstream_requests(server: &MockServer) -> usize {
+    server.received_requests().await.unwrap().len()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recording_never_replaces_a_linked_take() {
+    let server = upstream().await;
+    for target in TAKE_TARGETS {
+        let p = linked_take(target, "test_a.take");
+        let before = (p.files("takes"), p.files("outside"));
+        let out = p.record(&server, "takes", "t::a", Some("test_a"));
+        assert!(!out.status.success(), "{target}");
+        let (status, message) = p.begin();
+        assert_eq!(status, "409", "{target}: {message}");
+        assert!(message.contains("takes/test_a.take: "), "{message}");
+        assert!(message.contains("it is a symbolic link"), "{message}");
+        let link = p.path("takes/test_a.take");
+        assert!(std::fs::symlink_metadata(link).unwrap().is_symlink());
+        let mut takes = p.files("takes");
+        takes.remove(&p.path("takes/_main.take"));
+        assert_eq!(before, (takes, p.files("outside")), "{target}");
+    }
+    assert_eq!(upstream_requests(&server).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recording_refuses_a_linked_main_take_before_the_command_runs() {
+    let server = upstream().await;
+    let uri = server.uri();
+    for target in TAKE_TARGETS {
+        for yes in [&["--yes"][..], &[]] {
+            let p = linked_take(target, "_main.take");
+            let mut args = vec!["record", "--takes-dir", "takes"];
+            args.extend(["--record-anthropic-url", &uri]);
+            args.extend(yes);
+            args.extend(["--", "touch", "ran"]);
+            let out = p.retake(&args);
+            assert_eq!(out.status.code(), Some(2), "{target} {yes:?}");
+            let err = text(&out);
+            assert!(err.contains("takes/_main.take"), "{err}");
+            assert!(err.contains("it is a symbolic link"), "{err}");
+            assert!(!err.contains("--yes"), "--yes would not help: {err}");
+            assert!(!there(&p, "ran"), "{target}");
+            assert!(there(&p, "takes/_main.take"), "{target}");
+        }
+    }
+}
+
+/// Runs one test, replacing what is at `takes/test_a.take` with a link while it runs.
+fn record_while_linking(p: &Project, server: &MockServer, asks: bool) -> Output {
+    let ask = if asks { "ask 't::a'\n" } else { "" };
+    p.write(
+        "run.sh",
+        &format!(
+            "{PRELUDE}ctl begin /_retake/v1/test/begin '{{\"id\":\"t::a\",\
+             \"cassette_name\":\"test_a\"}}'\n{ask}\
+             ln -sf ../outside/uploads.take takes/test_a.take\n\
+             ctl end /_retake/v1/test/end '{{\"id\":\"t::a\",\"outcome\":\"passed\"}}'\n"
+        ),
+    );
+    let uri = server.uri();
+    let url = ["--record-anthropic-url", &uri];
+    let mut args = vec!["record", "--yes", "--takes-dir", "takes"];
+    args.extend(url);
+    args.extend(["--", "sh", "run.sh"]);
+    p.retake(&args)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_take_that_becomes_a_link_during_the_run_is_left_there() {
+    let server = upstream().await;
+    for asks in [true, false] {
+        let p = Project::new();
+        p.write("outside/uploads.take", &take_creating("file_outside"));
+        let outside = p.files("outside");
+        let out = record_while_linking(&p, &server, asks);
+        assert_eq!(out.status.code(), Some(1), "{asks}");
+        let err = text(&out);
+        assert!(err.contains("takes/test_a.take"), "{err}");
+        assert!(err.contains("symbolic link"), "{err}");
+        assert!(there(&p, "takes/test_a.take"), "{asks}");
+        assert_eq!(there(&p, "takes/test_a.take.partial"), asks);
+        assert_eq!(outside, p.files("outside"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recording_never_replaces_a_take_it_cannot_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let server = upstream().await;
+    let p = Project::new();
+    p.write("takes/test_a.take", &take_creating("file_old"));
+    let path = p.path("takes/test_a.take");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o0)).unwrap();
+    if std::fs::read(&path).is_ok() {
+        return;
+    }
+    assert!(
+        !p.record(&server, "takes", "t::a", Some("test_a"))
+            .status
+            .success()
+    );
+    let (status, message) = p.begin();
+    assert_eq!(status, "409", "{message}");
+    assert!(message.contains("takes/test_a.take: "), "{message}");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        take_creating("file_old")
+    );
+    assert_eq!(upstream_requests(&server).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recording_says_what_it_could_not_read_of_the_take_it_replaces() {
+    let server = upstream().await;
+    let whole = take_creating("file_old");
+    let resource = |kind: &str, action: &str| {
+        json!({"type": "resource", "provider": "anthropic", "kind": kind, "id": "x",
+            "action": action})
+    };
+    let newer = resource("file", "moved");
+    for (old, unread, saved) in [
+        (whole.clone(), 0, true),
+        (whole.replace("\"format\":1", "\"format\":99"), 0, true),
+        (format!("{whole}\n{{\"type\":\"new-kind\"}}\n"), 0, true),
+        (
+            format!("{whole}{{\"type\":\"resource\",\"id\":\"fi"),
+            1,
+            true,
+        ),
+        (format!("<<<<<<< HEAD\n{whole}=======\n{newer}\n"), 3, true),
+        ("\u{28}\u{b5}/\u{fd} compressed".to_owned(), 1, false),
+    ] {
+        let p = Project::new();
+        p.write("takes/test_a.take", &old);
+        let out = p.record(&server, "takes", "t::a", Some("test_a"));
+        assert!(out.status.success(), "{old}");
+        let warning = format!(
+            "retake: warning: {unread} line(s) of takes/test_a.take, which is being replaced, \
+             could not be read"
+        );
+        let err = text(&out);
+        assert_eq!(err.contains(&warning), unread > 0, "{old}\n{err}");
+        assert_eq!(err.contains("could not be read"), unread > 0, "{err}");
+        assert_eq!(there(&p, "takes/_resource.take"), saved, "{old}");
+    }
+}
+
+#[test]
+fn finalize_never_replaces_a_linked_take() {
+    let session = take("_session");
+    let crashed = session.trim_end().rsplit_once('\n').unwrap().0.to_owned() + "\n";
+    for target in TAKE_TARGETS {
+        let p = linked_take(target, "test_a.take");
+        p.write("takes/_session.take.partial", &crashed);
+        p.write("takes/test_a.take.partial", &take("t::a"));
+        let outside = p.files("outside");
+        let out = p.retake(&["finalize", "--takes-dir", "takes"]);
+        assert_eq!(out.status.code(), Some(1), "{target}");
+        let err = text(&out);
+        assert!(err.contains("could not finalize test_a.take"), "{err}");
+        assert!(err.contains("symbolic link"), "{err}");
+        let link = p.path("takes/test_a.take");
+        assert!(std::fs::symlink_metadata(link).unwrap().is_symlink());
+        assert!(there(&p, "takes/test_a.take.partial"));
+        assert_eq!(outside, p.files("outside"));
+    }
+}

@@ -298,11 +298,30 @@ pub fn read(
     let file = files
         .open(path)
         .with_context(|| format!("cannot open {}", path.display()))?;
+    let lines = read_lines(file, path)?;
+    Ok((lines.test_id, lines.records))
+}
+
+struct Lines {
+    test_id: Option<String>,
+    records: Vec<ResourceRecord>,
+    unread: usize,
+}
+
+fn read_lines(file: std::fs::File, path: &Path) -> anyhow::Result<Lines> {
     let mut test_id = None;
     let mut records = Vec::new();
+    let mut unread = 0;
     for line in BufReader::new(file).split(b'\n') {
         let line = line.with_context(|| format!("cannot read {}", path.display()))?;
-        let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+        if line.trim_ascii().is_empty() {
+            continue;
+        }
+        let Some(value) = serde_json::from_slice::<Value>(&line)
+            .ok()
+            .filter(Value::is_object)
+        else {
+            unread += 1;
             continue;
         };
         match value.get("type").and_then(Value::as_str) {
@@ -312,17 +331,18 @@ pub fn read(
                     .and_then(Value::as_str)
                     .map(str::to_owned);
             }
-            Some("resource") => {
-                if let Ok(r) = serde_json::from_value::<ResourceRecord>(value)
-                    && r.check().is_ok()
-                {
-                    records.push(r);
-                }
-            }
+            Some("resource") => match serde_json::from_value::<ResourceRecord>(value) {
+                Ok(r) if r.check().is_ok() => records.push(r),
+                _ => unread += 1,
+            },
             _ => {}
         }
     }
-    Ok((test_id, records))
+    Ok(Lines {
+        test_id,
+        records,
+        unread,
+    })
 }
 
 /// `path` relative to `dir`, with `/` separators, or the whole path if outside `dir`.
@@ -459,12 +479,30 @@ pub fn unsaved(take: &Path, file: &Path) -> anyhow::Result<usize> {
 
 /// Before the take at `old` is replaced by `new` (or removed, `new` is `None`): copies
 /// its outstanding resources that `new` does not name to `_resource.take` at `file`, so
-/// `retake reap` still finds them. A missing or unreadable `old` copies nothing.
+/// `retake reap` still finds them. A missing `old` copies nothing; one that cannot be
+/// opened, a symbolic link included, is an error, and the caller then leaves it there
+/// (ADR 0003 items 9 and 10). Lines of `old` that cannot be read are warned about.
 pub fn stash_superseded(old: &Path, new: Option<&Path>, file: &Path) -> anyhow::Result<usize> {
     let files = TakesDir::holding(file);
-    let Ok((test_id, records)) = read(&files, old) else {
-        return Ok(0);
+    let Lines {
+        test_id,
+        records,
+        unread,
+    } = match files.open(old) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        opened => read_lines(
+            opened.with_context(|| format!("cannot open {}", old.display()))?,
+            old,
+        )?,
     };
+    if unread > 0 {
+        let verb = if new.is_some() { "replaced" } else { "removed" };
+        eprintln!(
+            "retake: warning: {unread} line(s) of {}, which is being {verb}, could not be read; \
+             `retake reap` cannot list a resource recorded there",
+            crate::escape::line(&old.to_string_lossy().replace('\\', "/"))
+        );
+    }
     let named: BTreeSet<(String, String, String)> = match new.map(|new| read(&files, new)) {
         Some(Ok((_, new))) => new
             .iter()

@@ -13,7 +13,7 @@ use crate::proxy::{Counters, Mode, Proxy, ProxyState, SharedMatcher, SharedWrite
 use crate::redact::body::MediaRange;
 use crate::redact::policy::Policy;
 use crate::staleness::StaleTake;
-use crate::take::files::LinkedDir;
+use crate::take::files::{LinkedDir, TakesDir};
 use crate::take::{TakeFooter, TakeHeader, TakeStore, jsonl::JsonlTakeStore};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -299,6 +299,9 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
     let inherited = std::env::var("ANTHROPIC_BASE_URL").ok();
     let destination =
         record_destination(args.record_anthropic_url.as_deref(), inherited.as_deref());
+    TakesDir::new(&args.common.takes_dir)
+        .replaceable(&path)
+        .map_err(|e| anyhow::anyhow!("cannot replace {}: {e}", path.display()))?;
     confirm_replace(&path, args.yes, interactive())?;
     let found = crate::dependents::find(backends.store.as_ref(), &args.common.takes_dir)?;
     for warning in &found.warnings {

@@ -744,7 +744,11 @@ impl Takes {
         }
         let resource_take = self.dir.join(crate::resource::RESOURCE_TAKE);
         if let Err(e) = crate::resource::stash_superseded(&path, None, &resource_take) {
-            failures.push(format!("{e:#}"));
+            failures.push(format!(
+                "cannot save the resources of {}, so it was not removed: {e:#}",
+                path.display()
+            ));
+            return "no requests; previous take not removed".into();
         }
         match TakesDir::new(&self.dir).remove_file(&path) {
             Ok(()) => "no requests; previous take removed".into(),
