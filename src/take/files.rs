@@ -219,6 +219,15 @@ impl TakesDir {
         std::fs::read_dir(dir)
     }
 
+    /// Refuses a take at `path` that a recording could not read, and so could not replace
+    /// (ADR 0003 items 9 and 10). A missing one is fine.
+    pub fn replaceable(&self, path: &Path) -> io::Result<()> {
+        match self.open(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     /// Whether `path` is a regular file that [`TakesDir::open`] would not refuse.
     pub fn is_file(&self, path: &Path) -> bool {
         self.check(path).and_then(|()| regular(path)).is_ok()

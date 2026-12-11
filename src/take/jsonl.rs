@@ -578,6 +578,9 @@ impl JsonlTakeStore {
     fn open(&self, path: &Path, header: &TakeHeader) -> anyhow::Result<JsonlTakeWriter> {
         let partial = with_suffix(path, ".partial");
         let files = self.files(path);
+        files
+            .replaceable(path)
+            .context("cannot replace the take there")?;
         let file = files
             .create(&partial)
             .with_context(|| format!("cannot create {}", partial.display()))?;

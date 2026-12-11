@@ -150,7 +150,12 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
      created. When they cannot be saved, nothing that names them is removed: a discarded
      recording keeps its `.partial`, marked refused (item 4) for that reason, a take is
      not replaced and the new recording stays a `.partial`, and `retake clean` keeps
-     a leftover. The command reports it and fails.
+     a leftover. The command reports it and fails. A take that cannot be opened (a
+     symbolic link, item 10, or a file Retake may not read) is such a case, and a
+     recording refuses to start over it, before it makes any request. One that can be
+     opened but holds lines that cannot be read (a hand edit, a merge conflict, a
+     compressed take) is replaced, since re-recording is how it is repaired. The records
+     that can be read are saved, and a warning names the take and counts the other lines.
    - A record is appended to `_resource.take` on a line of its own: if the file does not
      end with a newline (a write was interrupted), one is written first, so the torn line
      never swallows the new record.
@@ -194,6 +199,10 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
       tell what it was meant for.
     - `ls` and `show` treat a linked take as unreadable, and warn about a linked
       directory, as `reap` and `finalize` do.
+    - `record` refuses to start over a linked `_main.take` or `_session.take`, and refuses
+      the test whose take is linked, wherever the link leads. A take that becomes a link
+      during the run is not replaced, by the run or by `finalize`. Its resources cannot be
+      saved to `_resource.take` without following the link (item 9).
     - `reap` also warns about each linked take, since it cannot list the resources in
       it. It refuses a linked `_resource.take`, wherever the link leads, and then deletes
       nothing: it could not record there what it deleted. It reads no `.partial`, linked
