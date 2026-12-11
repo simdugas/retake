@@ -76,7 +76,7 @@ impl Entry {
 pub fn plan(dir: &Path) -> anyhow::Result<Plan> {
     let mut plan = Plan::default();
     let worklist_path = dir.join(resource::RESOURCE_TAKE);
-    let listed = |e| anyhow::anyhow!("cannot list {}: {e}", dir.display());
+    let listed = |e| anyhow::anyhow!("cannot list {}: {e}", crate::escape::path(dir));
     let linked = crate::leftovers::linked_dirs(dir).map_err(listed)?;
     plan.warnings.extend(
         linked
@@ -282,7 +282,11 @@ pub async fn run(
         writeln!(out, "retake: warning: {}", escape::text(w))?;
     }
     if plan.outstanding.is_empty() {
-        writeln!(out, "retake: no outstanding resources in {}", dir.display())?;
+        writeln!(
+            out,
+            "retake: no outstanding resources in {}",
+            crate::escape::path(dir)
+        )?;
         if !options.dry_run {
             compact(dir, &plan, &BTreeSet::new())?;
         }
@@ -292,7 +296,7 @@ pub async fn run(
         out,
         "retake: {} outstanding resource(s) in {}:",
         plan.outstanding.len(),
-        dir.display()
+        crate::escape::path(dir)
     )?;
     for entry in &plan.outstanding {
         writeln!(out, "retake:   {}", entry.describe())?;

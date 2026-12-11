@@ -48,6 +48,11 @@ fn display(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
+/// [`display`], for a line of the report (ADR 0015 item 7).
+fn shown(path: &Path) -> String {
+    crate::escape::line(&display(path))
+}
+
 /// The end-of-run step: renames (and removes) every pending take if `_session.take` and
 /// every dependent are among them, or if `_session.take` is kept ([`Step::Keep`]);
 /// otherwise touches nothing and fails. `why` says, for a take that is not pending, what
@@ -91,8 +96,8 @@ pub fn end_of_run(
             for d in &missing {
                 out.lines.push(format!(
                     "  {} ({}): {}",
-                    d.test_id,
-                    display(&d.take),
+                    crate::escape::line(&d.test_id),
+                    shown(&d.take),
                     why(&d.take)
                 ));
             }
@@ -105,8 +110,9 @@ pub fn end_of_run(
                 && let Err(e) = crate::resource::stash_take(&sealed.partial, &resource_take)
             {
                 out.lines.push(format!(
-                    "could not save the resources of {}: {e:#}",
-                    display(&p.name)
+                    "could not save the resources of {}: {}",
+                    shown(&p.name),
+                    crate::escape::line(&format!("{e:#}"))
                 ));
             }
         }
@@ -119,9 +125,10 @@ pub fn end_of_run(
             Step::Rename(sealed) => sealed.commit(),
             Step::Remove(path) => crate::resource::stash_superseded(path, None, &resource_take)
                 .and_then(|_| match takes_dir.remove_file(path) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                        Err(anyhow::anyhow!("cannot remove {}: {e}", path.display()))
-                    }
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(anyhow::anyhow!(
+                        "cannot remove {}: {e}",
+                        crate::escape::path(path)
+                    )),
                     _ => Ok(()),
                 }),
         };
@@ -171,14 +178,14 @@ pub fn from_disk(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Outcome> {
     let mut out = Outcome::default();
     let takes_dir = TakesDir::new(dir);
     let linked = leftovers::linked_dirs(dir)
-        .map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))?;
+        .map_err(|e| anyhow::anyhow!("cannot list {}: {e}", crate::escape::path(dir)))?;
     out.lines.extend(
         linked
             .iter()
             .map(|l| format!("warning: {l}; nothing in it is finalized")),
     );
-    let links =
-        leftovers::links(dir).map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))?;
+    let links = leftovers::links(dir)
+        .map_err(|e| anyhow::anyhow!("cannot list {}: {e}", crate::escape::path(dir)))?;
     let linked_partials = leftovers::links_ending(&links, leftovers::PARTIAL_SUFFIX);
     out.lines.extend(linked_partials.iter().map(|l| {
         let link = crate::take::files::linked(l);
@@ -186,11 +193,11 @@ pub fn from_disk(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Outcome> {
     }));
     let session_partial = dir.join(format!("{SESSION_TAKE}.partial"));
     let partials = leftovers::partials(dir)
-        .map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))?;
+        .map_err(|e| anyhow::anyhow!("cannot list {}: {e}", crate::escape::path(dir)))?;
     if !crate::take::files::present(&session_partial) {
         out.lines.push(format!(
             "nothing to finalize: no {SESSION_TAKE}.partial in {}",
-            dir.display()
+            crate::escape::path(dir)
         ));
         if !partials.is_empty() {
             out.lines.push(format!(
@@ -221,9 +228,12 @@ pub fn from_disk(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Outcome> {
     out.lines.extend(found.warnings);
 
     store.complete(&session_partial, &TakeFooter::unfinished_run())?;
-    let session_take = store
-        .load(&session_partial)
-        .map_err(|e| e.context(format!("cannot read {}", session_partial.display())))?;
+    let session_take = store.load(&session_partial).map_err(|e| {
+        e.context(format!(
+            "cannot read {}",
+            crate::escape::path(&session_partial)
+        ))
+    })?;
     let started = session_take.header.recorded_at;
     let session_empty = session_take.exchanges.is_empty()
         && session_take.unfinished_streams == 0
@@ -239,9 +249,9 @@ pub fn from_disk(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Outcome> {
                 .to_owned(),
         );
         if session_empty && name == Path::new(SESSION_TAKE) {
-            takes_dir
-                .remove_file(&partial)
-                .map_err(|e| anyhow::anyhow!("cannot remove {}: {e}", partial.display()))?;
+            takes_dir.remove_file(&partial).map_err(|e| {
+                anyhow::anyhow!("cannot remove {}: {e}", crate::escape::path(&partial))
+            })?;
             pending.push(Pending {
                 name,
                 step: Step::Keep,
@@ -291,10 +301,8 @@ pub fn from_disk(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Outcome> {
     out.failed = result.failed;
     if !out.failed {
         for (name, reason) in &left {
-            out.lines.push(format!(
-                "left in place: {}.partial ({reason})",
-                display(name)
-            ));
+            out.lines
+                .push(format!("left in place: {}.partial ({reason})", shown(name)));
         }
     }
     Ok(out)

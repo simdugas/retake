@@ -56,7 +56,7 @@ pub fn readable(format: u32, retake_version: Option<&str>) -> anyhow::Result<Rea
         return Ok(Readable::Previous(format));
     }
     let by = match retake_version {
-        Some(v) => format!("Retake {v}"),
+        Some(v) => format!("Retake {}", crate::escape::line(v)),
         None => "an unknown Retake version".to_owned(),
     };
     if format > CURRENT {

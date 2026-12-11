@@ -60,7 +60,9 @@ viewer must not undo or weaken that.
    prompt, `finalize`'s lines, staleness warnings, the matcher's mismatch, staleness and
    guard messages (printed and returned to the client), and errors that quote a take. A
    message that quotes a take escapes the quoted value on one line where the message is
-   built, so every consumer (terminal, `--json`, the plugin) gets it safe. `check`'s
+   built, so every consumer (terminal, `--json`, the plugin) gets it safe. The path of a
+   file in the takes directory is escaped like a quoted value (`escape::path`): the
+   directory is committed, so a file's name can hold what a take can. `check`'s
    findings and the error that ends a command (which may quote a take through a parse
    error) are also escaped whole as they are printed, keeping only their own line breaks.
    `--json` outputs keep the take's own values (paths, test IDs) as they are: JSON escapes

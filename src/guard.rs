@@ -42,7 +42,7 @@ pub fn ask(
     let prompt = format!(
         "retake: this recording run will replace {} (recordings of tests not run now are lost).\n\
          Replace it? [y/N] ",
-        existing.display()
+        crate::escape::path(existing)
     );
     confirm(&prompt, input, out)
 }

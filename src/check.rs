@@ -106,15 +106,15 @@ pub fn run(dir: &Path, policy: &Arc<Policy>, fail_on_stale: bool) -> anyhow::Res
     anyhow::ensure!(
         dir.is_dir(),
         "{} is not a directory (pass --takes-dir)",
-        dir.display()
+        crate::escape::path(dir)
     );
     let listed = |found: std::io::Result<Vec<PathBuf>>| {
-        found.map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))
+        found.map_err(|e| anyhow::anyhow!("cannot list {}: {e}", crate::escape::path(dir)))
     };
     // ADR 0003 item 10: a link at a name Retake uses is reported, never followed.
     let links = listed(leftovers::links(dir))?;
     let linked = leftovers::linked_dirs(dir)
-        .map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))?;
+        .map_err(|e| anyhow::anyhow!("cannot list {}: {e}", crate::escape::path(dir)))?;
     let mut takes = Vec::new();
     for suffix in [".take", ".take.zst"] {
         takes.extend(listed(files_ending(dir, suffix))?);
@@ -666,7 +666,7 @@ pub fn render(report: &Report, elapsed: std::time::Duration) -> String {
         "retake check: {} take(s){partials} in {} checked in {} ms: {} error(s), {} \
          warning(s)",
         report.takes,
-        report.takes_dir,
+        crate::escape::line(&report.takes_dir),
         elapsed.as_millis(),
         report.errors,
         report.warnings

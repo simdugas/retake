@@ -157,7 +157,7 @@ pub fn find(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Found> {
     }
     let take = store
         .load(&session)
-        .map_err(|e| e.context(format!("cannot read {}", session.display())))?;
+        .map_err(|e| e.context(format!("cannot read {}", crate::escape::path(&session))))?;
     let ids = session_ids(&take);
     if ids.is_empty() {
         return Ok(found);
@@ -169,10 +169,10 @@ pub fn find(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Found> {
         let take = match store.load(&path) {
             Ok(t) => t,
             Err(e) => {
-                found.warnings.push(format!(
+                found.warnings.push(crate::escape::line(&format!(
                     "cannot check {} for IDs from {SESSION_TAKE}: {e:#}",
                     path.display()
-                ));
+                )));
                 continue;
             }
         };
@@ -198,7 +198,7 @@ pub fn find(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Found> {
 
 fn takes(dir: &Path, out: &mut Vec<PathBuf>) -> anyhow::Result<()> {
     let entries = std::fs::read_dir(dir)
-        .map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))?;
+        .map_err(|e| anyhow::anyhow!("cannot list {}: {e}", crate::escape::path(dir)))?;
     for entry in entries {
         let entry = entry?;
         let path = entry.path();

@@ -100,7 +100,7 @@ pub async fn run(cli: Cli, backends: fn(Arc<Policy>, &Path) -> Backends) -> i32 
         Command::Show(args) => show(&args),
         Command::Upgrade(args) => crate::upgrade::run(&args.takes.takes_dir).map(|outcome| {
             for line in &outcome.lines {
-                eprintln!("retake: {line}");
+                eprintln!("retake: {}", escape::text(line));
             }
             i32::from(outcome.failed)
         }),
@@ -122,7 +122,7 @@ fn finalize(
     let store = backends(policy, &args.takes.takes_dir).store;
     let outcome = crate::finalize::from_disk(store.as_ref(), &args.takes.takes_dir)?;
     for line in &outcome.lines {
-        eprintln!("retake: {line}");
+        eprintln!("retake: {}", escape::text(line));
     }
     Ok(i32::from(outcome.failed))
 }
@@ -160,7 +160,7 @@ fn ls(args: &crate::cli::LsArgs) -> anyhow::Result<i32> {
 
 fn warn_of_linked_dirs(takes_dir: &Path) -> anyhow::Result<()> {
     let linked = crate::leftovers::linked_dirs(takes_dir)
-        .map_err(|e| anyhow::anyhow!("cannot list {}: {e}", takes_dir.display()))?;
+        .map_err(|e| anyhow::anyhow!("cannot list {}: {e}", escape::path(takes_dir)))?;
     for l in linked {
         eprintln!("retake: warning: {l}; the takes in it are not read");
     }
@@ -178,7 +178,10 @@ fn show(args: &crate::cli::ShowArgs) -> anyhow::Result<i32> {
     let targets = crate::show::resolve(&args.takes.takes_dir, &args.takes_or_ids)?;
     warn_of_linked_dirs(&args.takes.takes_dir)?;
     if targets.is_empty() {
-        eprintln!("retake: no takes in {}", args.takes.takes_dir.display());
+        eprintln!(
+            "retake: no takes in {}",
+            escape::path(&args.takes.takes_dir)
+        );
     }
     let mut stdout = std::io::stdout().lock();
     let mut failed = 0;
@@ -189,7 +192,9 @@ fn show(args: &crate::cli::ShowArgs) -> anyhow::Result<i32> {
                 crate::show::load(&t, SystemTime::now()).map_err(|e| {
                     match LinkedDir::caused(&e) {
                         true => format!("{e:#}"),
-                        false => escape::line(&format!("cannot read {}: {e:#}", t.path.display())),
+                        false => {
+                            escape::line(&format!("cannot read {}: {e:#}", escape::path(&t.path)))
+                        }
                     }
                 })?;
             match args.exchange {
@@ -301,7 +306,7 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
         record_destination(args.record_anthropic_url.as_deref(), inherited.as_deref());
     TakesDir::new(&args.common.takes_dir)
         .replaceable(&path)
-        .map_err(|e| anyhow::anyhow!("cannot replace {}: {e}", path.display()))?;
+        .map_err(|e| anyhow::anyhow!("cannot replace {}: {e}", escape::path(&path)))?;
     confirm_replace(&path, args.yes, interactive())?;
     let found = crate::dependents::find(backends.store.as_ref(), &args.common.takes_dir)?;
     for warning in &found.warnings {
@@ -431,9 +436,9 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
     let c = &state.counters;
     let write_errors = Counters::get(&c.write_errors);
     let target = if main_unused {
-        format!("per-test takes in {}", args.common.takes_dir.display())
+        format!("per-test takes in {}", escape::path(&args.common.takes_dir))
     } else {
-        path.display().to_string()
+        escape::path(&path)
     };
     let mut summary = format!(
         "retake: recorded {} exchange(s) to {target} (Anthropic traffic via {printable_destination})",
@@ -464,7 +469,7 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
     }
 
     for line in &run.lines {
-        eprintln!("retake: {line}");
+        eprintln!("retake: {}", escape::text(line));
     }
     // ADR 0003 item 9: listed, never a reason to refuse the recording.
     let resources = state
@@ -483,7 +488,7 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
         };
         eprintln!(
             "retake: recording refused; {} was left unchanged{kept}:",
-            path.display()
+            escape::path(&path)
         );
         for reason in &verdict.refusals {
             eprintln!("retake:   {reason}");
@@ -496,10 +501,11 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
         }
     }
     if let Err(e) = finished {
+        let e = escape::text(&format!("{e:#}"));
         if refused {
-            eprintln!("retake: {}: {e:#}", path.display());
+            eprintln!("retake: {}: {e}", escape::path(&path));
         } else {
-            eprintln!("retake: could not finish {}: {e:#}", path.display());
+            eprintln!("retake: could not finish {}: {e}", escape::path(&path));
         }
         failed = true;
     }
@@ -522,7 +528,7 @@ async fn replay(args: ReplayArgs, setup: Setup) -> anyhow::Result<i32> {
     };
     let missing = format!(
         "{} does not exist; record it with `retake record`",
-        path.display()
+        escape::path(&path)
     );
     let takes = Arc::new(Takes::new(
         Kind::Replay {
@@ -582,9 +588,9 @@ async fn replay(args: ReplayArgs, setup: Setup) -> anyhow::Result<i32> {
     let (unmatched, exhausted) = (Counters::get(&c.unmatched), Counters::get(&c.exhausted));
     let withheld = Counters::get(&c.withheld);
     let source = if plugin {
-        format!("per-test takes in {}", args.common.takes_dir.display())
+        format!("per-test takes in {}", escape::path(&args.common.takes_dir))
     } else {
-        path.display().to_string()
+        escape::path(&path)
     };
     let mut summary = format!(
         "retake: replayed {} exchange(s) from {source}",
@@ -607,7 +613,7 @@ async fn replay(args: ReplayArgs, setup: Setup) -> anyhow::Result<i32> {
         eprintln!("retake: {line}");
     }
     for line in report.lines.iter().chain(&run.lines) {
-        eprintln!("retake: {line}");
+        eprintln!("retake: {}", escape::text(line));
     }
     // ADR 0007 items 7-8: a request without a recorded response fails the run.
     // ADR 0005 item 9: so does a recorded response whose body was withheld.
@@ -651,13 +657,16 @@ async fn discard_partial(writer: &SharedWriter, path: &Path) {
         None => Ok(()),
     };
     let kept = if present(path) {
-        format!("{} was left unchanged", path.display())
+        format!("{} was left unchanged", escape::path(path))
     } else {
         "no take was written".to_owned()
     };
     eprintln!("retake: nothing recorded: the command could not be started; {kept}");
     if let Err(e) = discarded {
-        eprintln!("retake: could not remove {}.partial: {e:#}", path.display());
+        eprintln!(
+            "retake: could not remove {}.partial: {e:#}",
+            escape::path(path)
+        );
     }
 }
 
@@ -688,13 +697,13 @@ fn load_main(path: &Path, backends: &Backends) -> anyhow::Result<(SharedMatcher,
     let take = backends
         .store
         .load(path)
-        .map_err(|e| e.context(format!("cannot load {}", path.display())))?;
+        .map_err(|e| e.context(format!("cannot load {}", escape::path(path))))?;
     // ADR 0001 item 4: takes are renamed from `.partial` only after the footer is
     // written, so a missing footer means damage, a hand edit or another writer.
     let Some(footer) = &take.footer else {
         anyhow::bail!(
             "{} is incomplete (no footer record); re-record it or repair the file",
-            path.display()
+            escape::path(path)
         );
     };
     if let Some(warning) = footer.run_warning(path) {
@@ -705,7 +714,7 @@ fn load_main(path: &Path, backends: &Backends) -> anyhow::Result<(SharedMatcher,
     }
     let stale = crate::staleness::by_version(take.header.retake_version.as_deref());
     let matcher = (backends.matcher)(take, &Role::Main)
-        .map_err(|e| e.context(format!("cannot load {}", path.display())))?;
+        .map_err(|e| e.context(format!("cannot load {}", escape::path(path))))?;
     Ok((Arc::new(Mutex::new(matcher)), stale))
 }
 
@@ -791,7 +800,7 @@ fn confirm_replace(path: &Path, assume_yes: bool, interactive: bool) -> anyhow::
         Decision::Refuse => anyhow::bail!(
             "refusing to replace {} in a non-interactive run; pass --yes or set \
              RETAKE_ASSUME_YES=1 to allow it",
-            existing.display()
+            escape::path(&existing)
         ),
         Decision::Ask => {
             let ok = guard::ask(
@@ -799,7 +808,7 @@ fn confirm_replace(path: &Path, assume_yes: bool, interactive: bool) -> anyhow::
                 &mut std::io::stdin().lock(),
                 &mut std::io::stderr(),
             )?;
-            anyhow::ensure!(ok, "not replacing {}", existing.display());
+            anyhow::ensure!(ok, "not replacing {}", escape::path(&existing));
             Ok(())
         }
     }

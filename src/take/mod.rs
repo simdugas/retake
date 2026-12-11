@@ -123,12 +123,12 @@ impl TakeFooter {
             RunExit::Code(0) => None,
             RunExit::Code(code) => Some(format!(
                 "{} was recorded from a run that exited with {code}",
-                path.display()
+                crate::escape::path(path)
             )),
             RunExit::Unfinished => Some(format!(
                 "{} was recorded from a run that did not finish (the recording run did not \
                  finish; `retake finalize` completed it after a crash)",
-                path.display()
+                crate::escape::path(path)
             )),
         }
     }
@@ -197,7 +197,7 @@ impl Take {
         (self.unfinished_streams > 0).then(|| {
             format!(
                 "{} holds {} streamed exchange(s) that never finished; they are not replayed",
-                path.display(),
+                crate::escape::path(path),
                 self.unfinished_streams
             )
         })
@@ -264,7 +264,7 @@ pub trait TakeStore: Send + Sync {
         let _ = footer;
         anyhow::bail!(
             "this take store cannot complete {}; re-record it",
-            partial.display()
+            crate::escape::path(partial)
         )
     }
 }
@@ -391,7 +391,7 @@ impl Leftover {
     /// For summaries, e.g. `; tests/takes/x.take.partial kept for debugging`.
     pub fn describe(&self) -> String {
         match self {
-            Leftover::Kept(p) => format!("{} kept for debugging", p.display()),
+            Leftover::Kept(p) => format!("{} kept for debugging", crate::escape::path(p)),
             Leftover::Deleted(why) => format!("its .partial was not kept: {why}"),
         }
     }
@@ -422,8 +422,8 @@ impl Sealed {
                     e.context(format!(
                         "cannot save the replaced take's resources, so {} was not replaced \
                          and {} is left in place",
-                        self.path.display(),
-                        self.partial.display()
+                        crate::escape::path(&self.path),
+                        crate::escape::path(&self.partial)
                     ))
                 },
             )?;
@@ -433,8 +433,8 @@ impl Sealed {
             .map_err(|e| {
                 anyhow::anyhow!(
                     "cannot rename {} to {}: {e}",
-                    self.partial.display(),
-                    self.path.display()
+                    crate::escape::path(&self.partial),
+                    crate::escape::path(&self.path)
                 )
             })
     }
