@@ -8,6 +8,55 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-10
+
+### Security
+
+- Retake now redacts secrets spelled with JSON escapes, such as `\u0067hp_…` for a
+  GitHub token `ghp_…`. Retake 0.2.1 and earlier could write such a secret to a take unredacted,
+  and `retake check` did not report it. It could be in a streamed reply, in JSON text
+  inside a string, or in a body that is not a single JSON document, such as NDJSON.
+
+  **Run `retake check` after you upgrade**, on every takes directory, with the
+  `retake.toml` you record with. It may now fail on takes that passed before. If it
+  reports a secret, replace that key, because someone may have copied a take you pushed.
+  Then record the take again.
+
+  Retake reads up to three levels of escaping. It does not find a secret escaped more
+  often than that.
+
+### Changed
+
+- The same secret now gets the same placeholder whether or not it is written with JSON
+  escapes. Re-record a take if one request in it holds the same private key (PEM) twice,
+  once with real line breaks and once with `\n`. That request no longer matches on replay,
+  and `retake check` does not warn about it. The same applies to any other secret your own
+  patterns redacted in both spellings.
+- `retake record` refuses to replace a take that is a symbolic link or that it cannot
+  open. It used to replace the take, and `retake reap` could lose track of the resources
+  recorded in it. A linked `_main.take` blocks every recording in that takes directory,
+  even one that would not write to it.
+- A symbolic link that leads nowhere now counts as a link everywhere, not as a missing
+  file:
+  - `retake replay` says that the take is a link, not that no take was recorded.
+  - `retake record` exits 2 when `_session.take` is such a link. So does `retake finalize`
+    when a run left recordings to finalize.
+  - `retake finalize` exits 2 when `_session.take.partial` is one.
+  - `retake reap` deletes nothing and exits 2 when `_resource.take` is one.
+- `retake clean` removes no blobs and exits 2 when a take is a symbolic link. It used to
+  delete blobs that only the linked take uses. It still removes leftover `.partial` files.
+- `retake clean --dry-run` lists the resources that `retake clean` would save, and exits 2
+  if it could not save them.
+
+### Fixed
+
+- `retake record` warns when the take it replaces holds lines it cannot read, since
+  `retake reap` cannot list a resource recorded there.
+- `retake reap` warns about each linked take, whose resources it cannot list, and
+  `retake finalize` about each linked `.partial` file, which it does not finalize.
+- Messages escape the names of files in the takes directory, so a committed file cannot
+  send control sequences to your terminal or forge a line of output.
+
 ## [0.2.1] - 2026-12-10
 
 ### Security
@@ -289,7 +338,8 @@ The first release.
   `https://simdugas.github.io/retake/`, where the JSON Schemas' `$id`s point
   (`https://simdugas.github.io/retake/schema/`).
 
-[Unreleased]: https://github.com/simdugas/retake/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/simdugas/retake/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/simdugas/retake/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/simdugas/retake/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/simdugas/retake/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/simdugas/retake/releases/tag/v0.1.0
