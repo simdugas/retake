@@ -28,9 +28,9 @@ pub fn run(dir: &Path) -> anyhow::Result<Outcome> {
     anyhow::ensure!(
         dir.is_dir(),
         "{} is not a directory (pass --takes-dir)",
-        dir.display()
+        crate::escape::path(dir)
     );
-    let listing = || format!("cannot list {}", dir.display());
+    let listing = || format!("cannot list {}", crate::escape::path(dir));
     let mut takes = files_ending(dir, ".take").with_context(listing)?;
     takes.extend(links_ending(&links(dir).with_context(listing)?, ".take"));
     takes.sort();
@@ -43,7 +43,7 @@ pub fn run(dir: &Path) -> anyhow::Result<Outcome> {
     let files = TakesDir::new(dir);
     let (mut current, mut upgraded) = (0, 0);
     for take in &takes {
-        let name = crate::escape::line(&take.display().to_string());
+        let name = crate::escape::path(take);
         match header_format(&files, take).and_then(|(f, by)| format::readable(f, by.as_deref())) {
             Ok(Readable::Current) => current += 1,
             Ok(Readable::Previous(from)) => match rewrite(take, from) {
@@ -56,12 +56,15 @@ pub fn run(dir: &Path) -> anyhow::Result<Outcome> {
                 }
                 Err(e) => {
                     out.failed = true;
-                    out.lines.push(format!("cannot upgrade {name}: {e:#}"));
+                    out.lines.push(crate::escape::line(&format!(
+                        "cannot upgrade {name}: {e:#}"
+                    )));
                 }
             },
             Err(e) => {
                 out.failed = true;
-                out.lines.push(format!("{name}: {e:#}"));
+                out.lines
+                    .push(crate::escape::line(&format!("{name}: {e:#}")));
             }
         }
     }
@@ -69,7 +72,7 @@ pub fn run(dir: &Path) -> anyhow::Result<Outcome> {
     out.lines.push(if upgraded == 0 && current == total {
         format!(
             "{total} take(s) in {} are already in the current format {}; nothing to upgrade",
-            dir.display(),
+            crate::escape::path(dir),
             format::CURRENT
         )
     } else {
@@ -106,7 +109,7 @@ fn rewrite(path: &Path, from: u32) -> anyhow::Result<()> {
     anyhow::bail!(
         "no conversion from format {from} to format {} exists ({})",
         format::CURRENT,
-        path.display()
+        crate::escape::path(path)
     )
 }
 

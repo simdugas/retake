@@ -95,10 +95,10 @@ pub fn paths(dir: &Path) -> anyhow::Result<Vec<std::path::PathBuf>> {
     anyhow::ensure!(
         dir.is_dir(),
         "{} is not a directory (pass --takes-dir)",
-        dir.display()
+        crate::escape::path(dir)
     );
     let listed = |found: std::io::Result<Vec<std::path::PathBuf>>| {
-        found.map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))
+        found.map_err(|e| anyhow::anyhow!("cannot list {}: {e}", crate::escape::path(dir)))
     };
     let links = listed(leftovers::links(dir))?;
     let mut paths = Vec::new();
@@ -209,7 +209,7 @@ fn is_shared(test_id: &str) -> bool {
 /// characters are escaped (ADR 0015 item 7).
 pub fn render(listing: &Listing) -> String {
     if listing.takes.is_empty() {
-        return format!("no takes in {}\n", listing.takes_dir);
+        return format!("no takes in {}\n", crate::escape::line(&listing.takes_dir));
     }
     let mut rows = vec![[
         "TEST".to_owned(),

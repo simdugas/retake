@@ -80,7 +80,7 @@ pub fn resolve(takes_dir: &Path, args: &[String]) -> anyhow::Result<Vec<Result<T
             targets.push(Err(format!(
                 "no take file {arg}, and no take under {} with that test ID (`retake ls` \
                  lists them)",
-                takes_dir.display()
+                crate::escape::path(takes_dir)
             )));
         }
         targets.extend(found);

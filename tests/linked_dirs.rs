@@ -1204,3 +1204,145 @@ fn show_takes_no_session_take_from_beyond_a_linked_one() {
         assert!(show().contains("_session.take"), "{target}");
     }
 }
+
+/// A name that would send the terminal a control sequence, hide text and forge a line.
+const FORGED: &str = "x\u{1b}]0;X\u{7}\u{202e}\nretake: forged";
+const FORGED_ESCAPED: &str = "x\\x1b]0;X\\x07\\u{202e}\\x0aretake: forged";
+
+/// Asserts that `out` names [`FORGED`], escaped on one line.
+fn assert_escaped(out: &Output, what: &str) {
+    let shown = text(out);
+    assert!(shown.contains(FORGED_ESCAPED), "{what}: {shown:?}");
+    assert!(
+        !shown.contains(['\u{1b}', '\u{7}', '\u{202e}']),
+        "{what}: {shown:?}"
+    );
+    assert!(!shown.contains("\nretake: forged"), "{what}: {shown:?}");
+}
+
+/// `takes/` with a `_session.take` whose ID `takes/ok.take` uses.
+fn forged_dependent() -> Project {
+    let p = Project::new();
+    let (session, dependent) = session_and_dependent();
+    let id = serde_json::to_string(&format!("t::{FORGED}")).unwrap();
+    p.write("takes/_session.take", &session);
+    p.write("takes/ok.take", &dependent.replace("\"t::a\"", &id));
+    p
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn record_escapes_the_takes_it_names() {
+    let server = upstream().await;
+    let uri = server.uri();
+    let args = [
+        "record",
+        "--takes-dir",
+        "takes",
+        "--record-anthropic-url",
+        &uri,
+        "--",
+        "true",
+    ];
+    let p = forged_dependent();
+    p.write(&format!("takes/{FORGED}.take"), "damaged");
+    let out = p.retake(&args);
+    assert_escaped(&out, "a dependent, and a take that cannot be checked");
+    assert!(text(&out).contains(&format!(
+        "retake: warning: cannot check takes/{FORGED_ESCAPED}.take for IDs"
+    )));
+
+    let p = forged_dependent();
+    p.link("nowhere", &format!("takes/{FORGED}.take"));
+    assert_escaped(&p.retake(&args), "a linked take");
+}
+
+#[test]
+fn the_other_commands_escape_the_names_of_takes() {
+    let resource = take_creating("file_1");
+    let refused = take("t::a").replacen(
+        "\"type\":\"header\"",
+        "\"type\":\"header\",\"refused\":\"why\"",
+        1,
+    );
+    let unfinished = |text: &str| text.trim_end().rsplit_once('\n').unwrap().0.to_owned() + "\n";
+    let missing_blob = |p: &Project| {
+        let (path, text) = blob(p);
+        std::fs::remove_file(p.path(&path)).unwrap();
+        text
+    };
+    let (session, _) = session_and_dependent();
+    let takes = format!("takes/{FORGED}.take");
+    let partial = format!("{takes}.partial");
+    for command in [
+        "check", "ls", "show", "upgrade", "reap", "clean", "finalize",
+    ] {
+        for (case, name, content) in [
+            ("damaged", &takes, "damaged".to_owned()),
+            (
+                "newer",
+                &takes,
+                take("t::a").replace("\"format\":1", "\"format\":99"),
+            ),
+            ("fine", &takes, take("_main")),
+            ("resource", &takes, resource.clone()),
+            ("blob", &takes, missing_blob(&Project::new())),
+            ("unfinished", &takes, unfinished(&take("t::a"))),
+            ("partial", &partial, resource.clone()),
+            ("refused", &partial, refused.clone()),
+            ("damaged partial", &partial, "damaged".to_owned()),
+            ("unfinished partial", &partial, unfinished(&take("t::a"))),
+        ] {
+            for linked in [false, true] {
+                let p = forged_dependent();
+                let (kept, _) = blob(&p);
+                assert!(there(&p, &kept));
+                p.write("takes/_session.take.partial", &unfinished(&session));
+                if linked {
+                    p.link("nowhere", name);
+                } else {
+                    p.write(name, &content);
+                }
+                let mut args = vec![command, "--takes-dir", "takes"];
+                args.extend((command == "reap").then_some("--dry-run"));
+                let shown = text(&p.retake(&args));
+                let what = format!("{command}, {case}, linked: {linked}: {shown:?}");
+                assert!(!shown.contains(['\u{1b}', '\u{7}', '\u{202e}']), "{what}");
+                assert!(!shown.contains("\nretake: forged"), "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn clean_escapes_a_leftover_it_cannot_remove() {
+    let p = Project::new();
+    p.write(
+        &format!("takes/{FORGED}.take.partial"),
+        &take_creating("file_1"),
+    );
+    p.link("nowhere", "takes/_resource.take");
+    assert_escaped(&p.retake(&["clean", "--takes-dir", "takes"]), "clean");
+}
+
+#[test]
+fn replay_escapes_the_path_of_the_take_it_names() {
+    let failed = take("t::a").replace("\"passed\"", "\"failed\"");
+    let no_footer = failed.trim_end().rsplit_once('\n').unwrap().0.to_owned() + "\n";
+    for (name, content) in [
+        ("test_a.take", Some("damaged")),
+        ("test_a.take", Some(failed.as_str())),
+        ("test_a.take", Some(no_footer.as_str())),
+        ("_main.take", Some("damaged")),
+        ("_main.take", Some(no_footer.as_str())),
+        ("_main.take", None),
+    ] {
+        let p = Project::new();
+        let dir = format!("takes/{FORGED}");
+        p.write(&format!("{dir}/other.take"), &take("t::other"));
+        if let Some(content) = content {
+            p.write(&format!("{dir}/{name}"), content);
+        }
+        let out = p.replay(&dir, "t::a", Some("test_a"));
+        assert_escaped(&out, &format!("{name} {content:?}"));
+    }
+}

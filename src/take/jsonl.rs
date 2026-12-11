@@ -495,7 +495,7 @@ impl TakeStore for JsonlTakeStore {
         let files = self.files(partial);
         let bytes = files
             .read(partial)
-            .with_context(|| format!("cannot read {}", partial.display()))?;
+            .with_context(|| format!("cannot read {}", crate::escape::path(partial)))?;
         if bytes.starts_with(&ZSTD_MAGIC) {
             bail!("compressed takes (ADR 0001 item 6) are not supported yet");
         }
@@ -506,7 +506,7 @@ impl TakeStore for JsonlTakeStore {
                 continue;
             }
             let record: Record = serde_json::from_slice(line.trim_ascii())
-                .with_context(|| format!("{}: line {}", partial.display(), n + 1))?;
+                .with_context(|| format!("{}: line {}", crate::escape::path(partial), n + 1))?;
             match &record {
                 Record::Footer { .. } => return Ok(()),
                 Record::Header {
@@ -515,7 +515,7 @@ impl TakeStore for JsonlTakeStore {
                     "{} is the recording of a run that refused it ({}); a refused \
                      recording can never be finalized: re-record it, or remove it with \
                      `retake clean`",
-                    partial.display(),
+                    crate::escape::path(partial),
                     crate::escape::line(why)
                 ),
                 Record::Header {
@@ -523,7 +523,7 @@ impl TakeStore for JsonlTakeStore {
                 } if !allow_unscanned.is_empty() => bail!(
                     "{} was recorded with --allow-unscanned; the list of parts stored \
                      unscanned was lost with the run, so it cannot be completed",
-                    partial.display()
+                    crate::escape::path(partial)
                 ),
                 _ => {}
             }
@@ -556,18 +556,18 @@ impl TakeStore for JsonlTakeStore {
             out.as_slice(),
             Some(&TakeBlobs::new(&self.blob_dir(partial))),
         )
-        .with_context(|| format!("cannot complete {}", partial.display()))?;
+        .with_context(|| format!("cannot complete {}", crate::escape::path(partial)))?;
         let findings = crate::redact::scan::scan(&self.policy.patterns, out.as_slice())?;
         if !findings.is_empty() {
             files
                 .remove_file(partial)
-                .with_context(|| format!("cannot remove {}", partial.display()))?;
+                .with_context(|| format!("cannot remove {}", crate::escape::path(partial)))?;
             bail!(
                 "the final secret scan found {} match(es) the redaction missed ({}) in {}; \
                  it was deleted",
                 findings.len(),
                 crate::redact::scan::describe(&findings),
-                partial.display()
+                crate::escape::path(partial)
             );
         }
         replace_through(&files, partial, crate::leftovers::COMPLETING_SUFFIX, &out)
@@ -583,7 +583,7 @@ impl JsonlTakeStore {
             .context("cannot replace the take there")?;
         let file = files
             .create(&partial)
-            .with_context(|| format!("cannot create {}", partial.display()))?;
+            .with_context(|| format!("cannot create {}", crate::escape::path(&partial)))?;
         let mut writer = JsonlTakeWriter {
             path: path.to_owned(),
             partial,
@@ -710,7 +710,7 @@ impl JsonlTakeWriter {
             .collect();
         crate::resource::stash(file, &records)
             .map(|_| ())
-            .with_context(|| format!("cannot save its resources to {}", file.display()))
+            .with_context(|| format!("cannot save its resources to {}", crate::escape::path(file)))
     }
 
     fn response_headers(&self, headers: &Headers) -> Headers {
@@ -878,7 +878,7 @@ impl JsonlTakeWriter {
         if let Some(e) = &self.write_error {
             bail!(
                 "an earlier write to {} failed ({e}), so nothing more is recorded in it",
-                self.partial.display()
+                crate::escape::path(&self.partial)
             );
         }
         f(self).inspect_err(|e| self.write_error = Some(format!("{e:#}")))
@@ -954,7 +954,7 @@ impl TakeWriter for JsonlTakeWriter {
         drop(out);
         files
             .remove_file(&partial)
-            .with_context(|| format!("cannot remove {}", partial.display()))
+            .with_context(|| format!("cannot remove {}", crate::escape::path(&partial)))
     }
 
     fn keep(self: Box<Self>, reason: &str) -> anyhow::Result<Leftover> {
@@ -1035,14 +1035,14 @@ impl JsonlTakeWriter {
         }
         let file = files
             .open(&partial)
-            .with_context(|| format!("cannot reread {}", partial.display()))?;
+            .with_context(|| format!("cannot reread {}", crate::escape::path(&partial)))?;
         let findings = crate::redact::scan::scan(&policy.patterns, BufReader::new(file))?;
         if findings.is_empty() {
             return Ok(Leftover::Kept(partial));
         }
         files
             .remove_file(&partial)
-            .with_context(|| format!("cannot remove {}", partial.display()))?;
+            .with_context(|| format!("cannot remove {}", crate::escape::path(&partial)))?;
         Ok(Leftover::Deleted(format!(
             "the final secret scan found {} match(es) the redaction missed ({}), so it was \
              deleted",
@@ -1055,7 +1055,7 @@ impl JsonlTakeWriter {
         let file = self
             .files
             .open(&self.partial)
-            .with_context(|| format!("cannot reread {}", self.partial.display()))?;
+            .with_context(|| format!("cannot reread {}", crate::escape::path(&self.partial)))?;
         crate::redact::scan::scan(&self.policy.patterns, BufReader::new(file))
     }
 }
@@ -1105,16 +1105,16 @@ fn check_schema(record: &Record) -> anyhow::Result<()> {
 fn mark_refused(files: &TakesDir, partial: &Path, reason: &str) -> anyhow::Result<()> {
     let mut bytes = files
         .read(partial)
-        .with_context(|| format!("cannot reread {}", partial.display()))?;
+        .with_context(|| format!("cannot reread {}", crate::escape::path(partial)))?;
     bytes.truncate(without_footer(&bytes));
     let end = bytes
         .iter()
         .position(|b| *b == b'\n')
         .map_or(bytes.len(), |i| i + 1);
     let mut header: Record = serde_json::from_slice(bytes[..end].trim_ascii())
-        .with_context(|| format!("{}: line 1", partial.display()))?;
+        .with_context(|| format!("{}: line 1", crate::escape::path(partial)))?;
     let Record::Header { refused, .. } = &mut header else {
-        bail!("{}: line 1 is not a header", partial.display());
+        bail!("{}: line 1 is not a header", crate::escape::path(partial));
     };
     *refused = Some(reason.to_owned());
     let mut out = record_line(&header)?;
@@ -1148,7 +1148,7 @@ fn mark_refused_or_remove(
     };
     files
         .remove_file(partial)
-        .with_context(|| format!("cannot remove {}", partial.display()))?;
+        .with_context(|| format!("cannot remove {}", crate::escape::path(partial)))?;
     Ok(Some(Leftover::Deleted(format!(
         "it could not be marked as refused ({e:#}), so it was deleted"
     ))))
@@ -1164,8 +1164,8 @@ fn replace_through(
     files.replace(path, &tmp, bytes).with_context(|| {
         format!(
             "cannot replace {} through {}",
-            path.display(),
-            tmp.display()
+            crate::escape::path(path),
+            crate::escape::path(&tmp)
         )
     })
 }

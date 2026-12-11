@@ -52,7 +52,7 @@ impl StaleTake {
     pub fn warning(&self) -> String {
         format!(
             "warning: {} is stale ({}); re-record it",
-            crate::escape::line(&self.path.display().to_string()),
+            crate::escape::path(&self.path),
             crate::escape::line(&self.reason)
         )
     }

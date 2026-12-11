@@ -194,7 +194,8 @@ impl BlobDir {
         match self.takes_dir.create_dir_all(&self.dir) {
             Err(e) if LinkedDir::is(&e) => return Err(e.into()),
             created => {
-                created.with_context(|| format!("cannot create {}", self.dir.display()))?;
+                created
+                    .with_context(|| format!("cannot create {}", crate::escape::path(&self.dir)))?;
             }
         }
         let tmp = self.dir.join(format!(
@@ -207,11 +208,11 @@ impl BlobDir {
             .takes_dir
             .create_new(&tmp)
             .and_then(|mut f| std::io::Write::write_all(&mut f, data).and_then(|()| f.sync_all()))
-            .with_context(|| format!("cannot write {}", tmp.display()))
+            .with_context(|| format!("cannot write {}", crate::escape::path(&tmp)))
             .and_then(|()| {
                 self.takes_dir
                     .rename(&tmp, &path)
-                    .with_context(|| format!("cannot write {}", path.display()))
+                    .with_context(|| format!("cannot write {}", crate::escape::path(&path)))
             });
         if written.is_err() {
             let _ = self.takes_dir.remove_file(&tmp);
@@ -230,17 +231,17 @@ impl BlobDir {
         let data = match self.takes_dir.read_at_most(&path, limit) {
             Ok(d) => d,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                anyhow::bail!("blob {} is missing", path.display())
+                anyhow::bail!("blob {} is missing", crate::escape::path(&path))
             }
             Err(e) if LinkedDir::is(&e) => {
                 anyhow::bail!("cannot read blob {}: {e}", r.file_name())
             }
-            Err(e) => anyhow::bail!("cannot read blob {}: {e}", path.display()),
+            Err(e) => anyhow::bail!("cannot read blob {}: {e}", crate::escape::path(&path)),
         };
         anyhow::ensure!(
             data.len() == r.bytes && sha256(&data) == r.hash,
             "blob {} was changed: it no longer matches its hash",
-            path.display()
+            crate::escape::path(&path)
         );
         Ok(data)
     }
@@ -255,7 +256,7 @@ impl BlobDir {
         let entries = match self.takes_dir.read_dir(&self.dir) {
             Ok(e) => e,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => anyhow::bail!("cannot read {}: {e}", self.dir.display()),
+            Err(e) => anyhow::bail!("cannot read {}: {e}", crate::escape::path(&self.dir)),
         };
         let mut files: Vec<PathBuf> = entries
             .flatten()

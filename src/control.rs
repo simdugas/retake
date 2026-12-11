@@ -404,10 +404,11 @@ impl Takes {
     ) -> Result<Opened, Refusal> {
         let path = self.dir.join(name);
         let unusable = |e: anyhow::Error| {
+            let reason = crate::escape::text(&format!("{e:#}"));
             let why = if LinkedDir::caused(&e) {
-                format!("{e:#}")
+                reason
             } else {
-                format!("{}: {e:#}", path.display())
+                format!("{}: {reason}", crate::escape::path(&path))
             };
             Refusal(409, "retake_take_unusable", why)
         };
@@ -450,7 +451,7 @@ impl Takes {
                     let missing = format!(
                         "no take recorded for {test_id:?} (looked for {}); record it with \
                          `retake record`",
-                        path.display()
+                        crate::escape::path(&path)
                     );
                     return Ok(Opened {
                         sink: Sink::Replay {
@@ -473,7 +474,7 @@ impl Takes {
                         format!(
                             "{} was recorded from a failed test (kept with --keep-failed); \
                              pass --allow-failed to replay it",
-                            path.display()
+                            crate::escape::path(&path)
                         ),
                     ));
                 }
@@ -498,7 +499,7 @@ impl Takes {
                     eprintln!(
                         "retake: warning: {} was recorded for test \"{}\"; replaying it \
                          as {id:?}",
-                        crate::escape::line(&path.display().to_string()),
+                        crate::escape::path(&path),
                         crate::escape::line(recorded)
                     );
                 }
@@ -746,7 +747,7 @@ impl Takes {
         if let Err(e) = crate::resource::stash_superseded(&path, None, &resource_take) {
             failures.push(format!(
                 "cannot save the resources of {}, so it was not removed: {e:#}",
-                path.display()
+                crate::escape::path(&path)
             ));
             return "no requests; previous take not removed".into();
         }
@@ -756,7 +757,10 @@ impl Takes {
                 "no requests; nothing written".into()
             }
             Err(e) => {
-                failures.push(format!("could not remove {}: {e}", path.display()));
+                failures.push(format!(
+                    "could not remove {}: {e}",
+                    crate::escape::path(&path)
+                ));
                 "no requests; previous take not removed".into()
             }
         }
@@ -1026,7 +1030,7 @@ impl Takes {
                 let Some(writer) = lock_ignoring_poison(&writer).take() else {
                     report.lines.push(format!(
                         "{} was lost after an earlier error",
-                        path.display()
+                        crate::escape::path(&path)
                     ));
                     registry.session_note = Some("lost after an earlier error".into());
                     report.failed = true;
@@ -1040,7 +1044,7 @@ impl Takes {
                     report.failed = true;
                     report.lines.push(format!(
                         "recording of {} refused; previous take kept: {reasons}",
-                        path.display(),
+                        crate::escape::path(&path),
                     ));
                     registry.session_note = Some("its recording was refused".into());
                     writer
@@ -1051,7 +1055,7 @@ impl Takes {
                         if crate::take::files::present(&path) {
                             report.lines.push(format!(
                                 "no requests outside tests; previous {} kept",
-                                path.display()
+                                crate::escape::path(&path)
                             ));
                         }
                         if deferred {
@@ -1064,7 +1068,7 @@ impl Takes {
                 } else {
                     report.lines.push(format!(
                         "recorded {exchanges} exchange(s) outside tests to {}",
-                        path.display()
+                        crate::escape::path(&path)
                     ));
                     let footer = TakeFooter::run_exit(run_exit).with_kept_errors(verdict.kept);
                     if deferred {
@@ -1079,9 +1083,10 @@ impl Takes {
                     }
                 };
                 if let Err(e) = result {
-                    report
-                        .lines
-                        .push(format!("could not write {}: {e:#}", path.display()));
+                    report.lines.push(format!(
+                        "could not write {}: {e:#}",
+                        crate::escape::path(&path)
+                    ));
                     report.failed = true;
                 }
             }

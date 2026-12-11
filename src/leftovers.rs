@@ -137,13 +137,13 @@ fn walk(dir: &Path, found: &mut impl FnMut(PathBuf, std::fs::FileType)) -> std::
 /// Returns how many files it found.
 pub fn clean(dir: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<usize> {
     let listed = |found: std::io::Result<Vec<PathBuf>>| {
-        found.map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))
+        found.map_err(|e| anyhow::anyhow!("cannot list {}: {e}", crate::escape::path(dir)))
     };
     let files = TakesDir::new(dir);
     let links = listed(links(dir))?;
     let mut linked = listed(linked_takes(dir))?;
-    let dirs =
-        linked_dirs(dir).map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))?;
+    let dirs = linked_dirs(dir)
+        .map_err(|e| anyhow::anyhow!("cannot list {}: {e}", crate::escape::path(dir)))?;
     linked.extend(dirs.into_iter().map(|d| d.0));
     linked.sort();
     let mut partials = listed(partials(dir))?;
@@ -159,7 +159,7 @@ pub fn clean(dir: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<
         writeln!(
             out,
             "retake: no leftover .partial files in {}",
-            dir.display()
+            crate::escape::path(dir)
         )?;
     }
     for path in &partials {
@@ -176,12 +176,12 @@ pub fn clean(dir: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<
                 Ok(n) => writeln!(
                     out,
                     "retake: {verb} {n} resource record(s) of {} to {}",
-                    path.display(),
-                    file.display()
+                    crate::escape::path(path),
+                    crate::escape::path(&file)
                 )?,
                 Err(e) => anyhow::bail!(
                     "not removing {}: cannot save its resources: {e:#}",
-                    path.display()
+                    crate::escape::path(path)
                 ),
             }
         }
@@ -203,7 +203,7 @@ pub fn clean(dir: &Path, dry_run: bool, out: &mut impl Write) -> anyhow::Result<
              removed, since a take behind a link may use one; replace each link with the \
              real file or directory, or remove it, and run `retake clean` again",
             linked.len(),
-            dir.display()
+            crate::escape::path(dir)
         );
     }
     let blobs = match unreferenced_blobs(dir)? {
@@ -232,13 +232,13 @@ fn remove(
     dry_run: bool,
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
-    let name = crate::escape::line(&path.display().to_string());
+    let name = crate::escape::path(path);
     if dry_run {
         writeln!(out, "retake: would remove {name}")?;
     } else {
         files
             .remove_file(path)
-            .map_err(|e| anyhow::anyhow!("cannot remove {}: {e}", path.display()))?;
+            .map_err(|e| anyhow::anyhow!("cannot remove {}: {e}", crate::escape::path(path)))?;
         writeln!(out, "retake: removed {name}")?;
     }
     Ok(())
@@ -257,12 +257,13 @@ fn unreferenced_blobs(dir: &Path) -> anyhow::Result<Unreferenced> {
         return Ok(Unreferenced::Blobs(Vec::new()));
     }
     let list = |suffix| {
-        files_ending(dir, suffix).map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))
+        files_ending(dir, suffix)
+            .map_err(|e| anyhow::anyhow!("cannot list {}: {e}", crate::escape::path(dir)))
     };
     if let Some(z) = list(".take.zst")?.first() {
         return Ok(Unreferenced::Unknown(format!(
             "{} is compressed, which is not supported yet",
-            z.display()
+            crate::escape::path(z)
         )));
     }
     let takes_dir = TakesDir::new(dir);
@@ -276,7 +277,7 @@ fn unreferenced_blobs(dir: &Path) -> anyhow::Result<Unreferenced> {
             Err(e) => {
                 return Ok(Unreferenced::Unknown(format!(
                     "cannot read {}: {e}",
-                    take.display()
+                    crate::escape::path(&take)
                 )));
             }
         };
@@ -289,7 +290,7 @@ fn unreferenced_blobs(dir: &Path) -> anyhow::Result<Unreferenced> {
                 Err(e) => {
                     return Ok(Unreferenced::Unknown(format!(
                         "{}:{}: {e}",
-                        take.display(),
+                        crate::escape::path(&take),
                         n + 1
                     )));
                 }

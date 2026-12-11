@@ -297,7 +297,7 @@ pub fn read(
 ) -> anyhow::Result<(Option<String>, Vec<ResourceRecord>)> {
     let file = files
         .open(path)
-        .with_context(|| format!("cannot open {}", path.display()))?;
+        .with_context(|| format!("cannot open {}", crate::escape::path(path)))?;
     let lines = read_lines(file, path)?;
     Ok((lines.test_id, lines.records))
 }
@@ -313,7 +313,7 @@ fn read_lines(file: std::fs::File, path: &Path) -> anyhow::Result<Lines> {
     let mut records = Vec::new();
     let mut unread = 0;
     for line in BufReader::new(file).split(b'\n') {
-        let line = line.with_context(|| format!("cannot read {}", path.display()))?;
+        let line = line.with_context(|| format!("cannot read {}", crate::escape::path(path)))?;
         if line.trim_ascii().is_empty() {
             continue;
         }
@@ -377,7 +377,7 @@ pub fn stash(file: &Path, records: &[ResourceRecord]) -> anyhow::Result<usize> {
         let dir = files.path();
         files
             .create_dir_all(dir)
-            .with_context(|| format!("cannot create {}", dir.display()))?;
+            .with_context(|| format!("cannot create {}", crate::escape::path(dir)))?;
         out.extend_from_slice(&header_line()?);
     }
     for r in &new {
@@ -385,10 +385,10 @@ pub fn stash(file: &Path, records: &[ResourceRecord]) -> anyhow::Result<usize> {
     }
     let mut f = files
         .append(file)
-        .with_context(|| format!("cannot open {}", file.display()))?;
+        .with_context(|| format!("cannot open {}", crate::escape::path(file)))?;
     f.write_all(&out)
         .and_then(|()| f.sync_all())
-        .with_context(|| format!("cannot append to {}", file.display()))?;
+        .with_context(|| format!("cannot append to {}", crate::escape::path(file)))?;
     Ok(new.len())
 }
 
@@ -415,14 +415,14 @@ fn ends_with_newline(files: &TakesDir, file: &Path) -> anyhow::Result<bool> {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = files
         .open(file)
-        .with_context(|| format!("cannot open {}", file.display()))?;
+        .with_context(|| format!("cannot open {}", crate::escape::path(file)))?;
     if f.metadata()?.len() == 0 {
         return Ok(true);
     }
     let mut last = [0u8];
     f.seek(SeekFrom::End(-1))
         .and_then(|_| f.read_exact(&mut last))
-        .with_context(|| format!("cannot read {}", file.display()))?;
+        .with_context(|| format!("cannot read {}", crate::escape::path(file)))?;
     Ok(last[0] == b'\n')
 }
 
@@ -436,7 +436,7 @@ pub fn rewrite(file: &Path, records: &[ResourceRecord]) -> anyhow::Result<()> {
     if records.is_empty() {
         return match files.remove_file(file) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                Err(e).with_context(|| format!("cannot remove {}", file.display()))
+                Err(e).with_context(|| format!("cannot remove {}", crate::escape::path(file)))
             }
             _ => Ok(()),
         };
@@ -451,8 +451,8 @@ pub fn rewrite(file: &Path, records: &[ResourceRecord]) -> anyhow::Result<()> {
     files.replace(file, &tmp, &out).with_context(|| {
         format!(
             "cannot replace {} through {}",
-            file.display(),
-            tmp.display()
+            crate::escape::path(file),
+            crate::escape::path(&tmp)
         )
     })
 }
@@ -491,7 +491,7 @@ pub fn stash_superseded(old: &Path, new: Option<&Path>, file: &Path) -> anyhow::
     } = match files.open(old) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         opened => read_lines(
-            opened.with_context(|| format!("cannot open {}", old.display()))?,
+            opened.with_context(|| format!("cannot open {}", crate::escape::path(old)))?,
             old,
         )?,
     };

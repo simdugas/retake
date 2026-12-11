@@ -19,6 +19,12 @@ pub fn line(text: &str) -> String {
     escaped(text, |_| false)
 }
 
+/// `path` on one line, as [`line`] escapes it: a takes directory is committed, so the name
+/// of anything in it can hold what a take can.
+pub fn path(path: &std::path::Path) -> String {
+    line(&path.display().to_string())
+}
+
 fn escaped(text: &str, keep: impl Fn(char) -> bool) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
