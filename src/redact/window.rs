@@ -3,7 +3,8 @@
 //! A content block's text arrives in deltas (`text_delta.text`, `input_json_delta.
 //! partial_json`, `thinking_delta.thinking`, `signature_delta.signature`). A secret can
 //! start in one delta and end in a later one. The stage holds deltas back until the text
-//! after the oldest one is at least the window (the longest possible match, item 6), or
+//! after the oldest one is at least the window (the longest possible match, item 6,
+//! counted with JSON escapes decoded, since a match's characters may be escaped), or
 //! its block has ended, so every match starting in that delta is visible when it is
 //! released. Each such match is replaced by its placeholder *whole* in the delta where it
 //! starts; the rest of the secret is trimmed from the deltas that follow (item 4, ADR
@@ -14,13 +15,13 @@
 //! past the visible text; the original text before the cut is then kept as the next
 //! delta's context, so the rest of the chain is redacted there.
 //!
-//! `text` and `thinking` are scanned as decoded text. `partial_json` is a raw JSON
-//! fragment and is scanned as such, through its escapes (item 5, [`super::escapes`]); a
-//! match is widened so it never starts or ends inside an escape sequence, an escape
-//! sequence cut off at the end of a delta is moved whole into the next one, and
-//! placeholders contain no quotes or backslashes, so the reassembled JSON stays valid.
-//! Context kept between deltas starts between escape sequences, so backslashes are read
-//! with the right parity.
+//! Every field is scanned through JSON escapes (item 5, [`super::escapes`]), since text
+//! can quote JSON. `partial_json` is a raw JSON fragment: a match in it is widened so it
+//! never starts or ends inside an escape sequence, an escape sequence cut off at the end
+//! of a delta is moved whole into the next one, and placeholders contain no quotes or
+//! backslashes, so the reassembled JSON stays valid.
+//! Context kept between deltas starts between escape sequences at every depth, so
+//! backslashes are read with the right parity.
 //!
 //! Events are released in the order they arrived: an event behind a held delta waits for
 //! it. The client is never delayed: it gets the provider's bytes as they come
@@ -36,7 +37,6 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 const RELEASED_CONTEXT_BYTES: usize = 16;
-const WINDOW_MARGIN_BYTES: usize = 8;
 
 #[derive(Debug)]
 struct Slot {
@@ -45,6 +45,8 @@ struct Slot {
     raw_json: bool,
     data: Value,
     text: String,
+    /// The bytes `text` adds to its block ([`escapes::Meter`]).
+    bytes: usize,
 }
 
 #[derive(Debug)]
@@ -60,6 +62,7 @@ pub struct RedactingStage {
     placeholders: Arc<Mutex<Placeholders>>,
     window: usize,
     queue: VecDeque<Held>,
+    meters: HashMap<u64, escapes::Meter>,
     queued_bytes: HashMap<u64, usize>,
     queued_stops: HashMap<u64, usize>,
     context: HashMap<u64, Context>,
@@ -87,12 +90,13 @@ impl Context {
 
 impl RedactingStage {
     pub fn new(patterns: Arc<PatternSet>, placeholders: Arc<Mutex<Placeholders>>) -> Self {
-        let window = patterns.window() + WINDOW_MARGIN_BYTES;
+        let window = patterns.window() + escapes::MARGIN;
         RedactingStage {
             patterns,
             placeholders,
             window,
             queue: VecDeque::new(),
+            meters: HashMap::new(),
             queued_bytes: HashMap::new(),
             queued_stops: HashMap::new(),
             context: HashMap::new(),
@@ -103,7 +107,7 @@ impl RedactingStage {
         let Some(slot) = &held.slot else {
             return true;
         };
-        let after = self.queued_bytes.get(&slot.index).copied().unwrap_or(0) - slot.text.len();
+        let after = self.queued_bytes.get(&slot.index).copied().unwrap_or(0) - slot.bytes;
         after >= self.window || self.queued_stops.get(&slot.index).copied().unwrap_or(0) > 0
     }
 
@@ -113,6 +117,7 @@ impl RedactingStage {
                 *n -= 1;
             }
             self.context.remove(&stop);
+            self.meters.remove(&stop);
         }
         if let Some(slot) = held.slot.take() {
             let slot = self.redact_head(slot);
@@ -123,19 +128,21 @@ impl RedactingStage {
 
     fn redact_head(&mut self, mut head: Slot) -> Slot {
         let index = head.index;
-        *self.queued_bytes.entry(index).or_default() -= head.text.len();
+        *self.queued_bytes.entry(index).or_default() -= head.bytes;
         let previous = self.context.remove(&index).unwrap_or_default();
         let context = previous.text();
         let start = context.len();
         let end = start + head.text.len();
         let mut hay = context.to_owned();
         hay.push_str(&head.text);
+        let mut after = 0;
         for held in &self.queue {
-            if hay.len() >= end + self.window {
+            if after >= self.window {
                 break;
             }
             if let Some(s) = held.slot.as_ref().filter(|s| s.index == index) {
                 hay.push_str(&s.text);
+                after += s.bytes;
             }
         }
 
@@ -158,7 +165,7 @@ impl RedactingStage {
                     span = escapes::widen(&hay, span);
                     span.start = span.start.max(start);
                 }
-                matches.push((span.start, span.end, ph.get(name, value)));
+                matches.push((span.start, span.end, ph.get(name, &value)));
             }
         }
         if matches.is_empty() {
@@ -212,14 +219,15 @@ impl RedactingStage {
         };
         let tail = head.text.split_off(head.text.len() - len);
         next.text.insert_str(0, &tail);
-        *self.queued_bytes.entry(index).or_default() += len;
     }
 
     fn carry_overflow(&mut self, index: u64, hay: &str, end: usize, overflow: usize) -> Context {
         let cut = end + overflow;
-        let from = escapes::boundary_after(hay, ceil_char(hay, cut.saturating_sub(self.window)));
+        let from = escapes::tail_start(&hay[..cut], self.window);
         self.trim(index, overflow);
-        Context::Carried(hay[from..cut].to_owned())
+        let context = &hay[from..cut];
+        self.measure(index, context);
+        Context::Carried(context.to_owned())
     }
 
     fn trim(&mut self, index: u64, mut bytes: usize) {
@@ -232,17 +240,32 @@ impl RedactingStage {
             };
             let cut = floor_char(&slot.text, bytes.min(slot.text.len()));
             slot.text.drain(..cut);
-            *self.queued_bytes.entry(index).or_default() -= cut;
             bytes -= cut;
         }
+    }
+
+    /// Counts the bytes of a block's held deltas again, after `before`.
+    fn measure(&mut self, index: u64, before: &str) {
+        let mut meter = escapes::Meter::default();
+        meter.add(before);
+        let mut total = 0;
+        for held in &mut self.queue {
+            if let Some(slot) = held.slot.as_mut().filter(|s| s.index == index) {
+                slot.bytes = meter.add(&slot.text);
+                total += slot.bytes;
+            }
+        }
+        self.queued_bytes.insert(index, total);
+        self.meters.insert(index, meter);
     }
 }
 
 impl EventStage for RedactingStage {
     fn push(&mut self, event: StreamEvent, out: &mut Vec<StreamEvent>) {
-        let (slot, stops_block) = classify(&event);
-        if let Some(s) = &slot {
-            *self.queued_bytes.entry(s.index).or_default() += s.text.len();
+        let (mut slot, stops_block) = classify(&event);
+        if let Some(s) = &mut slot {
+            s.bytes = self.meters.entry(s.index).or_default().add(&s.text);
+            *self.queued_bytes.entry(s.index).or_default() += s.bytes;
         }
         if let Some(i) = stops_block {
             *self.queued_stops.entry(i).or_default() += 1;
@@ -298,6 +321,7 @@ fn classify(event: &StreamEvent) -> (Option<Slot>, Option<u64>) {
                 raw_json,
                 data: value,
                 text,
+                bytes: 0,
             };
             (Some(slot), None)
         }
@@ -316,21 +340,13 @@ fn released(text: &str, before: &str) -> Context {
     let mut all = String::with_capacity(before.len() + text.len());
     all.push_str(before);
     all.push_str(text);
-    let from = ceil_char(&all, all.len().saturating_sub(RELEASED_CONTEXT_BYTES));
-    let from = escapes::boundary_after(&all, from);
+    let from = escapes::tail_start(&all, RELEASED_CONTEXT_BYTES);
     Context::Released(all[from..].to_owned())
 }
 
 fn floor_char(s: &str, mut i: usize) -> usize {
     while !s.is_char_boundary(i) {
         i -= 1;
-    }
-    i
-}
-
-fn ceil_char(s: &str, mut i: usize) -> usize {
-    while !s.is_char_boundary(i) {
-        i += 1;
     }
     i
 }
