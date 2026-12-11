@@ -13,7 +13,7 @@ use crate::proxy::{Counters, Mode, Proxy, ProxyState, SharedMatcher, SharedWrite
 use crate::redact::body::MediaRange;
 use crate::redact::policy::Policy;
 use crate::staleness::StaleTake;
-use crate::take::files::{LinkedDir, TakesDir};
+use crate::take::files::{LinkedDir, TakesDir, present};
 use crate::take::{TakeFooter, TakeHeader, TakeStore, jsonl::JsonlTakeStore};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -650,7 +650,7 @@ async fn discard_partial(writer: &SharedWriter, path: &Path) {
             .and_then(|r| r),
         None => Ok(()),
     };
-    let kept = if path.exists() {
+    let kept = if present(path) {
         format!("{} was left unchanged", path.display())
     } else {
         "no take was written".to_owned()
@@ -662,7 +662,7 @@ async fn discard_partial(writer: &SharedWriter, path: &Path) {
 }
 
 fn needs_main_take(path: &Path, takes_dir: &Path) -> bool {
-    path.exists()
+    present(path)
         || !has_any_take(takes_dir)
             && crate::leftovers::linked_dirs(takes_dir).is_ok_and(|l| l.is_empty())
 }

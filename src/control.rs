@@ -446,7 +446,7 @@ impl Takes {
                 allow_failed,
             } => {
                 files.check(&path).map_err(|e| unusable(e.into()))?;
-                if !path.exists() {
+                if !crate::take::files::present(&path) {
                     let missing = format!(
                         "no take recorded for {test_id:?} (looked for {}); record it with \
                          `retake record`",
@@ -1048,7 +1048,7 @@ impl Takes {
                         .map(|l| report.lines.push(format!("  {}", l.describe())))
                 } else if exchanges == 0 {
                     writer.discard().map(|()| {
-                        if path.exists() {
+                        if crate::take::files::present(&path) {
                             report.lines.push(format!(
                                 "no requests outside tests; previous {} kept",
                                 path.display()

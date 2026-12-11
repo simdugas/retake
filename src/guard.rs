@@ -30,7 +30,7 @@ pub fn existing_take(path: &Path) -> Option<PathBuf> {
     zst.push(".zst");
     [path.to_path_buf(), PathBuf::from(zst)]
         .into_iter()
-        .find(|p| p.exists())
+        .find(|p| crate::take::files::present(p))
 }
 
 /// Warns on `out` and reads a yes/no answer from `input`. Anything but `y`/`yes` is no.

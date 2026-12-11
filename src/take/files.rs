@@ -26,6 +26,12 @@ pub fn linked(path: &Path) -> String {
     format!("{} {what}", crate::escape::line(&path))
 }
 
+/// Whether anything is at `path`. A symbolic link counts wherever it leads, so that one
+/// leading nowhere does not pass for a missing file (ADR 0003 item 10).
+pub fn present(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
 /// A directory inside a takes directory that is a symbolic link: the error for every path
 /// through it.
 #[derive(Debug, Clone, PartialEq, Eq)]

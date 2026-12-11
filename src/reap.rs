@@ -110,7 +110,7 @@ pub fn plan(dir: &Path) -> anyhow::Result<Plan> {
         }
     }
     // ADR 0003 item 10: a linked `_resource.take` is refused wherever the link leads.
-    if std::fs::symlink_metadata(&worklist_path).is_ok() {
+    if crate::take::files::present(&worklist_path) {
         plan.worklist = resource::read(&files, &worklist_path)?.1;
     }
     plan.committed = committed

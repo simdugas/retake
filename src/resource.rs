@@ -18,7 +18,7 @@
 
 use crate::escape;
 use crate::exchange::{Exchange, Provider};
-use crate::take::files::TakesDir;
+use crate::take::files::{TakesDir, present};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -369,7 +369,7 @@ pub fn stash(file: &Path, records: &[ResourceRecord]) -> anyhow::Result<usize> {
         return Ok(0);
     }
     let mut out = Vec::new();
-    if std::fs::symlink_metadata(file).is_ok() {
+    if present(file) {
         if !ends_with_newline(&files, file)? {
             out.push(b'\n');
         }
@@ -397,7 +397,7 @@ fn not_in<'a>(
     file: &Path,
     records: &'a [ResourceRecord],
 ) -> anyhow::Result<Vec<&'a ResourceRecord>> {
-    let existing = if std::fs::symlink_metadata(file).is_ok() {
+    let existing = if present(file) {
         read(&TakesDir::holding(file), file)?.1
     } else {
         Vec::new()
