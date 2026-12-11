@@ -503,15 +503,7 @@ fn clean_removes_linked_leftovers_and_never_their_targets() {
         "takes/t/c.take.partial.refusing",
         "takes/t/d.take.partial.completing",
     ];
-    let resource = json!({"type": "resource", "exchange": 0, "provider": "anthropic",
-        "kind": "file", "id": "file_1", "action": "created"});
-    p.write(
-        "outside/test_a.take.partial",
-        &take("t::a").replace(
-            "{\"type\":\"footer\"",
-            &format!("{resource}\n{{\"type\":\"footer\""),
-        ),
-    );
+    p.write("outside/test_a.take.partial", &take_creating("file_1"));
     p.link("../outside/test_a.take.partial", names[0]);
     p.link("../outside", names[1]);
     p.link("nowhere", names[2]);
@@ -557,4 +549,327 @@ fn clean_keeps_every_blob_while_a_directory_is_linked() {
     assert!(p.path(&blob).exists());
     assert!(!text(&out).contains("no leftover"), "{}", text(&out));
     assert!(p.path("outside/test_a.take.partial").exists());
+}
+
+const BLOB: &str = "iVBORw0KGgoAAAANSUhEUgAA";
+
+/// A blob at `takes/_blobs/`, its path, and a take that refers to it.
+fn blob(p: &Project) -> (String, String) {
+    let r = retake::take::blobs::BlobRef::of(BLOB.as_bytes(), "image/png");
+    let path = format!("takes/_blobs/{}", r.file_name());
+    p.write(&path, BLOB);
+    let response = json!({"type": "response", "exchange": 0, "status": 200, "headers": [],
+        "body_blob": r.to_json()});
+    let lines: Vec<String> = take("t::a")
+        .lines()
+        .map(|l| match l.contains("\"type\":\"response\"") {
+            true => format!("{response}\n"),
+            false => format!("{l}\n"),
+        })
+        .collect();
+    (path, lines.concat())
+}
+
+fn take_creating(id: &str) -> String {
+    let resource = json!({"type": "resource", "exchange": 0, "provider": "anthropic",
+        "kind": "file", "id": id, "action": "created"});
+    let mut lines: Vec<String> = take("t::a").lines().map(str::to_owned).collect();
+    lines.insert(lines.len() - 1, resource.to_string());
+    lines.join("\n") + "\n"
+}
+
+fn there(p: &Project, name: &str) -> bool {
+    std::fs::symlink_metadata(p.path(name)).is_ok()
+}
+
+#[test]
+fn clean_keeps_every_blob_while_a_take_is_linked() {
+    for (target, name) in [
+        ("../outside/uses_blob.take", "linked.take".to_owned()),
+        (
+            "../../outside/uses_blob.take",
+            "t.py/linked.take".to_owned(),
+        ),
+        ("../outside", "directory.take".to_owned()),
+        ("nowhere", "dangling.take".to_owned()),
+        ("linked.take", "linked.take".to_owned()),
+        ("nowhere", "compressed.take.zst".to_owned()),
+        ("/dev/zero", "endless.take".to_owned()),
+        ("../outside/uses_blob.take", "t/_resource.take".to_owned()),
+        ("nowhere", format!("{ESCAPE}.take")),
+    ] {
+        let p = Project::new();
+        let (blob, take) = blob(&p);
+        p.write("outside/uses_blob.take", &take);
+        p.link(target, &format!("takes/{name}"));
+        p.write("takes/left.take.partial", "x");
+        p.write("takes/left.take.partial.refusing", "x");
+        let outside = p.files("outside");
+        for (dry_run, verb) in [(true, "would remove"), (false, "removed")] {
+            let mut args = vec!["clean", "--takes-dir", "takes"];
+            args.extend(dry_run.then_some("--dry-run"));
+            let out = p.retake(&args);
+            assert_eq!(out.status.code(), Some(2), "{name} {args:?}");
+            let err = text(&out);
+            let reported = format!("takes/{} {REFUSED}", name.replace(ESCAPE, ESCAPED));
+            assert_eq!(err.matches(&reported).count(), 1, "{reported}: {err}");
+            assert!(err.contains("no blobs"), "{err}");
+            assert!(err.contains(&format!("{verb} takes/left.take.partial\n")));
+            assert!(err.contains(&format!("{verb} 2 leftover")), "{err}");
+            assert!(!err.contains('\u{1b}'), "{err:?}");
+            assert!(there(&p, &blob), "{name} {args:?}");
+            assert!(there(&p, &format!("takes/{name}")));
+            assert_eq!(there(&p, "takes/left.take.partial"), dry_run);
+            assert_eq!(there(&p, "takes/left.take.partial.refusing"), dry_run);
+        }
+        assert_eq!(outside, p.files("outside"));
+
+        std::fs::remove_file(p.path(&format!("takes/{name}"))).unwrap();
+        let out = p.retake(&["clean", "--takes-dir", "takes"]);
+        assert_eq!(out.status.code(), Some(0), "{name}");
+        assert!(!there(&p, &blob), "{name}");
+    }
+}
+
+#[test]
+fn clean_says_what_is_linked_when_nothing_is_left_over() {
+    let p = Project::new();
+    p.link("nowhere", "takes/a.take");
+    p.link("../outside", "takes/b");
+    for args in [&["clean"][..], &["clean", "--dry-run"]] {
+        let args: Vec<_> = args
+            .iter()
+            .copied()
+            .chain(["--takes-dir", "takes"])
+            .collect();
+        let out = p.retake(&args);
+        assert_eq!(out.status.code(), Some(2));
+        let err = text(&out);
+        for name in ["a.take", "b"] {
+            assert!(err.contains(&format!("takes/{name} {REFUSED}\n")), "{err}");
+        }
+        assert!(!err.contains("no leftover"), "{err}");
+    }
+}
+
+#[test]
+fn clean_removes_a_blob_only_a_leftover_uses_linked_or_not() {
+    for linked in [false, true] {
+        let p = Project::new();
+        let (blob, take) = blob(&p);
+        if linked {
+            p.write("outside/a.take.partial", &take);
+            p.link("../outside/a.take.partial", "takes/a.take.partial");
+            p.link("nowhere", "takes/b.take.partial.refusing");
+            p.link("nowhere", "takes/_resource.take");
+        } else {
+            p.write("takes/a.take.partial", &take);
+            p.write("takes/b.take.partial.refusing", &take);
+        }
+        let outside = p.files("outside");
+        for dry_run in [true, false] {
+            let mut args = vec!["clean", "--takes-dir", "takes"];
+            args.extend(dry_run.then_some("--dry-run"));
+            assert_eq!(p.retake(&args).status.code(), Some(0), "{linked} {args:?}");
+            assert_eq!(there(&p, &blob), dry_run, "{linked}");
+            assert_eq!(there(&p, "takes/a.take.partial"), dry_run, "{linked}");
+        }
+        assert_eq!(outside, p.files("outside"));
+        assert_eq!(there(&p, "takes/_resource.take"), linked);
+    }
+}
+
+#[test]
+fn clean_keeps_a_leftover_whose_resources_a_linked_resource_take_cannot_hold() {
+    for target in ["../outside/victim", "nowhere"] {
+        let p = Project::new();
+        p.write("outside/victim", "precious");
+        p.link(target, "takes/_resource.take");
+        p.write("takes/a.take.partial", &take_creating("file_1"));
+        let before = (p.files("takes"), p.files("outside"));
+        for args in [&["clean", "--dry-run"][..], &["clean"]] {
+            let args: Vec<_> = args
+                .iter()
+                .copied()
+                .chain(["--takes-dir", "takes"])
+                .collect();
+            let out = p.retake(&args);
+            assert_eq!(out.status.code(), Some(2), "{args:?}");
+            let err = text(&out);
+            assert!(
+                err.contains("not removing takes/a.take.partial: cannot save its resources"),
+                "{err}"
+            );
+            assert!(err.contains("symbolic link"), "{err}");
+            assert_eq!(before, (p.files("takes"), p.files("outside")));
+        }
+    }
+}
+
+#[test]
+fn a_clean_dry_run_says_which_resources_it_would_save() {
+    let p = Project::new();
+    p.write("takes/a.take.partial", &take_creating("file_1"));
+    for (args, saved) in [
+        (&["clean", "--dry-run"][..], "would save"),
+        (&["clean"], "saved"),
+    ] {
+        let args: Vec<_> = args
+            .iter()
+            .copied()
+            .chain(["--takes-dir", "takes"])
+            .collect();
+        let out = p.retake(&args);
+        assert_eq!(out.status.code(), Some(0));
+        let line = format!(
+            "retake: {saved} 1 resource record(s) of takes/a.take.partial to takes/_resource.take\n"
+        );
+        assert!(text(&out).contains(&line), "{}", text(&out));
+        assert_eq!(there(&p, "takes/_resource.take"), saved == "saved");
+    }
+}
+
+#[test]
+fn reap_names_each_linked_take() {
+    let p = Project::new();
+    p.write("outside/uploads.take", &take_creating("file_outside"));
+    p.link("../outside/uploads.take", "takes/outside.take");
+    p.link("../../outside/uploads.take", "takes/t/nested.take");
+    p.link("nowhere", "takes/dangling.take");
+    p.link("../outside", "takes/directory.take");
+    p.link("/dev/zero", "takes/endless.take");
+    p.link("nowhere", "takes/compressed.take.zst");
+    p.link("nowhere", &format!("takes/{ESCAPE}.take"));
+    let outside = p.files("outside");
+    let names = [
+        "outside.take",
+        "t/nested.take",
+        "dangling.take",
+        "directory.take",
+        "endless.take",
+        "compressed.take.zst",
+        &format!("{ESCAPED}.take"),
+    ];
+    for resource in [false, true] {
+        if resource {
+            p.write("takes/uploads.take", &take_creating("file_inside"));
+        }
+        for args in [&["reap", "--dry-run"][..], &["reap"]] {
+            let args: Vec<_> = args
+                .iter()
+                .copied()
+                .chain(["--takes-dir", "takes"])
+                .collect();
+            let out = p.retake(&args);
+            let refused = resource && !args.contains(&"--dry-run");
+            let code = if refused { 2 } else { 0 };
+            assert_eq!(out.status.code(), Some(code), "{args:?}");
+            let err = text(&out);
+            for name in names {
+                let line = format!(
+                    "retake: warning: takes/{name} {REFUSED}; the resources in it are not listed\n"
+                );
+                assert_eq!(err.matches(&line).count(), 1, "{line}\n{err}");
+            }
+            assert_eq!(err.contains("file_inside"), resource, "{err}");
+            assert!(!err.contains("file_outside"), "{err}");
+            assert!(!err.contains('\u{1b}'), "{err:?}");
+        }
+    }
+    assert_eq!(outside, p.files("outside"));
+}
+
+#[test]
+fn reap_refuses_a_linked_resource_take_wherever_it_leads() {
+    for target in ["../outside/uploads.take", "../outside", "nowhere"] {
+        let p = Project::new();
+        p.write("outside/uploads.take", &take_creating("file_outside"));
+        p.write("takes/uploads.take", &take_creating("file_inside"));
+        p.link(target, "takes/_resource.take");
+        let outside = p.files("outside");
+        for args in [&["reap", "--dry-run"][..], &["reap", "--yes"]] {
+            let args: Vec<_> = args
+                .iter()
+                .copied()
+                .chain(["--takes-dir", "takes"])
+                .collect();
+            let out = p.retake(&args);
+            assert_eq!(out.status.code(), Some(2), "{target} {args:?}");
+            let err = text(&out);
+            assert!(err.contains("takes/_resource.take"), "{err}");
+            assert!(err.contains("symbolic link"), "{err}");
+            assert!(there(&p, "takes/_resource.take"));
+        }
+        assert_eq!(outside, p.files("outside"));
+    }
+}
+
+#[test]
+fn finalize_names_each_linked_partial() {
+    let whole = take("_session");
+    let crashed = whole.trim_end().rsplit_once('\n').unwrap().0.to_owned() + "\n";
+    for session in [false, true] {
+        let p = Project::new();
+        p.write("outside/b.take.partial", &take("t::b"));
+        p.link("../outside/b.take.partial", "takes/b.take.partial");
+        p.link("nowhere", "takes/t/c.take.partial");
+        p.link("nowhere", &format!("takes/{ESCAPE}.take.partial"));
+        let mut names = vec![
+            "b.take.partial".to_owned(),
+            "t/c.take.partial".to_owned(),
+            format!("{ESCAPED}.take.partial"),
+        ];
+        if session {
+            p.write("takes/_session.take.partial", &crashed);
+        } else {
+            p.link("nowhere", "takes/_session.take.partial");
+            names.push("_session.take.partial".to_owned());
+        }
+        let outside = p.files("outside");
+        let out = p.retake(&["finalize", "--takes-dir", "takes"]);
+        assert_eq!(out.status.code(), Some(0), "{session}");
+        let err = text(&out);
+        for name in names {
+            let line = format!("retake: warning: takes/{name} {REFUSED}; it is not finalized\n");
+            assert_eq!(err.matches(&line).count(), 1, "{line}\n{err}");
+        }
+        assert!(!err.contains('\u{1b}'), "{err:?}");
+        assert!(!there(&p, "takes/b.take"));
+        assert_eq!(there(&p, "takes/_session.take"), session);
+        assert_eq!(outside, p.files("outside"));
+    }
+}
+
+#[test]
+fn finalize_refuses_a_linked_session_partial() {
+    let p = Project::new();
+    p.write("outside/session", &take("_session"));
+    p.link("../outside/session", "takes/_session.take.partial");
+    let outside = p.files("outside");
+    let out = p.retake(&["finalize", "--takes-dir", "takes"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out).contains("_session.take.partial"));
+    assert!(text(&out).contains("symbolic link"));
+    assert_eq!(outside, p.files("outside"));
+}
+
+#[test]
+fn finalize_says_that_a_dependents_partial_is_linked() {
+    let p = Project::new();
+    let id = "file_011CNha8iCJcU1wXNR6q4V8w";
+    let session = take("_session").replace("\"content\":[]", &format!("\"id\":\"{id}\""));
+    let dependent = take("t::a").replace("\"content\":\"hi\"", &format!("\"content\":\"{id}\""));
+    p.write("takes/_session.take", &session);
+    p.write("takes/_session.take.partial", &session);
+    p.write("takes/a.take", &dependent);
+    p.write("outside/a.take.partial", &dependent);
+    p.link("../outside/a.take.partial", "takes/a.take.partial");
+    let out = p.retake(&["finalize", "--takes-dir", "takes"]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = text(&out);
+    assert!(
+        err.contains("t::a (a.take): .partial is a symbolic link"),
+        "{err}"
+    );
+    assert!(there(&p, "takes/_session.take.partial"));
 }

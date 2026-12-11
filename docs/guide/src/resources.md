@@ -63,6 +63,9 @@ retake: dry run; nothing deleted
   again (until that take is re-recorded). Since `_resource.take` is local, another
   checkout lists those resources again; deleting them then answers 404, which counts as
   reaped.
+- `reap` does not follow symbolic links in the takes directory. It warns about each linked
+  take or directory, whose resources it cannot list. If `_resource.take` is a link, `reap`
+  deletes nothing and exits 2.
 
 Replay never creates anything on the provider: `resource` records are informational, the
 recorded IDs are served as recorded, and a replay run gives `reap` nothing to do. A test

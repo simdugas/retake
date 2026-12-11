@@ -19,6 +19,13 @@ use std::path::{Path, PathBuf};
 /// Why a symbolic link is refused.
 pub const LINK: &str = "it is a symbolic link; Retake does not follow links in a takes directory";
 
+/// Names the symbolic link at `path`, escaped (ADR 0015 item 7), and says why it is refused.
+pub fn linked(path: &Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    let what = LINK.strip_prefix("it ").unwrap_or(LINK);
+    format!("{} {what}", crate::escape::line(&path))
+}
+
 /// A directory inside a takes directory that is a symbolic link: the error for every path
 /// through it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,9 +33,7 @@ pub struct LinkedDir(pub PathBuf);
 
 impl fmt::Display for LinkedDir {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let dir = self.0.to_string_lossy().replace('\\', "/");
-        let what = LINK.strip_prefix("it ").unwrap_or(LINK);
-        write!(f, "{} {what}", crate::escape::line(&dir))
+        f.write_str(&linked(&self.0))
     }
 }
 

@@ -71,7 +71,8 @@ An image re-sent on every turn of a conversation, or by several tests, is stored
 Blobs are written before the record that refers to them. When a take is loaded, every
 blob it refers to must exist and match its hash; otherwise replay refuses the take (exit
 2), naming the missing or changed blob, and `retake check` reports it. `retake clean`
-removes blobs no take refers to.
+removes blobs no take refers to, but none while a take is a symbolic link, which it does
+not read.
 
 `_blobs/` must be a real directory: Retake refuses one that is a symbolic link.
 

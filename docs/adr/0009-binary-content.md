@@ -60,7 +60,9 @@ re-encoded uploads, PDFs with a creation date) could never match.
 4. **One `_blobs/` directory at the root of the takes directory**, shared by all takes, with
    files named `sha256-<hex>.<ext>` (extension from the media type, `bin` when unknown).
    Blobs are written before the record that refers to them, so a finalized take never refers
-   to a missing blob. `retake clean` also removes blobs that no take refers to. Since the
+   to a missing blob. `retake clean` also removes blobs that no take refers to (a
+   `.partial` is not a take), unless a take or directory is a link, which it does not read
+   (ADR 0003 item 10). Since the
    directory is shared, moving or pruning takes (`retake mv`, `retake prune`, when they exist)
    needs no blob changes; `retake clean` removes what becomes unreferenced. `retake init`
    adds a `.gitattributes` entry marking `_blobs/` files as binary; Git LFS is optional and

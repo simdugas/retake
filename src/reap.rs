@@ -37,7 +37,7 @@ pub struct Plan {
     pub outstanding: Vec<Entry>,
     worklist: Vec<ResourceRecord>,
     committed: BTreeSet<Key>,
-    /// Takes whose resource records could not be read.
+    /// Takes whose resource records could not be read, linked ones included.
     pub warnings: Vec<String>,
 }
 
@@ -83,6 +83,15 @@ pub fn plan(dir: &Path) -> anyhow::Result<Plan> {
             .iter()
             .map(|l| format!("{l}; the resources in it are not listed")),
     );
+    plan.warnings.extend(
+        crate::leftovers::linked_takes(dir)
+            .map_err(listed)?
+            .iter()
+            .map(|l| {
+                let link = crate::take::files::linked(l);
+                format!("{link}; the resources in it are not listed")
+            }),
+    );
     let mut takes = crate::leftovers::files_ending(dir, ".take").map_err(listed)?;
     takes.retain(|p| p != &worklist_path);
     let files = TakesDir::new(dir);
@@ -100,7 +109,8 @@ pub fn plan(dir: &Path) -> anyhow::Result<Plan> {
             Err(e) => plan.warnings.push(format!("{e:#}")),
         }
     }
-    if worklist_path.exists() {
+    // ADR 0003 item 10: a linked `_resource.take` is refused wherever the link leads.
+    if std::fs::symlink_metadata(&worklist_path).is_ok() {
         plan.worklist = resource::read(&files, &worklist_path)?.1;
     }
     plan.committed = committed

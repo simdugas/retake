@@ -179,6 +179,13 @@ pub fn from_disk(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Outcome> {
             .iter()
             .map(|l| format!("warning: {l}; nothing in it is finalized")),
     );
+    let links =
+        leftovers::links(dir).map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))?;
+    let linked_partials = leftovers::links_ending(&links, leftovers::PARTIAL_SUFFIX);
+    out.lines.extend(linked_partials.iter().map(|l| {
+        let link = crate::take::files::linked(l);
+        format!("warning: {link}; it is not finalized")
+    }));
     let session_partial = dir.join(format!("{SESSION_TAKE}.partial"));
     let partials = leftovers::partials(dir)
         .map_err(|e| anyhow::anyhow!("cannot list {}: {e}", dir.display()))?;
@@ -273,6 +280,12 @@ pub fn from_disk(store: &dyn TakeStore, dir: &Path) -> anyhow::Result<Outcome> {
     let why = |name: &Path| {
         left.get(name)
             .map(|r| format!(".partial {r}"))
+            .or_else(|| {
+                let partial = dir.join(format!("{}.partial", display(name)));
+                linked_partials
+                    .contains(&partial)
+                    .then(|| ".partial is a symbolic link".to_owned())
+            })
             .unwrap_or_else(|| "no .partial left by the run".to_owned())
     };
     let result = end_of_run(&found.dependents, &pending, &takes_dir, why);
