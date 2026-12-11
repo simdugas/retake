@@ -1,6 +1,6 @@
 [package]
 name = "retake"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 # Minimum supported Rust version: let chains (stable in 1.88) in our code, and dependencies
 # (icu_*, encoding_rs) declare 1.88. CI tests this and the latest stable (ADR 0013 item 4).
