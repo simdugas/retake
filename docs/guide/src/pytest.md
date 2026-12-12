@@ -1,19 +1,50 @@
 # pytest: one take per test
 
-[`python/pytest-retake`](https://github.com/simdugas/retake/tree/main/python/pytest-retake) is a pytest plugin. Under Retake it tells
-the proxy when each test begins and ends and whether it passed, and attributes each
-request to its test, so every test case gets its own take.
-[`examples/pytest_refund`](https://github.com/simdugas/retake/tree/main/examples/pytest_refund) is a pytest suite for a Python
-version of the refund agent, using the official `anthropic` SDK: a plain test, a
-parametrized test, a refused refund and a streamed run.
+The `pytest-retake` plugin gives each pytest test its own take. When you run pytest
+through Retake, the plugin tells Retake which test is running and whether it passed.
+Retake then saves each test's requests and responses in a separate take file.
 
-In your own project, `pip install pytest-retake` installs the plugin and the `retake`
-command (see [Installation](installation.md)); then wrap your usual pytest command, e.g.
-`retake replay -- pytest tests/`.
+## Use it in your project
 
-To try the example, record it (real, billed API calls) from the root of a clone of the
-repository. `uv run --with` installs `anthropic`, `pytest` and the plugin from PyPI into a
-temporary environment; any environment with those three works the same way:
+Install the plugin. It also installs the `retake` command, so you need no Rust toolchain.
+[Installation](installation.md) lists the other ways to install Retake.
+
+```sh
+pip install pytest-retake
+```
+
+Run `retake init` once in your project. It adds the files that Retake leaves behind to
+`.gitignore`, and marks blob files as binary in `.gitattributes`.
+
+Record your tests once, with an API key. These are real API calls, and they are billed:
+
+```sh
+ANTHROPIC_API_KEY=... retake record -- pytest tests/
+```
+
+Then replay them. Replay needs no API key:
+
+```sh
+retake replay -- pytest tests/
+```
+
+Retake keeps the takes in `tests/takes` unless you pass `--takes-dir`. Commit them with
+your tests.
+
+Parallel runs with pytest-xdist, such as `pytest -n 4`, work the same way.
+
+## Try the example
+
+[`examples/pytest_refund`](https://github.com/simdugas/retake/tree/main/examples/pytest_refund)
+is a pytest suite for a Python version of the refund agent. It uses the official
+`anthropic` SDK and has four tests: a plain test, a parametrized test, a refused refund
+and a streamed run.
+
+Run these commands from the root of a clone of the repository. `uv run --with` installs
+`anthropic`, `pytest` and the plugin from PyPI into a temporary environment. Any
+environment with those three packages works the same way.
+
+Record the example. These are real API calls, and they are billed:
 
 ```sh
 ANTHROPIC_API_KEY=... ANTHROPIC_MODEL=claude-haiku-5-5 \
@@ -32,8 +63,9 @@ retake:   test_refund.py/test_refund_half.take: recorded 3 exchange(s)
 retake:   test_refund.py/test_refund_half_streamed.take: recorded 3 exchange(s)
 ```
 
-(The exchange counts depend on what the model does.) Replay it with no key and no
-network, with the same model:
+Your exchange counts may differ, because they depend on what the model does.
+
+Replay the example with the same model. Replay needs no API key and no internet access:
 
 ```sh
 env -u ANTHROPIC_API_KEY ANTHROPIC_MODEL=claude-haiku-5-5 \
@@ -42,35 +74,60 @@ env -u ANTHROPIC_API_KEY ANTHROPIC_MODEL=claude-haiku-5-5 \
   pytest examples/pytest_refund
 ```
 
-With the plugin:
+## How takes are named
 
-- Take names follow the pytest node ID, relative to the takes directory:
-  `test_refund.py::test_refund_amount[quarter]` is
-  `test_refund.py/test_refund_amount/case-quarter.take`. IDs with unsafe characters, or
-  too long, get a short hash. `@pytest.mark.retake("some/name")` sets a name explicitly.
-  The full test ID is in the take's header.
-- `@pytest.mark.retake(expect_errors=[...])` records the listed errors as they are
-  instead of refusing or dropping them: statuses such as `429`, and error types of
-  `error` events in a stream such as `"overloaded_error"` (see
-  [Errors while recording](recording-errors.md)).
-- A test that fails while recording leaves its previous take in place; the new
-  recording is discarded. `--keep-failed` keeps it, marked `"outcome":"failed"` in the
-  footer, and replay refuses such a take unless `--allow-failed` is given.
-- A test that passes without making any request while recording has its previous take
-  removed (it would fail replay as unused); the summary lists it as removed.
-- A skipped test (`skip`, `skipif`, `importorskip`, or a skip in the middle of the test)
-  never loses its take: while recording, whatever it recorded is discarded and its
-  previous take kept; on replay, its take is not checked for unused exchanges.
-- On replay, a test that leaves recorded exchanges unused fails (it made fewer calls
-  than were recorded), as does a test with no take.
-- Requests made outside a test (session- or module-scoped fixtures, imports) go to
-  `_session.take`, which every recording run that makes such requests replaces. A run
-  that makes none, such as `pytest -k` selecting no test that uses a session fixture,
-  keeps it; delete it by hand once nothing uses it. Tests that use IDs from it are
-  re-recorded together; see [below](session-dependents.md).
-- Without Retake (`RETAKE_URL` unset) the plugin does nothing and warns once;
-  `RETAKE_REQUIRED=1` makes that an error, e.g. in CI.
+Each take is named after the test's pytest node ID, relative to the takes directory. For
+example, the take for `test_refund.py::test_refund_amount[quarter]` is
+`test_refund.py/test_refund_amount/case-quarter.take`.
 
-The plugin attaches the test ID by wrapping `httpx2` and `httpx` (which the `anthropic`
-SDK uses); see its [README](https://github.com/simdugas/retake/blob/main/python/pytest-retake/README.md) for how this works and its
-limits.
+If a node ID has characters that can't go in a file name, or is too long, Retake shortens
+the name with a hash. To choose a name yourself, mark the test with
+`@pytest.mark.retake("some/name")`. The take's header always holds the full test ID.
+
+## When recording
+
+- A test that fails keeps its previous take, and Retake discards the new recording. With
+  `--keep-failed`, Retake keeps the new recording and marks it `"outcome":"failed"` in its
+  footer. Replay refuses such a take unless you pass `--allow-failed`.
+- A test that passes without making any request loses its previous take, because replay
+  would fail on the unused exchanges. The summary lists the take as removed.
+- A skipped test never loses its take. This covers `skip`, `skipif`, `importorskip` and a
+  skip in the middle of the test. Retake discards whatever the test recorded and keeps its
+  previous take.
+- Retake refuses or drops error responses, as
+  [Errors while recording](recording-errors.md) explains. To record some errors as they
+  are, list them with `@pytest.mark.retake(expect_errors=[...])`. You can list HTTP
+  statuses such as `429`, and the types of `error` events in a stream, such as
+  `"overloaded_error"`.
+
+## When replaying
+
+- A test fails if it leaves recorded exchanges unused, which means it made fewer calls
+  than were recorded.
+- A test with no take fails.
+- Retake doesn't check a skipped test's take for unused exchanges.
+
+## Requests outside tests
+
+Requests made outside a test go to `_session.take`. These include requests made in
+session- or module-scoped fixtures and at import.
+
+Every recording run that makes such requests replaces `_session.take`. A run that makes
+none keeps the file. For example, `pytest -k` might select no test that uses a session
+fixture. Delete `_session.take` by hand once no test uses it.
+
+Some tests send an ID that came from `_session.take`, such as the ID of a file uploaded in
+a fixture. A run that records a new `_session.take` must re-record those tests too. See
+[Session IDs and dependent takes](session-dependents.md).
+
+## Running pytest without Retake
+
+If you run pytest without Retake, `RETAKE_URL` is not set. The plugin then does nothing
+and warns once. To make this an error, for example in CI, set `RETAKE_REQUIRED=1`.
+
+## How the plugin tells tests apart
+
+The plugin adds the test ID to each request by wrapping `httpx2` and `httpx`, the HTTP
+libraries that the `anthropic` SDK uses. Its
+[README](https://github.com/simdugas/retake/blob/main/python/pytest-retake/README.md)
+explains how this works and its limits.

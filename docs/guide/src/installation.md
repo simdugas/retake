@@ -1,8 +1,7 @@
 # Installation
 
-Retake is one binary, `retake`. It runs on macOS (Apple Silicon and Intel) and Linux
-(x86_64 and arm64). Windows is not supported yet: forwarding signals to the wrapped
-command uses Unix calls.
+Retake is a single `retake` binary that runs on macOS, and Linux. Windows is not yet
+supported.
 
 ## From crates.io
 
@@ -76,19 +75,6 @@ alone. Add the folder to your `PATH` yourself:
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/simdugas/retake/releases/latest/download/retake-installer.sh | RETAKE_NO_MODIFY_PATH=1 sh
 export PATH="$HOME/.local/bin:$PATH"   # in your shell profile
 ```
-
-### If you installed Retake 0.2.2 or earlier with the installer
-
-Up to Retake 0.2.2, the installer put `retake` in `~/.cargo/bin`. Installing again puts
-a new copy in `~/.local/bin` but leaves the old one where it was. If `~/.cargo/bin` comes
-first on your `PATH`, your shell keeps running the old copy; the installer warns that
-`retake` is "shadowed" when this happens. Delete the old copy so the new one runs:
-
-```sh
-rm ~/.cargo/bin/retake
-```
-
-If that copy came from `cargo install` instead, remove it with `cargo uninstall retake`.
 
 ## Homebrew
 

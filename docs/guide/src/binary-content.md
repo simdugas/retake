@@ -1,54 +1,88 @@
 # Binary content
 
-## Content Retake cannot scan
+Retake can only redact secrets in text. It can't look inside an image, a PDF or an audio
+file, so it never writes such content to a take unless you allow it. This page explains
+what Retake does with binary content, compressed responses and file uploads.
 
-Binary media types (`image/*`, `audio/*`, `video/*`, `font/*`,
-`application/octet-stream`, `application/pdf`, `application/zip`, …), bodies that are
-not valid UTF-8, and bodies compressed with an encoding Retake cannot decode are
-withheld:
+## Content Retake can't scan
 
-- **Requests**: the body is stored as
-  `{"withheld":"sha256:…","bytes":48213,"media_type":"image/png"}` (key
-  `body_withheld`). Inside a JSON body, base64 blocks
-  (`{"type":"base64","media_type":…,"data":…}`, e.g. images and PDFs in messages) are
-  parts of their own: an unscannable block's `data` is replaced by `"withheld":"sha256:…"`
-  and `"bytes"`, the hash and size of the decoded content. Replay withholds the incoming
-  request the same way and matches on the hash, so a test that sends the same image
-  still replays. Nothing but the hash, size and media type reaches the disk.
-- **Responses**: the body is withheld. Replaying that exchange answers `502` with error
-  type `retake_withheld`, and the run fails (exit 1) as for an unmatched request; the
-  replay summary counts it as withheld (with a test-runner plugin, the test that made the
-  request fails). Replay never serves stand-in content for a withheld body. A JSON
-  response with an unscannable base64 block is withheld whole. In a streamed response,
-  such a block is withheld in its `event` record (hash and size only) and the whole
-  stream is withheld on replay; the client still gets every event as it arrives while
-  recording.
-- **`--allow-unscanned <media types>`** (`RETAKE_ALLOW_UNSCANNED`), e.g.
-  `--allow-unscanned 'image/*,application/pdf'`, stores matching content without
-  scanning it, in blob files (see [Blobs](#blobs)), in streamed events too. The take's
-  header lists the media ranges, and its footer lists every part stored unscanned
-  (`unscanned`: exchange, `request`, `response` or `event`, JSON Pointer, media type,
-  size, blob hash), so reviewers can see it.
+Retake withholds three kinds of content:
+
+- binary media types, such as `image/*`, `audio/*`, `video/*`, `font/*`,
+  `application/octet-stream`, `application/pdf` and `application/zip`
+- bodies that aren't valid UTF-8
+- bodies compressed with an encoding Retake can't decode
+
+### Withheld requests
+
+Retake stores a withheld request body as its hash, size and media type, under the key
+`body_withheld`:
+
+```json
+{"withheld":"sha256:…","bytes":48213,"media_type":"image/png"}
+```
+
+A JSON body can hold base64 blocks, such as images and PDFs in messages. A base64 block
+looks like `{"type":"base64","media_type":…,"data":…}`. Retake treats each block as a part
+of its own. If it can't scan a block, it replaces the block's `data` with `"withheld"` and
+`"bytes"`, the hash and size of the decoded content.
+
+On replay, Retake withholds the incoming request the same way and matches on the hash. So
+a test that sends the same image still replays. Only the hash, size and media type reach
+the disk.
+
+### Withheld responses
+
+Retake withholds the whole response body. A JSON response with a base64 block that Retake
+can't scan is withheld whole too.
+
+On replay, Retake answers that exchange with a `502` of type `retake_withheld`, and the
+run fails with exit code 1, as for an unmatched request. The replay summary counts the
+exchange as withheld. With a test-runner plugin, the test that made the request fails.
+Retake never serves made-up content in place of a withheld body.
+
+In a streamed response, Retake withholds such a block in its `event` record, keeping only
+the hash and size, and withholds the whole stream on replay. While recording, your command
+still gets every event as it arrives.
+
+### Storing it anyway
+
+`--allow-unscanned <media types>`, or the `RETAKE_ALLOW_UNSCANNED` environment variable,
+stores content of those media types without scanning it, in streamed events too. For
+example:
+
+```sh
+retake record --allow-unscanned 'image/*,application/pdf' -- pytest
+```
+
+Retake stores this content in blob files. See [Blobs](#blobs).
+
+So that reviewers can see what was stored unscanned, the take's header lists the media
+ranges you allowed. Its footer lists every part stored unscanned in `unscanned`, with its
+exchange, whether it was in the `request`, the `response` or an `event`, its JSON Pointer,
+media type, size and blob hash.
 
 ## Text inside base64
 
-Base64 blocks whose media type is text-like (`text/*`, `application/json`,
-`application/xml`, and `+json` / `+xml` types) are decoded, redacted like any other text
-and stored readable, with `text` in place of `data`:
+Retake decodes base64 blocks whose media type is text, such as `text/*`,
+`application/json`, `application/xml`, and types ending in `+json` or `+xml`. It redacts
+the text like any other text and stores it readable, with `text` in place of `data`:
 
 ```json
 {"type": "base64", "media_type": "text/plain", "text": "deploy token: <redacted:github-token:1>\n"}
 ```
 
-Replay re-encodes them as base64, so the client sees the wire format it was sent; on the
-request side they are compared decoded, so normalization rules and redaction apply to
-the text. A payload that does not decode as UTF-8 stays unscannable. Images and PDFs are
-never decoded to scan them: they stay hash-only unless opted in.
+On replay, Retake encodes the text as base64 again, so your command gets the same format
+it was sent. In requests, Retake compares the decoded text, so normalization rules and
+redaction apply to it.
+
+A payload that doesn't decode as UTF-8 stays unscannable. Retake never decodes images or
+PDFs to scan them. They stay hash-only unless you allow them with `--allow-unscanned`.
 
 ## Blobs
 
-Content stored with `--allow-unscanned` goes to one content-addressed directory at the
-root of the takes directory, shared by every take:
+Retake puts content stored with `--allow-unscanned` in one directory, `_blobs/`, at the
+root of the takes directory. Every take shares it:
 
 ```text
 tests/takes/
@@ -59,26 +93,32 @@ tests/takes/
   tests/test_agent.py/test_screenshot.take
 ```
 
-Each file holds the decoded content, named by its SHA-256 and an extension from its
-media type (`bin` when unknown), so a reviewer can open it. The take refers to it by
-hash, as a whole body (`body_blob`) or in place of a base64 block's `data`:
+Each file holds the decoded content. Its name is its SHA-256 hash plus an extension from
+its media type, or `bin` if the type is unknown, so a reviewer can open it. A take refers
+to a blob by its hash, either as a whole body, under `body_blob`, or in place of a base64
+block's `data`:
 
 ```json
 {"type": "base64", "media_type": "image/png", "blob": "sha256:3f1c…9a2e", "bytes": 48213}
 ```
 
-An image re-sent on every turn of a conversation, or by several tests, is stored once.
-Blobs are written before the record that refers to them. When a take is loaded, every
-blob it refers to must exist and match its hash; otherwise replay refuses the take (exit
-2), naming the missing or changed blob, and `retake check` reports it. `retake clean`
-removes blobs no take refers to, but none while a take is a symbolic link, which it does
-not read.
+Retake stores each blob once, even if a conversation sends the same image on every turn or
+several tests send it.
 
-`_blobs/` must be a real directory: Retake refuses one that is a symbolic link.
+Retake writes a blob before the record that refers to it. When Retake loads a take, every
+blob the take refers to must exist and match its hash. Otherwise replay refuses the take
+with exit code 2 and names the missing or changed blob, and `retake check` reports it.
 
-Commit `_blobs/` with the takes. Git diffs of binary files are not useful, so mark them
-binary (`retake init` adds the first line below), and consider Git LFS for large ones, e.g.
-in `.gitattributes`:
+`retake clean` removes blobs that no take refers to. If any take is a symbolic link, it
+removes no blobs, because it doesn't read linked takes.
+
+`_blobs/` must be a real directory. Retake refuses a `_blobs/` that is a symbolic link.
+
+### Committing blobs
+
+Commit `_blobs/` with the takes. Git diffs of binary files aren't useful, so mark the
+blobs as binary in `.gitattributes`. `retake init` adds the first line below. For large
+blobs, consider Git LFS:
 
 ```text
 tests/takes/_blobs/** binary
@@ -88,18 +128,24 @@ tests/takes/_blobs/** filter=lfs diff=lfs merge=lfs -text
 
 ## Compressed responses
 
-Retake asks the provider for uncompressed bodies (`accept-encoding: identity`). A
-response compressed anyway with gzip, br or zstd, streamed or not, is decoded while
-recording (a stream before its events are parsed), then classified, redacted and stored
-like any other: a compressed `401` refuses the recording as an uncompressed one does.
-The client receives it decoded, and replay serves it uncompressed without
-`content-encoding`. Other encodings are passed through and withheld.
+Retake asks the provider for uncompressed bodies, with `accept-encoding: identity`. If a
+response is compressed anyway with gzip, br or zstd, Retake decodes it while recording.
+This works for streamed responses too: Retake decodes a stream before it parses the
+events.
+
+Retake then treats the decoded response like any other. It classifies errors, redacts
+secrets and stores the response. So a compressed `401` refuses the recording, just as an
+uncompressed one does.
+
+Your command receives the decoded response. On replay, Retake serves it uncompressed,
+without a `content-encoding` header. Retake passes other encodings through and withholds
+them.
 
 ## Uploads
 
-`multipart/form-data` requests (e.g. the Files API) are parsed and stored part by part
-under `body_multipart`, without the boundary, which is random on every run; the stored
-`content-type` is `multipart/form-data`:
+Retake parses `multipart/form-data` requests, such as uploads to the Files API, and stores
+them part by part under `body_multipart`. It leaves out the boundary, which is random on
+every run, and stores the `content-type` as plain `multipart/form-data`:
 
 ```json
 "body_multipart": [
@@ -108,11 +154,14 @@ under `body_multipart`, without the boundary, which is random on every run; the 
 ]
 ```
 
-Text fields (no filename, or a text-like media type) are stored as redacted text; field
-names and filenames are redacted too. Other parts are binary parts: hash-only, or blobs
-with `--allow-unscanned`. For matching, the parts compare as the JSON document
-`{"multipart": [...]}`, so a new boundary still matches, and rules can select parts with
-`all` or raw paths such as `/multipart/0/text`. The file ID an upload returns is ordinary
-JSON in the response: when a session fixture uploads a file that tests refer to, those
-tests depend on `_session.take` like any other ID (see
-[Session IDs and dependent takes](session-dependents.md)).
+A part with no filename, or with a text media type, is a text field. Retake redacts text
+fields and stores them as text. It redacts field names and filenames too. Every other
+part is binary, so Retake stores only its hash, or a blob with `--allow-unscanned`.
+
+For matching, Retake compares the parts as the JSON document `{"multipart": [...]}`. So a
+new boundary still matches, and rules can select parts with `all` or with raw paths such
+as `/multipart/0/text`.
+
+An upload returns a file ID in an ordinary JSON response. If a session fixture uploads a
+file that tests then refer to, those tests depend on `_session.take`, as with any other
+ID. See [Session IDs and dependent takes](session-dependents.md).
