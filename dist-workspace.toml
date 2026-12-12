@@ -13,7 +13,7 @@ targets = [
     "x86_64-unknown-linux-musl",
     "aarch64-unknown-linux-musl",
 ]
-install-path = "CARGO_HOME"
+install-path = ["$XDG_BIN_HOME/", "$XDG_DATA_HOME/../bin", "~/.local/bin"]
 install-updater = false
 formula = "retake"
 # .github/workflows/release.yml is written by hand (pinned actions, OIDC publishing to
