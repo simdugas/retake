@@ -31,8 +31,64 @@ platform, with checksums, and a shell installer:
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/simdugas/retake/releases/latest/download/retake-installer.sh | sh
 ```
 
-The installer puts `retake` in `$CARGO_HOME/bin` (`~/.cargo/bin`). The Linux binaries are
-statically linked (musl) and run on any distribution.
+The Linux binaries are statically linked (musl) and run on any distribution.
+
+### Where the installer puts `retake`
+
+The installer puts `retake` in `~/.local/bin`. If you set `XDG_BIN_HOME`, it uses that
+folder instead; if you set `XDG_DATA_HOME` but not `XDG_BIN_HOME`, it uses
+`$XDG_DATA_HOME/../bin`.
+
+To make `retake` run from any folder, the installer adds that folder to your `PATH`. It
+writes a small script, `~/.config/retake/env.sh` (and `env.fish` for fish), and adds a
+line that runs it to `~/.profile`, `~/.zshrc`, and to `~/.bashrc`, `~/.bash_profile` and
+`~/.bash_login` if they exist. For fish, it adds `~/.config/fish/conf.d/retake.env.fish`.
+If the folder is already on your `PATH`, it changes none of these files.
+
+Open a new terminal afterwards, or run the `source` command the installer prints, so your
+shell finds `retake`.
+
+### Choosing another folder
+
+The installer reads three environment variables. Set them for the `sh` that runs it, as in
+the examples.
+
+`RETAKE_INSTALL_DIR` installs `retake` straight into the folder you name (not into a `bin`
+folder inside it), and adds that folder to your `PATH` as above:
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/simdugas/retake/releases/latest/download/retake-installer.sh | RETAKE_INSTALL_DIR="$HOME/bin" sh
+```
+
+`RETAKE_UNMANAGED_INSTALL` also installs `retake` straight into the folder you name, but
+changes no shell profile and writes nothing else. Use it in CI and containers, where you
+set `PATH` yourself. In GitHub Actions, for example:
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/simdugas/retake/releases/latest/download/retake-installer.sh | RETAKE_UNMANAGED_INSTALL="$HOME/retake-bin" sh
+echo "$HOME/retake-bin" >> "$GITHUB_PATH"
+```
+
+`RETAKE_NO_MODIFY_PATH=1` installs to the usual folder but leaves your shell profiles
+alone. Add the folder to your `PATH` yourself:
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/simdugas/retake/releases/latest/download/retake-installer.sh | RETAKE_NO_MODIFY_PATH=1 sh
+export PATH="$HOME/.local/bin:$PATH"   # in your shell profile
+```
+
+### If you installed Retake 0.2.2 or earlier with the installer
+
+Up to Retake 0.2.2, the installer put `retake` in `~/.cargo/bin`. Installing again puts
+a new copy in `~/.local/bin` but leaves the old one where it was. If `~/.cargo/bin` comes
+first on your `PATH`, your shell keeps running the old copy; the installer warns that
+`retake` is "shadowed" when this happens. Delete the old copy so the new one runs:
+
+```sh
+rm ~/.cargo/bin/retake
+```
+
+If that copy came from `cargo install` instead, remove it with `cargo uninstall retake`.
 
 ## Homebrew
 
