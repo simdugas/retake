@@ -1,10 +1,12 @@
 # Reading a take: `retake show`
 
-A take is JSON Lines, readable but long: every request repeats the whole conversation,
-and a streamed reply is spread over dozens of event records. `retake show` prints a take
-as the conversation it recorded. Like `retake check` and `retake ls`, it only reads files:
-it calls no API, needs no key, and shows redacted values as they were recorded. It does not
-follow symbolic links inside the takes directory, and warns about linked directories.
+A take is JSON Lines, which you can read but is long. Every request repeats the whole
+conversation, and a streamed reply is spread over dozens of event records. `retake show`
+prints a take as the conversation it recorded.
+
+Like `retake check` and `retake ls`, `retake show` only reads files. It calls no API,
+needs no API key, and shows redacted values as they were recorded. It doesn't follow
+symbolic links inside the takes directory, and warns about linked directories.
 
 ```text
 $ retake show --takes-dir examples/pytest_refund/takes test_refund.py::test_refund_half_streamed
@@ -32,73 +34,98 @@ test_refund.py/test_refund_half_streamed.take
 
 ## Which takes
 
-Each argument names takes in one of three ways, tried in this order:
+Each argument names takes in one of three ways. Retake tries them in this order:
 
-- a take file's path, such as `tests/takes/test_refund.py/test_refund_half.take`;
-- a path relative to the takes directory, with or without `.take`, as `retake ls --json`
-  prints it: `test_refund.py/test_refund_half`;
-- a test ID, as `retake ls` prints it: `test_refund.py::test_refund_half`. `_main` and
-  `_session` name the shared takes.
+1. A take file's path, such as `tests/takes/test_refund.py/test_refund_half.take`.
+2. A path relative to the takes directory, with or without `.take`, as `retake ls --json`
+   prints it. For example, `test_refund.py/test_refund_half`.
+3. A test ID, as `retake ls` prints it. For example, `test_refund.py::test_refund_half`.
+   `_main` and `_session` name the shared takes.
 
-Without arguments, it shows every take in the takes directory, in the order `retake ls`
-lists them. The takes directory is `--takes-dir`, as for the other commands.
+Without arguments, `retake show` shows every take in the takes directory, in the order
+`retake ls` lists them. As for the other commands, `--takes-dir` sets the takes
+directory.
 
 ## What it shows
 
-For the take: its test ID, when and by which Retake it was recorded, how the recording
-ended (`passed`, `failed`, `exit N`, `run unfinished` or `incomplete`), whether it is
-stale (see [Stale takes](checking-takes.md#stale-takes)), the models, the exchange count,
-the media types allowed with `--allow-unscanned`, the server-side resources it created or
-deleted (see [Server-side resources](resources.md)), and its link to `_session.take`: the
-session IDs a test take uses, or which test takes use the IDs of `_session.take` (see
-[Session IDs and dependent takes](session-dependents.md)).
+For the take itself, `retake show` shows:
 
-For each exchange, numbered as in the take file:
+- its test ID
+- when it was recorded, and by which version of Retake
+- how the recording ended: `passed`, `failed`, `exit N`, `run unfinished` or
+  `incomplete`
+- whether it is [stale](checking-takes.md#stale-takes)
+- the models and the number of exchanges
+- the media types allowed with `--allow-unscanned`
+- the [server-side resources](resources.md) it created or deleted
+- its link to `_session.take`: the session IDs a test take uses, or which test takes use
+  the IDs in `_session.take`. See
+  [Session IDs and dependent takes](session-dependents.md).
 
-- the method, path and status, the requested model (and the serving one when it
-  differs), the `request-id` and the `anthropic-version` sent;
-- for a Messages API request, the system prompt, the tool names and the new turn: the
-  messages after the last assistant turn that the request answers. The earlier messages
-  repeat what the previous exchanges showed;
-- the reply: its text, tool calls (name and input as compact JSON), tool results,
-  thinking, the stop reason, and token usage. An API error shows its type, its message,
-  and how recording classifies it by its status and error type (see
-  [Errors while recording](recording-errors.md)): `an account error`, `a transient
-  error`, or `a request error, kept`, noting the status's own class when the error type
-  made it stricter;
-- for a stream, the reply assembled from its events, the number of events, and how the
-  stream ended: `complete`, `upstream_error` (the provider connection failed; an `error`
-  event the provider sent is shown, with how recording classifies its type),
-  `client_closed`, or `unfinished` (still in flight when the recording stopped);
-- exchanges that replay skips: those dropped for a successful retry, streams that never
-  ended, and a request without a response;
-- other bodies as compact JSON or text. Images, documents, and files stored in a blob or
-  withheld are shown by media type, size, and blob file (or hash), never their content.
-  A blob file that is missing is marked so.
+For each exchange, numbered as in the take file, it shows:
 
-The time a request took is not recorded for non-streamed responses, so only streams
-show it: the offset of the stream's end.
+- The method, path and status, and the requested model. It also shows the serving model
+  if that differs, the `request-id` and the `anthropic-version` sent.
+- For a Messages API request, the system prompt, the tool names and the new turn. The new
+  turn is the messages after the last assistant turn, which the request answers. The
+  earlier messages repeat what the previous exchanges showed.
+- The reply: its text, tool calls with their name and input as compact JSON, tool
+  results, thinking, the stop reason and token usage.
+- For an API error, its type, its message, and how recording classifies it by its status
+  and error type: `an account error`, `a transient error` or `a request error, kept`. If
+  the error type made the class stricter, it also notes the status's own class. See
+  [Errors while recording](recording-errors.md).
+- For a stream, the reply assembled from its events, the number of events, and how the
+  stream ended: `complete`, `upstream_error`, `client_closed`, or `unfinished` if it was
+  still running when the recording stopped. With `upstream_error`, the connection to the
+  provider failed. If the provider sent an `error` event, `retake show` shows it with how
+  recording classifies its type.
+- Exchanges that replay skips: those dropped because a retry succeeded, streams that
+  never ended, and a request without a response.
+- Other bodies, as compact JSON or text. Images, documents and files stored in a blob or
+  withheld are shown by media type, size, and blob file or hash, never their content. A
+  missing blob file is marked as missing.
+
+Retake doesn't record how long a request took when the response isn't streamed. So only
+streams show a time, which is when the stream ended.
 
 ## Options
 
-Long parts are cut, each with a note saying what was left out: the system prompt after
-its first line, the earlier messages of each request, thinking, text after 20 lines
-(tool results after 6), and JSON after 200 characters. `--full` cuts nothing.
+`retake show` shortens long parts, and adds a note to each saying what it left out:
 
-`--exchange N` shows only exchange `N` of each take; a take without one exits 1.
+- the system prompt after its first line
+- the earlier messages of each request
+- thinking
+- text after 20 lines, or tool results after 6
+- JSON after 200 characters
 
-Output is coloured when it goes to a terminal, unless the `NO_COLOR` environment variable
-is set to a non-empty value. Control characters in the take (such as the escape
-sequences that set a terminal's title or clear its screen) are shown escaped, as `\x1b`,
-so a take cannot send them to the terminal; invisible characters that reorder or hide
-text (such as the right-to-left override) are shown as `\u{202e}`. Newline and tab are
-kept only in text shown over several lines, such as messages; a test ID, model or path
-always stays on its line. Other commands (`check`, `reap`, `replay`) escape what they
-quote from a take the same way. There is no `--json`:
-the take is already JSON, described by [its schema](schemas.md), and tools such as `jq`
-read it directly.
+`--full` shortens nothing.
 
-A take that cannot be read or does not parse is reported on stderr with the line and the
-reason, the other takes are still shown, and `retake show` exits 1; so does an argument
-that names no take. A missing takes directory exits 2. `retake check` says more about a
-take that does not parse.
+`--exchange N` shows only exchange `N` of each take. A take without that exchange makes
+`retake show` exit with code 1.
+
+### Colour and escaping
+
+Output is in colour when it goes to a terminal, unless the `NO_COLOR` environment
+variable is set to a non-empty value.
+
+`retake show` escapes control characters in the take, so a take can't send them to your
+terminal. For example, an escape sequence that sets a terminal's title or clears its
+screen is shown as `\x1b`. Invisible characters that reorder or hide text, such as the
+right-to-left override, are shown as `\u{202e}`.
+
+Newlines and tabs are kept only in text shown over several lines, such as messages. A
+test ID, model or path always stays on one line. The other commands that quote from a
+take, such as `check`, `reap` and `replay`, escape it the same way.
+
+### No JSON output
+
+`retake show` has no `--json` option. The take is already JSON, described by
+[its schema](schemas.md), and tools such as `jq` read it directly.
+
+## Errors
+
+If a take can't be read or doesn't parse, `retake show` reports it on stderr with the line
+and the reason. It still shows the other takes, then exits with code 1. An argument that
+names no take also makes it exit with code 1. A missing takes directory exits with code
+2. `retake check` says more about a take that doesn't parse.

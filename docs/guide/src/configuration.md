@@ -1,11 +1,14 @@
 # `retake.toml` reference
 
-Retake reads `retake.toml` from the current directory, or the file given by
-`--config FILE` / `RETAKE_CONFIG`. Every key is optional; unknown keys are an error, and
-a file that does not load stops the run before the command starts (exit 2). The file has
-no version key. Its JSON Schema is
-[`retake-toml.schema.json`](https://simdugas.github.io/retake/schema/retake-toml.schema.json);
-see [Editor support](schemas.md#editor-support-for-retaketoml).
+Retake reads `retake.toml` from the current directory. To use another file, pass
+`--config FILE` or set `RETAKE_CONFIG`.
+
+Every key is optional, and an unknown key is an error. If the file doesn't load, the run
+stops with exit code 2 before your command starts. The file has no version key.
+
+The file's JSON Schema is
+[`retake-toml.schema.json`](https://simdugas.github.io/retake/schema/retake-toml.schema.json).
+See [Editor support](schemas.md#editor-support-for-retaketoml).
 
 | Table | What it sets | Details |
 |---|---|---|
@@ -48,9 +51,13 @@ replace = "DATE"                     # becomes <DATE_1>, <DATE_2>, ...
 tests   = ["tests/agent/test_booking.py::*"]   # optional
 ```
 
-Changing `[match]` affects every existing take at its next replay, since rules run at
-replay time. Changing `[redact]` affects new recordings, and `retake check` re-scans
-committed takes with the current patterns.
+## When changes take effect
 
-Command-line options and their environment variables are listed in the
-[CLI reference](cli.md).
+Normalization rules run at replay time, so a change to `[match]` affects every existing
+take the next time it is replayed.
+
+A change to `[redact]` affects new recordings. `retake check` also scans committed takes
+again with the current patterns.
+
+The [CLI reference](cli.md) lists the command-line options and their environment
+variables.
