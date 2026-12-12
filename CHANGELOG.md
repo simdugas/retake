@@ -8,6 +8,23 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-12
+
+### Changed
+
+- The shell installer now puts `retake` in `~/.local/bin`, not `~/.cargo/bin`. If you set
+  `XDG_BIN_HOME`, it uses that folder instead. It adds the folder to your `PATH`.
+- `RETAKE_INSTALL_DIR` now names the folder `retake` goes in. Before, the installer put
+  `retake` in a `bin` folder inside it.
+- If you used the shell installer before, delete the old copy, which your shell may still
+  run first: `rm ~/.cargo/bin/retake`. The installer warns that `retake` is "shadowed"
+  while it is there.
+- The [user guide](https://simdugas.github.io/retake/) is rewritten to be easier to read.
+  Retake behaves the same.
+
+Nothing else changed: `cargo install retake`, `pip install pytest-retake` and the Homebrew
+formula work as before.
+
 ## [0.2.2] - 2026-12-10
 
 ### Security
@@ -338,7 +355,8 @@ The first release.
   `https://simdugas.github.io/retake/`, where the JSON Schemas' `$id`s point
   (`https://simdugas.github.io/retake/schema/`).
 
-[Unreleased]: https://github.com/simdugas/retake/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/simdugas/retake/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/simdugas/retake/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/simdugas/retake/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/simdugas/retake/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/simdugas/retake/compare/v0.1.0...v0.2.0
