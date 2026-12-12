@@ -93,8 +93,39 @@ If that copy came from `cargo install` instead, remove it with `cargo uninstall 
 ## Homebrew
 
 Each GitHub Release has a Homebrew formula, `retake.rb`, among its files. There is no
-Homebrew tap yet, so `brew install retake` does not find it; you can add the formula to a
-tap of your own (`brew tap-new`), or use the shell installer above.
+Homebrew tap yet, so `brew install retake` does not find it. You can put the formula in a
+tap of your own: a folder on your machine that Homebrew reads formulae from. Replace
+`you/local` with any name of the form `<user>/<name>`:
+
+```sh
+brew tap-new --no-git you/local
+curl --proto '=https' --tlsv1.2 -fsSL -o "$(brew --repository you/local)/Formula/retake.rb" \
+  https://github.com/simdugas/retake/releases/latest/download/retake.rb
+brew install you/local/retake
+retake --version
+```
+
+Homebrew may say that it trusted the formula `you/local/retake`; that is expected for a
+tap you made.
+
+The formula names one version of Retake, so `brew upgrade` finds nothing new until you
+download the formula again. To upgrade to the latest release:
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL -o "$(brew --repository you/local)/Formula/retake.rb" \
+  https://github.com/simdugas/retake/releases/latest/download/retake.rb
+brew upgrade you/local/retake
+```
+
+To remove Retake and the tap:
+
+```sh
+brew uninstall --force you/local/retake
+brew untap you/local
+```
+
+`--force` removes every version Homebrew has kept, not just the newest. Without it,
+`brew untap` refuses while an older version is still installed.
 
 ## From source
 
