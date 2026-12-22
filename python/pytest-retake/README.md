@@ -10,6 +10,9 @@ retake record -- pytest tests/     # real API, writes tests/takes/<test path>.ta
 retake replay -- pytest tests/     # no network, no API key
 ```
 
+Retake points `ANTHROPIC_BASE_URL` and `OPENAI_BASE_URL` at its proxy, so the official
+`anthropic` and `openai` SDKs need no changes.
+
 Without Retake (`RETAKE_URL` unset) the plugin does nothing and warns once. Set
 `RETAKE_REQUIRED=1` (e.g. in CI) to make that an error, so a misconfigured job cannot run
 live, paid tests.

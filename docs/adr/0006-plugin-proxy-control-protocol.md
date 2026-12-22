@@ -23,7 +23,8 @@ authenticated.
 
 1. **HTTP on the same port as provider traffic, under `/_retake/v1/`.** Provider routes
    live under prefixes Retake owns (`/anthropic/...`, `/openai/...`), so the root namespace
-   is Retake's and cannot collide. The version in the path lets the proxy serve several
+   is Retake's and cannot collide. A provider whose SDKs put a path in their base URL
+   keeps it after the prefix: OpenAI's is `/openai/v1` (decision log row OA3). The version in the path lets the proxy serve several
    protocol versions side by side.
 2. **`retake` passes the proxy's base URL and a per-run token to the child process** through
    environment variables (`RETAKE_URL`, `RETAKE_TOKEN`).
@@ -101,7 +102,8 @@ authenticated.
     in-flight timeout plus a margin. If it expires, **the test fails**.
 14. **Late requests** (a request for a test that has already ended) are **rejected in both
     record and replay mode** with a provider-style `400` error of type
-    `retake_test_finished`.
+    `retake_test_finished`, shaped like that provider's own errors (decision log
+    row OA8).
     - `400` is used because SDKs automatically retry `408`, `409`, `429` and `5xx`.
     - Each rejection is listed in the run summary with its test ID and request path.
     - `--fail-on-late-requests` (or a `retake.toml` setting) makes them fail the run.

@@ -2,15 +2,16 @@
 //! matcher, error classification and the commands never name a provider themselves.
 //!
 //! Each provider's spec and the functions it points to live in one submodule
-//! ([`anthropic`]); adding a provider is a new submodule and a new arm in
+//! ([`anthropic`], [`openai`]); adding a provider is a new submodule and a new arm in
 //! [`Provider::spec`].
 
 use crate::errors::ErrorClass;
 use crate::exchange::Provider;
-use crate::matcher::select::Regions;
+use crate::matcher::select::{Region, Regions};
 use serde_json::Value;
 
 pub mod anthropic;
+pub mod openai;
 
 /// Everything Retake needs to know about one provider's API.
 #[derive(Debug)]
@@ -26,8 +27,14 @@ pub struct ProviderSpec {
     /// The environment variable SDKs read their API key from. Replay sets it to
     /// [`crate::app::REPLAY_PLACEHOLDER_KEY`] when it is unset.
     pub api_key_env: &'static str,
-    /// Where `retake record` sends requests when nothing else is configured.
+    /// Where `retake record` sends requests when nothing else is configured, in the form
+    /// SDKs take it: ending in [`base_path`](Self::base_path).
     pub default_url: &'static str,
+    /// The path SDK base URLs end in, which request paths start with: `""` for
+    /// Anthropic, `"/v1"` for OpenAI. The proxy's base URL for the provider ends in it, and
+    /// a record destination must end in it; it is stripped from the destination, so a
+    /// request's stored path keeps it (`/v1/chat/completions`).
+    pub base_path: &'static str,
     /// Request headers that may be stored in an exchange (ADR 0005 item 2). Auth headers
     /// and cookies are never on this list. `content-encoding` is kept so the take writer
     /// can tell a compressed body, which it withholds (ADR 0005 item 9). `retake.toml`
@@ -44,6 +51,13 @@ pub struct ProviderSpec {
     pub version_headers: &'static [&'static str],
     /// Maps a request body onto the regions rules select (ADR 0008 item 5).
     pub regions: fn(&Value) -> Regions,
+    /// The regions whose strings holding JSON are parsed before comparison (ADR 0008
+    /// item 11).
+    pub embedded_json_regions: &'static [Region],
+    /// The `data` of the event a complete stream ends with, if the provider sends one
+    /// (`[DONE]`). A stream the provider closes without it counts as cut off by the
+    /// provider (ADR 0003 item 4); its recorded outcome is unchanged (ADR 0004).
+    pub stream_terminator: Option<&'static str>,
     /// The class of an error type (ADR 0003 item 4), from
     /// [`stream_error`](Self::stream_error) or [`body_error`](Self::body_error).
     pub error_class: fn(&str) -> ErrorClass,
@@ -59,12 +73,13 @@ pub struct ProviderSpec {
 
 impl Provider {
     /// Every provider, in route-prefix order.
-    pub const ALL: &[Provider] = &[Provider::Anthropic];
+    pub const ALL: &[Provider] = &[Provider::Anthropic, Provider::OpenAi];
 
     /// What Retake knows about this provider.
     pub fn spec(self) -> &'static ProviderSpec {
         match self {
             Provider::Anthropic => &anthropic::SPEC,
+            Provider::OpenAi => &openai::SPEC,
         }
     }
 }

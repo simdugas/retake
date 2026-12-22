@@ -229,7 +229,8 @@ async fn reap(args: &crate::cli::ReapArgs) -> anyhow::Result<i32> {
         anthropic,
         args.record_anthropic_url.as_deref(),
         inherited.as_deref(),
-    );
+    )
+    .map_err(|why| anyhow::anyhow!("{why}"))?;
     let client = crate::reap::Client::new(
         destination,
         crate::reap::Credential::from_env(
@@ -286,19 +287,72 @@ fn take_path(common: &CommonArgs) -> PathBuf {
 /// flag's env var), else the base URL variable (e.g. `ANTHROPIC_BASE_URL`) retake itself
 /// was started with, else the provider's default. Read before the wrapped command gets
 /// its own base URL variable.
+///
+/// The URL is given as SDKs take it, ending in the provider's
+/// [`base_path`](crate::provider::ProviderSpec::base_path) (`/v1` for OpenAI), which is
+/// stripped: request paths carry it. A URL that does not end in it is refused, with the
+/// reason, and without its userinfo.
 pub fn record_destination(
     provider: Provider,
     flag: Option<&str>,
     inherited_base_url: Option<&str>,
-) -> String {
-    [flag, inherited_base_url]
+) -> Result<String, String> {
+    let spec = provider.spec();
+    let url = [flag, inherited_base_url]
         .into_iter()
         .flatten()
         .map(str::trim)
         .find(|url| !url.is_empty())
-        .unwrap_or(provider.spec().default_url)
-        .trim_end_matches('/')
-        .to_owned()
+        .unwrap_or(spec.default_url)
+        .trim_end_matches('/');
+    match url.strip_suffix(spec.base_path) {
+        Some(base) if !base.is_empty() => Ok(base.to_owned()),
+        _ => Err(format!(
+            "{} must end in {}, as a {} SDK's base URL does",
+            crate::redact::policy::without_userinfo(url),
+            spec.base_path,
+            spec.name
+        )),
+    }
+}
+
+/// The destination of each provider for `retake record`. An unusable `--record-*-url`
+/// fails the run; an unusable inherited base URL only fails that provider's requests,
+/// so a stray `OPENAI_BASE_URL` does not stop a recording that never calls OpenAI.
+fn record_upstreams(args: &RecordArgs) -> anyhow::Result<Upstreams> {
+    let mut upstreams = Upstreams::default();
+    for &provider in Provider::ALL {
+        let spec = provider.spec();
+        let flag = args.record_url(provider);
+        let inherited = std::env::var(spec.base_url_env).ok();
+        let destination = record_destination(provider, flag, inherited.as_deref());
+        if let Err(why) = &destination {
+            if flag.is_some() {
+                anyhow::bail!("--record-{}-url: {why}", spec.prefix);
+            }
+            eprintln!(
+                "retake: warning: {}: {why}; {} requests will fail",
+                spec.base_url_env, spec.name
+            );
+        }
+        upstreams.set(provider, destination);
+    }
+    Ok(upstreams)
+}
+
+/// `Anthropic traffic via https://api.anthropic.com, …` for `providers`, with each
+/// destination as an SDK takes it.
+fn traffic_via(policy: &Policy, upstreams: &Upstreams, providers: &[Provider]) -> String {
+    providers
+        .iter()
+        .filter_map(|&p| {
+            let spec = p.spec();
+            let base = upstreams.destination(p)?;
+            let url = policy.printable(&format!("{base}{}", spec.base_path));
+            Some(format!("{} traffic via {url}", spec.name))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn interactive() -> bool {
@@ -308,13 +362,7 @@ fn interactive() -> bool {
 async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
     let backends = &setup.backends;
     let path = take_path(&args.common);
-    let anthropic = Provider::Anthropic;
-    let inherited = std::env::var(anthropic.spec().base_url_env).ok();
-    let destination = record_destination(
-        anthropic,
-        args.record_anthropic_url.as_deref(),
-        inherited.as_deref(),
-    );
+    let upstreams = record_upstreams(&args)?;
     TakesDir::new(&args.common.takes_dir)
         .replaceable(&path)
         .map_err(|e| anyhow::anyhow!("cannot replace {}: {e}", escape::path(&path)))?;
@@ -373,17 +421,21 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
     let state = Arc::new(ProxyState::new(
         Mode::Record {
             client,
-            upstreams: Upstreams {
-                anthropic: destination.clone(),
-            },
+            upstreams: upstreams.clone(),
         },
         Arc::clone(&takes),
         Arc::clone(&setup.policy),
     ));
 
-    let printable_destination = setup.policy.printable(&destination);
-    let name = anthropic.spec().name;
-    eprintln!("retake: Recording {name} traffic via {printable_destination}");
+    let usable: Vec<Provider> = Provider::ALL
+        .iter()
+        .copied()
+        .filter(|&p| upstreams.destination(p).is_some())
+        .collect();
+    eprintln!(
+        "retake: Recording {}",
+        traffic_via(&setup.policy, &upstreams, &usable)
+    );
     let code = match run_command(&state, &args.common.command, &[]).await? {
         child::Exit::Exited(code) => code,
         child::Exit::NotStarted(code) => {
@@ -453,9 +505,13 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
         escape::path(&path)
     };
     let mut summary = format!(
-        "retake: recorded {} exchange(s) to {target} ({name} traffic via {printable_destination})",
+        "retake: recorded {} exchange(s) to {target}",
         Counters::get(&c.recorded),
     );
+    let seen = traffic_via(&setup.policy, &upstreams, &state.providers_seen());
+    if !seen.is_empty() {
+        summary.push_str(&format!(" ({seen})"));
+    }
     for (n, what) in [
         (
             Counters::get(&c.interrupted_streams),
@@ -860,16 +916,45 @@ mod tests {
 
     #[test]
     fn record_destination_precedence() {
-        assert_eq!(record_destination(A, None, None), A.spec().default_url);
-        assert_eq!(record_destination(A, None, Some("")), A.spec().default_url);
+        let ok = |s: &str| Ok(s.to_owned());
+        assert_eq!(
+            record_destination(A, None, None),
+            ok("https://api.anthropic.com")
+        );
+        assert_eq!(
+            record_destination(A, None, Some("")),
+            ok("https://api.anthropic.com")
+        );
         assert_eq!(
             record_destination(A, None, Some("https://gw.example.com/")),
-            "https://gw.example.com"
+            ok("https://gw.example.com")
         );
         assert_eq!(
             record_destination(A, Some("http://flag"), Some("https://gw.example.com")),
-            "http://flag"
+            ok("http://flag")
         );
+    }
+
+    #[test]
+    fn openai_destinations_end_in_v1_which_is_stripped() {
+        let o = Provider::OpenAi;
+        let ok = |s: &str| Ok(s.to_owned());
+        assert_eq!(
+            record_destination(o, None, None),
+            ok("https://api.openai.com")
+        );
+        assert_eq!(
+            record_destination(o, None, Some("http://localhost:11434/v1/")),
+            ok("http://localhost:11434")
+        );
+        assert_eq!(
+            record_destination(o, Some("https://gw.example.com/openai/v1"), None),
+            ok("https://gw.example.com/openai")
+        );
+        let err = record_destination(o, Some("https://user:pw@gw.example.com"), None).unwrap_err();
+        assert!(err.contains("must end in /v1"), "{err}");
+        assert!(!err.contains("pw"), "{err}");
+        assert!(record_destination(o, Some("/v1"), None).is_err());
     }
 
     #[test]

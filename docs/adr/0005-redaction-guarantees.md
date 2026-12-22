@@ -19,7 +19,8 @@ events, and inside tool-call deltas it appears as fragments of escaped JSON.
 2. **Headers are recorded from an allow-list, in both directions.** Only headers named in
    advance are recorded; every other header is dropped. The list is curated per provider
    (e.g. requests: `accept`, `content-type`, `anthropic-version`, `anthropic-beta`;
-   responses: `content-type`, `request-id`, `retry-after`, `location`) and can be extended
+   responses: `content-type`, `request-id`, `retry-after`, `location`; OpenAI's are in
+   decision log row OA9) and can be extended
    in `retake.toml`; user-added headers declare whether they count for matching
    (ADR 0007). Auth headers and cookies are never on the list.
 3. **Every record is redacted before it is appended.** Known key formats and user patterns

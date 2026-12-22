@@ -127,6 +127,7 @@ A take is **stale** in two cases:
 
 - The API version header that a client sends during replay, `anthropic-version`, differs
   from the recorded one. Only replay can tell this, and the request still matches.
+  OpenAI has no such header, so this never applies to OpenAI exchanges.
 - An older Retake recorded it. Before 1.0, that means an older minor version, such as 0.3
   against 0.4. From 1.0 on, it means an older major version.
 

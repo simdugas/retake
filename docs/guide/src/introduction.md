@@ -12,6 +12,8 @@ same answers every time.
 Here is a list of currently supported LLMs:
 
 - Anthropic Messages API
+- OpenAI Chat Completions API. Servers that speak the same protocol may work through
+  `--record-openai-url`, but are not tested. The Responses API is not supported yet.
 
 ## Prior art
 

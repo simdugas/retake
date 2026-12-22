@@ -9,8 +9,16 @@ replays them later.
 2. `retake replay -- <cmd>` runs it through the same proxy, which answers from the take
    and never contacts the LLM API. No API key is needed.
 
-Your script, binary, or test runner must support the `ANTHROPIC_BASE_URL`
-environment variable. This is how your requests get redirected to the proxy.
+Your script, binary, or test runner must support the `ANTHROPIC_BASE_URL` or
+`OPENAI_BASE_URL` environment variable. This is how your requests get redirected to the
+proxy. Retake sets both on every run, so one take can hold calls to both providers.
+
+When recording, Retake sends each provider's requests to its `--record-anthropic-url` or
+`--record-openai-url`, else to the `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL` it was
+started with, else to the provider's own API. An OpenAI URL is given as the SDK takes it,
+ending in `/v1`. When replaying with no API key set, Retake gives your command a
+placeholder `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`, so SDKs that need a key still
+start.
 
 ## Key features
 

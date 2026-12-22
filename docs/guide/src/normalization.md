@@ -21,17 +21,20 @@ different IDs doesn't match.
 ## Selectors
 
 A rule applies to the parts of the request that its `select` names. Selectors work the
-same way for every provider. For the Anthropic Messages API, they mean:
+same way for every provider:
 
-| Selector | Anthropic Messages API |
-|---|---|
-| `system` | the `system` field |
-| `user_messages` | user message content, except `tool_result` blocks |
-| `assistant_messages` | assistant message content, except `tool_use` blocks |
-| `tool_results` | the `content` of `tool_result` blocks |
-| `tool_call_args` | the `input` of `tool_use` blocks |
-| `tool_definitions` | the `tools` array |
-| `all` | the whole body |
+| Selector | Anthropic Messages API | OpenAI Chat Completions API |
+|---|---|---|
+| `system` | the `system` field | `content` of `system` and `developer` messages |
+| `user_messages` | user message content, except `tool_result` blocks | `content` of `user` messages |
+| `assistant_messages` | assistant message content, except `tool_use` blocks | `content` and `refusal` of `assistant` messages |
+| `tool_results` | the `content` of `tool_result` blocks | `content` of `tool` messages |
+| `tool_call_args` | the `input` of `tool_use` blocks | `tool_calls[].function.arguments` |
+| `tool_definitions` | the `tools` array | the `tools` array |
+| `all` | the whole body | the whole body |
+
+The deprecated OpenAI `functions`, `function_call` and `role: "function"` fields have no
+selector; use raw paths for them.
 
 For a field that no selector covers, use a raw path instead. A raw path starts with `/`.
 It is a JSON Pointer in which a `*` segment matches any key or index, such as
@@ -55,8 +58,8 @@ Three structural built-ins are also on by default:
 
 - `crlf` turns CRLF into LF in every string. Retake compares all other whitespace
   exactly.
-- `embedded-json` compares a string in `tool_results` that parses as a JSON object or
-  array as parsed JSON, so key order and whitespace don't matter. Rules then apply to the
+- `embedded-json` compares a string in `tool_results`, or in OpenAI's `tool_call_args`,
+  that parses as a JSON object or array as parsed JSON, so key order and whitespace don't matter. Rules then apply to the
   strings and numbers inside it. Retake also parses JSON inside such JSON, up to 4 strings
   deep and 128 nested arrays and objects in all. It compares anything deeper as text.
 - `unordered-tool-definitions` compares the `tools` array in any order.

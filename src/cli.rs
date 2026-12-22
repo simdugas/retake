@@ -1,6 +1,7 @@
 //! Command-line interface.
 
 use crate::control::MAX_INFLIGHT_TIMEOUT_SECS;
+use crate::exchange::Provider;
 use crate::stream::Pacing;
 use clap::{Args, Parser, Subcommand};
 use std::ffi::OsString;
@@ -222,9 +223,20 @@ pub struct RecordArgs {
     )]
     pub record_anthropic_url: Option<String>,
 
+    #[arg(
+        long,
+        env = "RETAKE_RECORD_OPENAI_URL",
+        value_name = "URL",
+        help = "Where `retake record` sends OpenAI requests, as an SDK's base URL, ending in \
+                /v1. Defaults to your OPENAI_BASE_URL, else https://api.openai.com/v1. Not \
+                used by `retake replay`."
+    )]
+    pub record_openai_url: Option<String>,
+
     /// Keep every error response as recorded. By default account errors (401, 402, 403,
-    /// and the error types `authentication_error`, `permission_error`,
-    /// and `billing_error`, in a stream or in an error body) refuse the recording, and
+    /// the Anthropic error types `authentication_error`, `permission_error` and
+    /// `billing_error`, and OpenAI's `insufficient_quota`, `invalid_api_key` and spend
+    /// and usage limits, in a stream or in an error body) refuse the recording, and
     /// transient errors (429, any 5xx, streams the provider cut off, and other error
     /// types except request errors) are dropped when retried successfully and otherwise
     /// refuse it. Of a status and an error type, the stricter decides.
@@ -256,6 +268,16 @@ pub struct RecordArgs {
         value_delimiter = ','
     )]
     pub allow_unscanned: Vec<String>,
+}
+
+impl RecordArgs {
+    /// The `--record-*-url` flag for `provider`, if given.
+    pub fn record_url(&self, provider: Provider) -> Option<&str> {
+        match provider {
+            Provider::Anthropic => self.record_anthropic_url.as_deref(),
+            Provider::OpenAi => self.record_openai_url.as_deref(),
+        }
+    }
 }
 
 #[derive(Debug, Args)]

@@ -16,6 +16,9 @@ Retake decides whether to keep the error, drop it, or refuse the whole recording
 | Error type `authentication_error`, `permission_error` or `billing_error` | Refuses the recording | Kept |
 | Error type `invalid_request_error`, `not_found_error` or `request_too_large` | Treated as a `400`: kept | Kept |
 
+OpenAI uses other names, listed in
+[OpenAI error types](#openai-error-types).
+
 A failed connection is a request that never reached the provider. Your command sees it as
 a `502`.
 
@@ -67,6 +70,24 @@ never milder. For example:
 
 If the body isn't JSON or has no `error.type`, Retake goes by the status alone. Retake
 never reads error messages, and the take stores the response exactly as it was.
+
+## OpenAI error types
+
+OpenAI errors have a `type` and often a `code`. Retake uses the code when it's one of
+those below, and the type otherwise. That's the name `expect_errors` takes too.
+
+| OpenAI code or type | Default |
+|---|---|
+| `insufficient_quota`, `invalid_api_key`, `account_deactivated`, `billing_hard_limit_reached`, `credit_balance_exhausted`, `organization_spend_limit_exceeded`, `project_spend_limit_exceeded`, `api_key_spend_limit_exceeded`, `organization_usage_limit_exceeded` | Refuses the recording |
+| `invalid_request_error`, `model_not_found`, `context_length_exceeded` | Treated as a `400`: kept |
+| Anything else, such as `server_error`, `rate_limit_error` or `service_unavailable_error` | Treated as a `529`: dropped if a retry succeeds, otherwise refuses |
+
+So a `429` with `insufficient_quota`, which OpenAI sends when your account is out of
+credit, refuses the recording instead of being retried.
+
+In an OpenAI stream, an event whose data is a JSON object with an `error` member is an
+error event. A stream that ends without `data: [DONE]` counts as one the provider cut
+off. The take still records how the stream really ended.
 
 ## Keeping errors on purpose
 

@@ -177,7 +177,7 @@
       "required": ["exchange", "provider", "method", "path", "headers"],
       "properties": {
         "exchange": { "$ref": "#/$defs/exchange" },
-        "provider": { "description": "The provider whose route the request came in on.", "enum": ["anthropic"] },
+        "provider": { "description": "The provider whose route the request came in on.", "enum": ["anthropic", "openai"] },
         "method": { "description": "HTTP method, e.g. POST.", "type": "string" },
         "path": { "description": "Request path without the query, e.g. /v1/messages.", "type": "string" },
         "query": { "description": "The query string without the leading ?, redacted. Absent when there was none.", "type": "string" },
