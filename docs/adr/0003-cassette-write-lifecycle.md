@@ -58,6 +58,14 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
 
    - Any `error` event anywhere in a stream classifies the exchange by its error type,
      also when the client then closed the stream.
+   - OpenAI has its own table (decision log row OA7): an error's kind is its `code` when
+     that code is classified, else its `type`. `insufficient_quota`, `invalid_api_key`
+     and the spend- and usage-limit codes are account errors, so a `429` out of quota
+     refuses the recording; `invalid_request_error`, `model_not_found` and
+     `context_length_exceeded` are kept; anything else is transient. An OpenAI stream's
+     error event is a `data` object with an `error` member, and a `2xx` stream closed
+     without `data: [DONE]` is classified as one the provider cut off (decision log
+     row OA6).
    - For a non-streamed response, the status's class and the error type's class combine
      by severity (account, then transient, then kept, then success): the more severe
      wins, so the body can make the class stricter, never milder. A `400` with

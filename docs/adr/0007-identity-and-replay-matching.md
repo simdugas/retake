@@ -110,7 +110,8 @@ Several earlier decisions constrain this:
     value is reported as a warning and the take is reported as **stale** by replay (only
     replay knows the version the client sends now; `retake check` reports staleness by
     Retake version, ADR 0010). Breaking request changes from a new version show up in the
-    body.
+    body. OpenAI has no such header, so its exchanges are never stale by version
+    (decision log row OA10).
 15. **Beta flag headers** (`anthropic-beta`, `openai-beta`) **must match**, compared as
     unordered sets of comma-separated, trimmed values.
 16. **User-added headers** (ADR 0005) must declare whether they count for matching when they

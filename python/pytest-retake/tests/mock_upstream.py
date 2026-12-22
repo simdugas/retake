@@ -7,6 +7,10 @@ Two messages behave differently: `upload ...` gets a fresh provider-style ID
 (`msg_01...`, 22 random characters) on every call, as a real provider would issue, and
 `status NNN` gets an error response with that status.
 
+`POST /v1/chat/completions` stands in for OpenAI's Chat Completions API the same way:
+`re: <last user message>` as a completion or, when streamed, as chunks ending in
+`data: [DONE]`.
+
 `POST /v1/files` takes a `multipart/form-data` upload and answers a file object with a
 fresh `file_011...` ID, as the Files API does. `POST /v1/messages/batches` answers a batch
 with a fresh `msgbatch_01...` ID. `DELETE /v1/files/<id>` and
@@ -100,6 +104,40 @@ def _events(text: str) -> list[tuple[str, dict]]:
     ]
 
 
+def _completion(text: str) -> dict:
+    return {
+        "id": f"chatcmpl-{zlib.crc32(text.encode()):08x}",
+        "object": "chat.completion",
+        "created": 1766400000,
+        "model": "gpt-test",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": text, "refusal": None},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+    }
+
+
+def _chunks(text: str) -> list[dict]:
+    base = {
+        "id": f"chatcmpl-{zlib.crc32(text.encode()):08x}",
+        "object": "chat.completion.chunk",
+        "created": 1766400000,
+        "model": "gpt-test",
+    }
+    words = text.split(" ")
+    deltas = [{"role": "assistant", "content": ""}]
+    deltas += [{"content": w if i == 0 else f" {w}"} for i, w in enumerate(words)]
+    chunks = [
+        dict(base, choices=[{"index": 0, "delta": d, "finish_reason": None}]) for d in deltas
+    ]
+    chunks.append(dict(base, choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}]))
+    return chunks
+
+
 def _batch() -> dict:
     alphabet = string.ascii_letters + string.digits
     return {
@@ -140,6 +178,9 @@ class _Handler(BaseHTTPRequestHandler):
         self.server.requests.append((self.path, dict(self.headers), body))  # type: ignore[attr-defined]
         if self.route == "/v1/messages/batches":
             self._json(200, _batch())
+            return
+        if self.route == "/v1/chat/completions":
+            self._chat(body)
             return
         if self.route != "/v1/messages":
             self.send_error(404)
@@ -183,6 +224,21 @@ class _Handler(BaseHTTPRequestHandler):
                     self._json(200, {"id": rest, "type": kind})
                 return
         self.send_error(404)
+
+    def _chat(self, body: dict) -> None:
+        text = _text(body)
+        if not body.get("stream"):
+            self._json(200, _completion(text))
+            return
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.send_header("connection", "close")
+        self.end_headers()
+        for chunk in _chunks(text):
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+            self.wfile.flush()
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
 
     def _json(self, status: int, value: dict) -> None:
         payload = json.dumps(value).encode()

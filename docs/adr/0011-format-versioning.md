@@ -21,7 +21,9 @@ scripts across versions.
 1. **The format version is a single integer, raised only for breaking changes**: changes an
    older Retake would misread. Additive changes that readers can safely ignore (a new
    optional field) do not raise it. The format version is independent of the Retake version
-   (`retake_version` in the header, ADR 0010).
+   (`retake_version` in the header, ADR 0010). A new `provider` value is additive too: takes
+   without it are unchanged, and an older Retake refuses a take that uses it, since it
+   cannot serve that provider (decision log row OA11).
 2. **Unknown fields are ignored; unknown record types are refused.** A record type can change
    which exchanges are replayed (as `dropped` does), so ignoring one could misreplay
    silently. An unknown record type refuses the take (exit 2), naming the type and asking

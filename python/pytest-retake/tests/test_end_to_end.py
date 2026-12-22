@@ -115,7 +115,7 @@ def clean_env(**extra: str) -> dict[str, str]:
     env = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(("RETAKE_", "ANTHROPIC_", "PYTEST_"))
+        if not k.startswith(("RETAKE_", "ANTHROPIC_", "OPENAI_", "PYTEST_"))
     }
     env.update(extra)
     return env

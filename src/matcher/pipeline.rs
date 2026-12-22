@@ -117,10 +117,11 @@ impl Pipeline {
     /// Runs steps 1–4 on `body`, a request to `provider`. `without` leaves one rule out,
     /// to find out whether a match depended on it.
     pub fn run(&self, provider: Provider, body: Value, without: Option<RuleId>) -> Normalized {
-        let regions = (provider.spec().regions)(&body);
+        let spec = provider.spec();
         let mut run = Run {
             p: self,
-            regions,
+            regions: (spec.regions)(&body),
+            embedded_json_regions: spec.embedded_json_regions,
             without,
             fired: BTreeSet::new(),
             embedded_depth: 0,
@@ -140,6 +141,7 @@ impl Pipeline {
 struct Run<'a> {
     p: &'a Pipeline,
     regions: Regions,
+    embedded_json_regions: &'static [Region],
     without: Option<RuleId>,
     fired: BTreeSet<RuleId>,
     embedded_depth: usize,
@@ -203,7 +205,10 @@ impl Run<'_> {
                 if s.embedded_json
                     && self.embedded_depth < MAX_EMBEDDED_JSON_DEPTH
                     && self.on(RuleId::EmbeddedJson)
-                    && self.regions.contains(Region::ToolResults, path)
+                    && self
+                        .embedded_json_regions
+                        .iter()
+                        .any(|&r| self.regions.contains(r, path))
                     && text.trim_start().starts_with(['{', '['])
                     && let Ok(parsed @ (Value::Object(_) | Value::Array(_))) =
                         serde_json::from_str::<Value>(&text)

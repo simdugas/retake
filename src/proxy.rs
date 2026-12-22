@@ -36,16 +36,29 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
 const CONTROL_BODY_LIMIT: usize = 1024 * 1024;
 
-/// Upstream base URLs, without trailing slash.
-#[derive(Debug, Clone)]
-pub struct Upstreams {
-    pub anthropic: String,
-}
+/// Where record mode sends each provider's requests: the destination without its trailing
+/// `/` and the provider's [`base_path`](crate::provider::ProviderSpec::base_path), which
+/// request paths carry, or why the configured destination cannot be used.
+#[derive(Debug, Clone, Default)]
+pub struct Upstreams(Vec<(Provider, Result<String, String>)>);
 
 impl Upstreams {
-    fn base(&self, provider: Provider) -> &str {
-        match provider {
-            Provider::Anthropic => &self.anthropic,
+    /// Sets `provider`'s destination, or why it has none.
+    pub fn set(&mut self, provider: Provider, destination: Result<String, String>) {
+        self.0.retain(|(p, _)| *p != provider);
+        self.0.push((provider, destination));
+    }
+
+    /// `provider`'s destination, if it has a usable one.
+    pub fn destination(&self, provider: Provider) -> Option<&str> {
+        self.base(provider).ok()
+    }
+
+    fn base(&self, provider: Provider) -> Result<&str, &str> {
+        match self.0.iter().find(|(p, _)| *p == provider) {
+            Some((_, Ok(base))) => Ok(base),
+            Some((_, Err(why))) => Err(why),
+            None => Err("no destination is configured"),
         }
     }
 }
@@ -111,6 +124,8 @@ pub struct ProxyState {
     /// How many [`crate::stream::StreamRecorder`]s exist. [`Proxy::stop`] waits for
     /// them, so that what they write when dropped reaches the take before it closes.
     pub recorders: tokio::sync::watch::Sender<usize>,
+    /// The providers record mode sent requests to, for the run summary.
+    seen: std::sync::Mutex<Vec<Provider>>,
 }
 
 impl ProxyState {
@@ -123,7 +138,25 @@ impl ProxyState {
             policy,
             resources: std::sync::Mutex::new(Vec::new()),
             recorders: tokio::sync::watch::Sender::new(0),
+            seen: std::sync::Mutex::new(Vec::new()),
         }
+    }
+
+    fn saw(&self, provider: Provider) {
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        if !seen.contains(&provider) {
+            seen.push(provider);
+        }
+    }
+
+    /// The providers record mode has sent requests to, in [`Provider::ALL`] order.
+    pub fn providers_seen(&self) -> Vec<Provider> {
+        let seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        Provider::ALL
+            .iter()
+            .copied()
+            .filter(|p| seen.contains(p))
+            .collect()
     }
 }
 
@@ -165,9 +198,11 @@ impl Proxy {
         self.addr
     }
 
-    /// The base URL an SDK for `provider` should use, e.g. `http://127.0.0.1:PORT/anthropic`.
+    /// The base URL an SDK for `provider` should use, e.g. `http://127.0.0.1:PORT/anthropic`
+    /// or `http://127.0.0.1:PORT/openai/v1`.
     pub fn base_url(&self, provider: Provider) -> String {
-        format!("http://{}/{}", self.addr, provider.prefix())
+        let spec = provider.spec();
+        format!("http://{}/{}{}", self.addr, spec.prefix, spec.base_path)
     }
 
     /// Stops accepting connections and waits (bounded) for in-flight requests.
@@ -223,8 +258,13 @@ async fn handle(
             StatusCode::NOT_FOUND,
             "retake_unknown_route",
             &format!(
-                "Retake has no route for {}; provider requests go under /anthropic/",
-                parts.uri.path()
+                "Retake has no route for {}; provider requests go under {}",
+                parts.uri.path(),
+                Provider::ALL
+                    .iter()
+                    .map(|p| format!("/{}/", p.prefix()))
+                    .collect::<Vec<_>>()
+                    .join(" or ")
             ),
         );
     };
@@ -333,7 +373,12 @@ async fn record(
     breaker: Breaker,
 ) -> axum::response::Response {
     let state = Arc::clone(&ctx.state);
-    let mut url = format!("{}{}", upstreams.base(request.provider), request.path);
+    state.saw(request.provider);
+    let base = match upstreams.base(request.provider) {
+        Ok(base) => base,
+        Err(why) => return unconfigured(&ctx, &request, why),
+    };
+    let mut url = format!("{base}{}", request.path);
     if let Some(q) = &request.query {
         url.push('?');
         url.push_str(q);
@@ -764,6 +809,25 @@ fn recorded_response(
         .unwrap_or_else(|e| internal_error(provider, &e.to_string()))
 }
 
+/// A request whose provider has no usable destination: not sent, and counted like one
+/// that could not reach the provider (ADR 0003 item 4).
+fn unconfigured(ctx: &RecordContext, request: &Request, why: &str) -> axum::response::Response {
+    bump(&ctx.state.counters.upstream_errors);
+    let name = request.provider.spec().name;
+    let message = ctx
+        .state
+        .policy
+        .printable(&format!("Retake has no {name} destination: {why}"));
+    eprintln!("retake: {message}");
+    ctx.track_unreached(request);
+    error_response(
+        request.provider,
+        StatusCode::BAD_GATEWAY,
+        "retake_upstream_error",
+        &message,
+    )
+}
+
 fn upstream_error(
     ctx: &RecordContext,
     request: &Request,
@@ -973,7 +1037,11 @@ mod tests {
             Some((Provider::Anthropic, "/".to_owned()))
         );
         assert_eq!(route("/v1/messages"), None);
-        assert_eq!(route("/openai/v1/chat/completions"), None);
+        assert_eq!(
+            route("/openai/v1/chat/completions"),
+            Some((Provider::OpenAi, "/v1/chat/completions".to_owned()))
+        );
+        assert_eq!(route("/other/v1/messages"), None);
         assert_eq!(route("/_retake/hello"), None);
     }
 

@@ -11,6 +11,7 @@ pub static SPEC: ProviderSpec = ProviderSpec {
     base_url_env: "ANTHROPIC_BASE_URL",
     api_key_env: "ANTHROPIC_API_KEY",
     default_url: "https://api.anthropic.com",
+    base_path: "",
     request_headers: &[
         "accept",
         "content-type",
@@ -28,6 +29,8 @@ pub static SPEC: ProviderSpec = ProviderSpec {
     beta_headers: &["anthropic-beta"],
     version_headers: &["anthropic-version"],
     regions,
+    embedded_json_regions: &[Region::ToolResults],
+    stream_terminator: None,
     error_class,
     stream_error,
     body_error,

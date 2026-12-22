@@ -38,7 +38,8 @@ affects every existing take immediately.
 
 5. **Rules select locations in Retake's normalized model**, which is provider-neutral:
    `system`, `user_messages`, `assistant_messages`, `tool_results`, `tool_call_args`,
-   `tool_definitions` (the initial set).
+   `tool_definitions` (the initial set). Each provider maps its request body onto them;
+   OpenAI's mapping is decision log row OA5.
 6. **Raw-body paths are an escape hatch** for fields the normalized model does not
    represent. Raw paths are provider-specific.
 
@@ -81,8 +82,9 @@ tolerance = 1e-9                                  # numeric tolerance, see item 
 11. **Embedded JSON in tool results is canonicalized, on by default.** A string in
     `tool_results` that parses as a JSON object or array is parsed into the request tree
     and compared in canonical form, so rules and numeric tolerance (item 13) see its
-    individual strings and numbers rather than one serialized string. Other strings are
-    not parsed. JSON is parsed inside at most **4 strings deep** (a string in embedded JSON
+    individual strings and numbers rather than one serialized string. So is a string in
+    OpenAI's `tool_call_args`, where `function.arguments` holds JSON (decision log
+    row OA5). Other strings are not parsed. JSON is parsed inside at most **4 strings deep** (a string in embedded JSON
     in embedded JSON, and so on), and only while the whole body stays within **128 nested
     arrays and objects**, the limit `serde_json` sets for a body itself; a string past
     either limit is compared as text. Without them a take could nest JSON in strings until
