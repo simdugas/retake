@@ -24,6 +24,7 @@ pub mod scan;
 mod spelling;
 pub mod window;
 
+use crate::exchange::Provider;
 use patterns::PatternSet;
 use regex::Regex;
 use serde_json::Value;
@@ -221,12 +222,12 @@ impl Numbering {
 /// numbered by first appearance, walking in canonical order (object keys sorted).
 /// The same function runs on the recorded and the incoming request, so a recorded
 /// `<redacted:x:3>` and the real value it stood for compare equal, as long as the same
-/// values are equal on both sides.
+/// values are equal on both sides. `value` is a request body sent to `provider`.
 ///
 /// This is the matcher's pipeline (ADR 0008 item 15) with redaction as its only rule.
-pub fn normalize_json(set: &PatternSet, value: Value) -> Value {
+pub fn normalize_json(set: &PatternSet, provider: Provider, value: Value) -> Value {
     crate::matcher::pipeline::Pipeline::redaction_only(set.clone())
-        .run(value, None)
+        .run(provider, value, None)
         .body
 }
 
@@ -235,7 +236,10 @@ mod tests {
     use super::patterns::{BUILTINS, Pattern};
     use super::spelling::Rng;
     use super::*;
+    use crate::exchange::Provider;
     use serde_json::json;
+
+    const A: Provider = Provider::Anthropic;
 
     fn set() -> PatternSet {
         PatternSet::new(
@@ -316,12 +320,15 @@ mod tests {
         let mut recorded = real.clone();
         Placeholders::default().redact_json(&set, &mut recorded);
         assert_eq!(
-            normalize_json(&set, real.clone()),
-            normalize_json(&set, recorded.clone())
+            normalize_json(&set, A, real.clone()),
+            normalize_json(&set, A, recorded.clone())
         );
         let other = json!({"h": format!("Bearer {KEY}"), "t": format!("{SLACK}-{GH}"),
                            "u": format!("{SLACK}-{GH2}")});
-        assert_ne!(normalize_json(&set, other), normalize_json(&set, recorded));
+        assert_ne!(
+            normalize_json(&set, A, other),
+            normalize_json(&set, A, recorded)
+        );
     }
 
     #[test]
@@ -332,13 +339,16 @@ mod tests {
                                     "<redacted:github-token:4>", "<redacted:github-token:7>"],
                               "z": "<redacted:github-token:4>"});
         assert_eq!(
-            normalize_json(&set, incoming.clone()),
-            normalize_json(&set, recorded)
+            normalize_json(&set, A, incoming.clone()),
+            normalize_json(&set, A, recorded)
         );
         let wrong = json!({"m": ["<redacted:github-token:7>", "<redacted:emp:2>",
                                  "<redacted:github-token:7>", "<redacted:github-token:7>"],
                            "z": "<redacted:github-token:4>"});
-        assert_ne!(normalize_json(&set, incoming), normalize_json(&set, wrong));
+        assert_ne!(
+            normalize_json(&set, A, incoming),
+            normalize_json(&set, A, wrong)
+        );
     }
 
     #[test]
@@ -396,11 +406,14 @@ mod tests {
                 assert_ne!(recorded["a"], real["a"]);
                 let incoming = json!({"a": rng.spell(secret, depth), "b": secret, "c": GH2});
                 assert_eq!(
-                    normalize_json(&set, incoming),
-                    normalize_json(&set, recorded.clone())
+                    normalize_json(&set, A, incoming),
+                    normalize_json(&set, A, recorded.clone())
                 );
                 let other = json!({"a": rng.spell(GH2, depth), "b": secret, "c": GH2});
-                assert_ne!(normalize_json(&set, other), normalize_json(&set, recorded));
+                assert_ne!(
+                    normalize_json(&set, A, other),
+                    normalize_json(&set, A, recorded)
+                );
             }
         }
     }
@@ -469,10 +482,13 @@ mod tests {
         assert!(Placeholders::default().redact_json(&set, &mut recorded));
         assert_eq!(recorded, json!({"acct": "<redacted:acct:1>", "n": 1.5}));
         assert_eq!(
-            normalize_json(&set, real),
-            normalize_json(&set, recorded.clone())
+            normalize_json(&set, A, real),
+            normalize_json(&set, A, recorded.clone())
         );
         let other: Value = serde_json::from_str(r#"{"acct": 999999999999, "n": 1.5}"#).unwrap();
-        assert_eq!(normalize_json(&set, other), normalize_json(&set, recorded));
+        assert_eq!(
+            normalize_json(&set, A, other),
+            normalize_json(&set, A, recorded)
+        );
     }
 }

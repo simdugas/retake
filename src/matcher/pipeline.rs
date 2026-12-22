@@ -20,6 +20,7 @@ use super::rules::{
     Action, CRLF, EMBEDDED_JSON, MatchRules, REDACTION, Rule, Structural, UNORDERED_TOOLS,
 };
 use super::select::{Region, Regions};
+use crate::exchange::Provider;
 use crate::redact::patterns::PatternSet;
 use crate::redact::{self, Token};
 use serde_json::{Map, Value};
@@ -113,10 +114,10 @@ impl Pipeline {
             .any(|r| matches!(r.action, Action::Tolerance(_)))
     }
 
-    /// Runs steps 1–4 on `body`. `without` leaves one rule out, to find out whether a
-    /// match depended on it.
-    pub fn run(&self, body: Value, without: Option<RuleId>) -> Normalized {
-        let regions = Regions::anthropic(&body);
+    /// Runs steps 1–4 on `body`, a request to `provider`. `without` leaves one rule out,
+    /// to find out whether a match depended on it.
+    pub fn run(&self, provider: Provider, body: Value, without: Option<RuleId>) -> Normalized {
+        let regions = (provider.spec().regions)(&body);
         let mut run = Run {
             p: self,
             regions,
@@ -692,7 +693,7 @@ mod tests {
     }
 
     fn norm(p: &Pipeline, v: Value) -> Value {
-        p.run(v, None).body
+        p.run(Provider::Anthropic, v, None).body
     }
 
     fn shown(p: &Pipeline, v: Value) -> Value {
@@ -765,7 +766,7 @@ mod tests {
                 {"type": "tool_result", "tool_use_id": "t", "content": "{\"x\":\"r\\n\",\"y\":1}"}
             ]}]
         });
-        let na = p.run(a, None);
+        let na = p.run(Provider::Anthropic, a, None);
         assert_eq!(na.body, norm(&p, b));
         assert_eq!(
             na.fired,
@@ -903,8 +904,16 @@ mod tests {
         let body = |role: &str, source: Value| json!({"messages": [{"role": role, "content": [{"type": "image", "source": source}]}]});
         let h1 = crate::redact::body::sha256(b"one");
         let h2 = crate::redact::body::sha256(b"two");
-        let a = p.run(body("user", part(&h1, "image/png")), None);
-        let b = p.run(body("user", part(&h2, "image/jpeg")), None);
+        let a = p.run(
+            Provider::Anthropic,
+            body("user", part(&h1, "image/png")),
+            None,
+        );
+        let b = p.run(
+            Provider::Anthropic,
+            body("user", part(&h2, "image/jpeg")),
+            None,
+        );
         assert_eq!(a.body, b.body);
         assert_eq!(a.fired, [RuleId::Rule(0)].into());
         assert_eq!(
@@ -924,10 +933,18 @@ mod tests {
             norm(&p, body("assistant", part(&h2, "image/png")))
         );
         assert_ne!(
-            p.run(body("user", part(&h1, "image/png")), Some(RuleId::Rule(0)))
-                .body,
-            p.run(body("user", part(&h2, "image/png")), Some(RuleId::Rule(0)))
-                .body
+            p.run(
+                Provider::Anthropic,
+                body("user", part(&h1, "image/png")),
+                Some(RuleId::Rule(0))
+            )
+            .body,
+            p.run(
+                Provider::Anthropic,
+                body("user", part(&h2, "image/png")),
+                Some(RuleId::Rule(0))
+            )
+            .body
         );
     }
 
@@ -936,12 +953,12 @@ mod tests {
         let p = pipeline("");
         let a = json!({"k": "<redacted:github-token:3>"});
         let b = json!({"k": "<redacted:github-token:1>"});
-        let na = p.run(a.clone(), None);
+        let na = p.run(Provider::Anthropic, a.clone(), None);
         assert_eq!(display(&na.body), json!({"k": "<redacted:github-token:1>"}));
         assert_eq!(na.fired, [RuleId::Redaction].into());
         assert_ne!(
-            p.run(a, Some(RuleId::Redaction)).body,
-            p.run(b, Some(RuleId::Redaction)).body
+            p.run(Provider::Anthropic, a, Some(RuleId::Redaction)).body,
+            p.run(Provider::Anthropic, b, Some(RuleId::Redaction)).body
         );
     }
 }

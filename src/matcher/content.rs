@@ -27,7 +27,7 @@
 use super::pipeline::{self, Pipeline, RuleId};
 use super::{MatchStats, Matched, Matcher, MatcherReport, NoMatch, NoMatchKind, Role};
 use crate::escape;
-use crate::exchange::{Exchange, Headers, Request, Response, ResponseBody};
+use crate::exchange::{Exchange, Headers, Provider, Request, Response, ResponseBody};
 use crate::redact::body::MediaRange;
 use crate::redact::policy::Policy;
 use crate::redact::{Numbering, Placeholders};
@@ -39,13 +39,8 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-/// Request headers compared as unordered sets of comma-separated values (ADR 0007
-/// item 15).
-const BETA_HEADERS: &[&str] = &["anthropic-beta"];
-/// API version headers: a difference is a warning and marks the take stale (ADR 0007
-/// item 14).
-const VERSION_HEADERS: &[&str] = &["anthropic-version"];
-// Transport headers (`accept`, `content-type`) are ignored (ADR 0007 item 13): they are
+// Beta and API version headers are the provider's (ADR 0007 items 14–15,
+// [`crate::provider::ProviderSpec`]). Transport headers (`accept`, `content-type`) are ignored (ADR 0007 item 13): they are
 // simply never looked at.
 
 const MAX_DIFF_LINES: usize = 20;
@@ -73,6 +68,7 @@ impl CanonicalBody {
 /// Everything that must be equal for a match (ADR 0007 item 4, 15).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Key {
+    provider: Provider,
     method: String,
     path: String,
     query: Option<String>,
@@ -83,7 +79,8 @@ struct Key {
 
 impl Key {
     fn same(&self, other: &Key) -> bool {
-        self.method == other.method
+        self.provider == other.provider
+            && self.method == other.method
             && self.path == other.path
             && self.query == other.query
             && self.beta == other.beta
@@ -104,7 +101,8 @@ impl Prepared {
     fn key_without(&self, pipeline: &Pipeline, rule: RuleId) -> Key {
         let mut key = self.key.clone();
         if let Some(json) = &self.json_before_rules {
-            key.body = CanonicalBody::Json(pipeline.run(json.clone(), Some(rule)).body);
+            key.body =
+                CanonicalBody::Json(pipeline.run(key.provider, json.clone(), Some(rule)).body);
         }
         key
     }
@@ -115,7 +113,7 @@ fn prepare(request: &Request, pipeline: &Pipeline, policy: &Policy) -> Prepared 
     let renumber = |text: &str| Numbering::default().text(patterns, text);
     let (body, json_before_rules, fired) = match serde_json::from_slice::<Value>(&request.body) {
         Ok(v) if !request.body.is_empty() => {
-            let n = pipeline.run(v.clone(), None);
+            let n = pipeline.run(request.provider, v.clone(), None);
             (CanonicalBody::Json(n.body), Some(v), n.fired)
         }
         _ => {
@@ -140,6 +138,7 @@ fn prepare(request: &Request, pipeline: &Pipeline, policy: &Policy) -> Prepared 
     matched.sort();
     Prepared {
         key: Key {
+            provider: request.provider,
             method: request.method.to_ascii_uppercase(),
             path: renumber(&request.path).unwrap_or_else(|| request.path.clone()),
             query: request
@@ -147,7 +146,7 @@ fn prepare(request: &Request, pipeline: &Pipeline, policy: &Policy) -> Prepared 
                 .as_deref()
                 .filter(|q| !q.is_empty())
                 .map(|q| renumber(q).unwrap_or_else(|| q.to_owned())),
-            beta: header_set(&headers, BETA_HEADERS),
+            beta: header_set(&headers, request.provider.spec().beta_headers),
             matched,
             body,
         },
@@ -156,7 +155,13 @@ fn prepare(request: &Request, pipeline: &Pipeline, policy: &Policy) -> Prepared 
         versions: request
             .headers
             .iter()
-            .filter(|(n, _)| VERSION_HEADERS.contains(&n.as_str()))
+            .filter(|(n, _)| {
+                request
+                    .provider
+                    .spec()
+                    .version_headers
+                    .contains(&n.as_str())
+            })
             .cloned()
             .collect(),
     }
@@ -192,7 +197,8 @@ fn rules_counted(
         return Vec::new();
     };
     if ra == rb
-        || redaction_only.run(ra.clone(), None).body == redaction_only.run(rb.clone(), None).body
+        || redaction_only.run(a.key.provider, ra.clone(), None).body
+            == redaction_only.run(b.key.provider, rb.clone(), None).body
     {
         return Vec::new();
     }
@@ -299,7 +305,7 @@ impl ContentMatcher {
 
     fn version_warnings(&mut self, recorded: &Prepared, sent: &Prepared) -> Vec<String> {
         let mut warnings = Vec::new();
-        for name in VERSION_HEADERS {
+        for name in recorded.key.provider.spec().version_headers {
             let get = |p: &Prepared| {
                 p.versions
                     .iter()
@@ -480,7 +486,7 @@ fn guard(
             let (la, lb) = (format!("#{i}"), format!("#{j}"));
             let renumbered = |p: &Prepared| {
                 let json = p.json_before_rules.clone().expect("checked");
-                pipeline::display(&redaction_only.run(json, None).body)
+                pipeline::display(&redaction_only.run(p.key.provider, json, None).body)
             };
             diff_labelled(
                 String::new(),
@@ -534,8 +540,9 @@ fn hidden_differences(
         rules.join(", ")
     )];
     if let (Some(a), Some(b)) = (&recorded.json_before_rules, &sent.json_before_rules) {
-        let a = pipeline::display(&redaction_only.run(a.clone(), None).body);
-        let b = pipeline::display(&redaction_only.run(b.clone(), None).body);
+        let a = redaction_only.run(recorded.key.provider, a.clone(), None);
+        let b = redaction_only.run(sent.key.provider, b.clone(), None);
+        let (a, b) = (pipeline::display(&a.body), pipeline::display(&b.body));
         let mut lines = Vec::new();
         diff_json(String::new(), &a, &b, &mut lines);
         out.extend(lines.into_iter().map(|l| format!("  body {l}")));

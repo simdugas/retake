@@ -219,7 +219,7 @@ async fn handle(
     };
 
     let Some((provider, path)) = route(parts.uri.path()) else {
-        return error_response(
+        return retake_error(
             StatusCode::NOT_FOUND,
             "retake_unknown_route",
             &format!(
@@ -236,6 +236,7 @@ async fn handle(
             Some(id) => Some(id),
             None => {
                 return error_response(
+                    provider,
                     StatusCode::BAD_REQUEST,
                     "retake_bad_request",
                     &format!("invalid {} header", control::TEST_HEADER),
@@ -249,7 +250,7 @@ async fn handle(
         Route::Refuse(status, error_type, message) => {
             eprintln!("retake: refused {what}: {message}");
             let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
-            return error_response(status, error_type, &message);
+            return error_response(provider, status, error_type, &message);
         }
     };
 
@@ -278,6 +279,7 @@ async fn handle(
                     bump(&state.counters.unmatched);
                     eprintln!("retake: no recorded response for {what}: {missing}");
                     Replayed::Failed(error_response(
+                        provider,
                         StatusCode::BAD_REQUEST,
                         "retake_no_match",
                         &missing,
@@ -292,7 +294,7 @@ async fn handle(
                 }
             }
         }
-        _ => internal_error("take does not fit the run's mode"),
+        _ => internal_error(provider, "take does not fit the run's mode"),
     };
     keep_inflight_until_body_ends(response, inflight)
 }
@@ -388,12 +390,14 @@ async fn record(
         ),
         body: ResponseBody::Full(resp_body.clone()),
     };
+    let provider = request.provider;
     append(&ctx, Exchange { request, response }).await;
 
-    forwarded_response(status, &resp_headers, Body::from(resp_body))
+    forwarded_response(provider, status, &resp_headers, Body::from(resp_body))
 }
 
 fn forwarded_response(
+    provider: Provider,
     status: StatusCode,
     resp_headers: &axum::http::HeaderMap,
     body: Body,
@@ -406,7 +410,7 @@ fn forwarded_response(
     }
     builder
         .body(body)
-        .unwrap_or_else(|e| internal_error(&e.to_string()))
+        .unwrap_or_else(|e| internal_error(provider, &e.to_string()))
 }
 
 fn is_event_stream(headers: &axum::http::HeaderMap) -> bool {
@@ -431,6 +435,7 @@ async fn relay_stream(
     let mut resp_headers = upstream.headers().clone();
     join_content_encoding(&mut resp_headers);
     let what = format!("{} {}", request.method, request.path);
+    let provider = request.provider;
     let state = Arc::clone(&ctx.state);
     // ADR 0009 item 10: a compressed stream is decoded before SSE parsing, and the
     // client gets it decoded, as replay serves it.
@@ -464,7 +469,7 @@ async fn relay_stream(
         let chunk = relay.next_chunk().await?;
         Some((chunk, relay))
     });
-    forwarded_response(status, &resp_headers, Body::from_stream(body))
+    forwarded_response(provider, status, &resp_headers, Body::from_stream(body))
 }
 
 struct Relay {
@@ -569,13 +574,14 @@ fn unrecordable_reason(headers: &axum::http::HeaderMap) -> Option<&'static str> 
 async fn append(ctx: &RecordContext, exchange: Exchange) {
     let counters = &ctx.state.counters;
     let what = format!("{} {}", exchange.request.method, exchange.request.path);
+    let provider = exchange.request.provider;
     let status = exchange.response.status;
     // ADR 0003 item 4: a non-streamed error body's `error.type` counts with the status.
     let error_type = exchange
         .response
         .body
         .full()
-        .and_then(|body| crate::errors::body_error(status, body));
+        .and_then(|body| crate::errors::body_error(provider, status, body));
     let key = ctx.retry_key(&exchange.request);
     let found = crate::resource::detect(&exchange);
     let appended = with_writer(&ctx.writer, move |w| {
@@ -606,9 +612,9 @@ async fn append(ctx: &RecordContext, exchange: Exchange) {
         Ok(id) => {
             bump(&counters.recorded);
             if let Some(key) = key {
-                let class = classify(status, None, error_type.as_deref());
+                let class = classify(provider, status, None, error_type.as_deref());
                 let detail = match &error_type {
-                    Some(kind) if error_type_raises_class(status, kind) => {
+                    Some(kind) if error_type_raises_class(provider, status, kind) => {
                         format!("{status}, {kind}")
                     }
                     _ => status.to_string(),
@@ -629,8 +635,8 @@ async fn append(ctx: &RecordContext, exchange: Exchange) {
     }
 }
 
-fn error_type_raises_class(status: u16, kind: &str) -> bool {
-    classify(status, None, Some(kind)) != classify(status, None, None)
+fn error_type_raises_class(provider: Provider, status: u16, kind: &str) -> bool {
+    classify(provider, status, None, Some(kind)) != classify(provider, status, None, None)
 }
 
 enum Replayed {
@@ -649,7 +655,10 @@ fn replay(
     let result = match matcher.lock() {
         Ok(mut m) => m.find(&request),
         Err(_) => {
-            return Replayed::Failed(internal_error("matcher is unusable after an earlier panic"));
+            return Replayed::Failed(internal_error(
+                request.provider,
+                "matcher is unusable after an earlier panic",
+            ));
         }
     };
     match result {
@@ -676,10 +685,20 @@ fn replay(
                      recording withheld it ({}, {} bytes)",
                     request.method, request.path, w.media_type, w.bytes
                 );
-                return Replayed::Failed(recorded_response(response, pacing, breaker));
+                return Replayed::Failed(recorded_response(
+                    request.provider,
+                    response,
+                    pacing,
+                    breaker,
+                ));
             }
             bump(&counters.replayed);
-            Replayed::Matched(recorded_response(response, pacing, breaker))
+            Replayed::Matched(recorded_response(
+                request.provider,
+                response,
+                pacing,
+                breaker,
+            ))
         }
         Err(NoMatch { kind, message }) => {
             let error_type = match kind {
@@ -697,6 +716,7 @@ fn replay(
                 request.method, request.path
             );
             Replayed::Failed(error_response(
+                request.provider,
                 StatusCode::BAD_REQUEST,
                 error_type,
                 &message,
@@ -706,6 +726,7 @@ fn replay(
 }
 
 fn recorded_response(
+    provider: Provider,
     response: Response,
     pacing: Pacing,
     breaker: Breaker,
@@ -716,7 +737,7 @@ fn recorded_response(
             HeaderName::from_bytes(name.as_bytes()),
             HeaderValue::from_str(value),
         ) else {
-            return internal_error(&format!("recorded header {name:?} is invalid"));
+            return internal_error(provider, &format!("recorded header {name:?} is invalid"));
         };
         builder = builder.header(name, value);
     }
@@ -726,6 +747,7 @@ fn recorded_response(
         // ADR 0005 item 9: the recorded body was not stored, so there is nothing to serve.
         ResponseBody::Withheld(w) => {
             return error_response(
+                provider,
                 StatusCode::BAD_GATEWAY,
                 "retake_withheld",
                 &format!(
@@ -739,7 +761,7 @@ fn recorded_response(
     };
     builder
         .body(body)
-        .unwrap_or_else(|e| internal_error(&e.to_string()))
+        .unwrap_or_else(|e| internal_error(provider, &e.to_string()))
 }
 
 fn upstream_error(
@@ -756,6 +778,7 @@ fn upstream_error(
     );
     ctx.track_unreached(request);
     error_response(
+        request.provider,
         StatusCode::BAD_GATEWAY,
         "retake_upstream_error",
         &policy.printable(&format!("Retake could not reach the provider: {e}")),
@@ -772,7 +795,7 @@ async fn control_call(
         return refused;
     }
     let too_large = || {
-        error_response(
+        retake_error(
             StatusCode::PAYLOAD_TOO_LARGE,
             "retake_bad_request",
             &format!("control call bodies are limited to {CONTROL_BODY_LIMIT} bytes"),
@@ -802,23 +825,26 @@ async fn control_call(
 }
 
 fn unreadable_body(e: &axum::Error) -> axum::response::Response {
-    error_response(
+    retake_error(
         StatusCode::BAD_REQUEST,
         "retake_bad_request",
         &format!("could not read request body: {e}"),
     )
 }
 
-fn internal_error(message: &str) -> axum::response::Response {
+fn internal_error(provider: Provider, message: &str) -> axum::response::Response {
     eprintln!("retake: internal error: {message}");
     error_response(
+        provider,
         StatusCode::INTERNAL_SERVER_ERROR,
         "retake_internal_error",
         message,
     )
 }
 
-/// A provider-style (Anthropic) JSON error body.
+/// The JSON error body of Retake's own routes (control calls) and of requests that are
+/// under no provider's route. Provider routes answer in the provider's shape
+/// ([`ProviderSpec::error_body`](crate::provider::ProviderSpec::error_body)).
 pub fn error_body(error_type: &str, message: &str) -> Bytes {
     let body = serde_json::json!({
         "type": "error",
@@ -827,11 +853,27 @@ pub fn error_body(error_type: &str, message: &str) -> Bytes {
     Bytes::from(body.to_string())
 }
 
-fn error_response(status: StatusCode, error_type: &str, message: &str) -> axum::response::Response {
+/// An error Retake returns on a `provider` route, in that provider's shape.
+fn error_response(
+    provider: Provider,
+    status: StatusCode,
+    error_type: &str,
+    message: &str,
+) -> axum::response::Response {
+    let body = (provider.spec().error_body)(error_type, message);
+    json_error(status, Bytes::from(body.to_string()))
+}
+
+/// An error Retake returns outside any provider route ([`error_body`]).
+fn retake_error(status: StatusCode, error_type: &str, message: &str) -> axum::response::Response {
+    json_error(status, error_body(error_type, message))
+}
+
+fn json_error(status: StatusCode, body: Bytes) -> axum::response::Response {
     axum::http::Response::builder()
         .status(status)
         .header(CONTENT_TYPE, "application/json")
-        .body(Body::from(error_body(error_type, message)))
+        .body(Body::from(body))
         .expect("static error response is valid")
 }
 
@@ -936,7 +978,7 @@ mod tests {
     }
 
     #[test]
-    fn error_body_is_provider_shaped() {
+    fn retake_error_body_is_anthropic_shaped() {
         let v: serde_json::Value =
             serde_json::from_slice(&error_body("retake_no_match", "nope")).unwrap();
         assert_eq!(v["type"], "error");

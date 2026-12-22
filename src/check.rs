@@ -26,7 +26,7 @@
 use crate::app::MAIN_TAKE;
 use crate::control::SESSION_TAKE;
 use crate::errors::ErrorClass;
-use crate::exchange::ResponseBody;
+use crate::exchange::{Provider, ResponseBody};
 use crate::leftovers::{self, PARTIAL_SUFFIX, files_ending, links_ending};
 use crate::matcher::Role;
 use crate::matcher::content::ContentMatcher;
@@ -38,7 +38,7 @@ use crate::take::jsonl;
 use crate::take::{SESSION_TEST_ID, Take, TestOutcome};
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -447,6 +447,18 @@ struct KeptRecord {
     value: Value,
 }
 
+/// The provider of each exchange, from its `request` record.
+fn providers(records: &[KeptRecord]) -> BTreeMap<u64, Provider> {
+    records
+        .iter()
+        .filter(|r| r.value["type"] == "request")
+        .filter_map(|r| {
+            let provider = Provider::from_prefix(r.value["provider"].as_str()?)?;
+            Some((r.exchange, provider))
+        })
+        .collect()
+}
+
 fn records_not_dropped(bytes: &[u8]) -> Vec<KeptRecord> {
     let records: Vec<(usize, Value)> = bytes
         .split(|b| *b == b'\n')
@@ -485,15 +497,20 @@ struct StricterErrorBody {
 fn error_bodies(bytes: &[u8]) -> Vec<StricterErrorBody> {
     use crate::errors::{body_error, classify};
     let mut found = Vec::new();
+    let records = records_not_dropped(bytes);
+    let providers = providers(&records);
     for KeptRecord {
         line,
         exchange,
         value: v,
-    } in records_not_dropped(bytes)
+    } in records
     {
         if v["type"] != "response" {
             continue;
         }
+        let Some(&provider) = providers.get(&exchange) else {
+            continue;
+        };
         let Some(status) = v.get("status").and_then(Value::as_u64) else {
             continue;
         };
@@ -503,11 +520,11 @@ fn error_bodies(bytes: &[u8]) -> Vec<StricterErrorBody> {
         let Some(body) = v.get("body") else {
             continue;
         };
-        let Some(kind) = body_error(status, body.to_string().as_bytes()) else {
+        let Some(kind) = body_error(provider, status, body.to_string().as_bytes()) else {
             continue;
         };
-        let class = classify(status, None, Some(&kind));
-        let by_status = classify(status, None, None);
+        let class = classify(provider, status, None, Some(&kind));
+        let by_status = classify(provider, status, None, None);
         if matches!(class, ErrorClass::Account | ErrorClass::Transient) && class != by_status {
             found.push(StricterErrorBody {
                 line,
@@ -532,24 +549,29 @@ struct ErrorEvent {
 fn error_events(bytes: &[u8]) -> Vec<ErrorEvent> {
     use crate::errors::{error_type_class, stream_error};
     let mut found = Vec::new();
+    let records = records_not_dropped(bytes);
+    let providers = providers(&records);
     for KeptRecord {
         line,
         exchange,
         value: v,
-    } in records_not_dropped(bytes)
+    } in records
     {
         if v["type"] != "event" {
             continue;
         }
+        let Some(&provider) = providers.get(&exchange) else {
+            continue;
+        };
         let data = match (v.get("data"), v.get("data_text").and_then(Value::as_str)) {
             (Some(d), _) => Some(d.to_string()),
             (None, Some(t)) => Some(t.to_owned()),
             (None, None) => None,
         };
-        let Some(kind) = stream_error(v["event"].as_str(), data.as_deref()) else {
+        let Some(kind) = stream_error(provider, v["event"].as_str(), data.as_deref()) else {
             continue;
         };
-        let class = error_type_class(&kind);
+        let class = error_type_class(provider, &kind);
         if matches!(class, ErrorClass::Account | ErrorClass::Transient) {
             found.push(ErrorEvent {
                 line,

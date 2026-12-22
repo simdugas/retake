@@ -1,37 +1,8 @@
-//! Header handling: what is forwarded upstream and what may enter an exchange.
+//! Header handling: what is forwarded upstream and what may enter an exchange. Which
+//! headers each provider allows is in its spec ([`crate::provider::ProviderSpec`]).
 
-use crate::exchange::{Headers, Provider};
+use crate::exchange::Headers;
 use axum::http::HeaderMap;
-
-/// Request headers that may be stored in an exchange, per provider (ADR 0005 item 2).
-/// Auth headers and cookies are never on this list. `content-encoding` is kept so the
-/// take writer can tell a compressed body, which it withholds (ADR 0005 item 9).
-/// `retake.toml` can add more ([`crate::redact::policy::Policy`]).
-pub fn request_allow_list(provider: Provider) -> &'static [&'static str] {
-    match provider {
-        Provider::Anthropic => &[
-            "accept",
-            "content-type",
-            "anthropic-version",
-            "anthropic-beta",
-            "content-encoding",
-        ],
-    }
-}
-
-/// Response headers that may be stored in an exchange and served on replay
-/// (ADR 0005 item 2).
-pub fn response_allow_list(provider: Provider) -> &'static [&'static str] {
-    match provider {
-        Provider::Anthropic => &[
-            "content-type",
-            "content-encoding",
-            "request-id",
-            "retry-after",
-            "location",
-        ],
-    }
-}
 
 /// Hop-by-hop headers (RFC 9110 section 7.6.1) plus headers the proxy recomputes.
 /// Never forwarded in either direction.
@@ -80,6 +51,7 @@ pub fn allow_listed(map: &HeaderMap, allow: &[&str]) -> Headers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::exchange::Provider;
     use axum::http::HeaderValue;
 
     #[test]
@@ -92,23 +64,11 @@ mod tests {
         map.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
         map.insert("content-type", HeaderValue::from_static("application/json"));
 
-        let kept = allow_listed(&map, request_allow_list(Provider::Anthropic));
+        let kept = allow_listed(&map, Provider::Anthropic.spec().request_headers);
         let names: Vec<&str> = kept.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names.len(), 2);
         assert!(names.contains(&"anthropic-version"));
         assert!(names.contains(&"content-type"));
-    }
-
-    #[test]
-    fn no_secret_header_is_allow_listed() {
-        for list in [
-            request_allow_list(Provider::Anthropic),
-            response_allow_list(Provider::Anthropic),
-        ] {
-            for secret in ["x-api-key", "authorization", "cookie", "set-cookie"] {
-                assert!(!list.contains(&secret), "{secret} must never be recorded");
-            }
-        }
     }
 
     #[test]
