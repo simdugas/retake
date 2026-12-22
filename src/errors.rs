@@ -11,8 +11,8 @@
 //! - Everything else is kept as recorded: other `4xx` (request errors a test may cover)
 //!   and streams the client closed.
 //! - An error's type, from an `error` event in a stream ([`stream_error`]) or from the
-//!   JSON body of a non-streamed error response ([`body_error`]), is classified with one
-//!   table ([`error_type_class`]) and combined with the status's class: the more severe
+//!   JSON body of a non-streamed error response ([`body_error`]), is classified with the
+//!   provider's table ([`error_type_class`]) and combined with the status's class: the more severe
 //!   wins, so a type can make the class stricter, never milder (`400` with
 //!   `billing_error` is an account error, `401` with `invalid_request_error` stays one).
 //!   Message text is never matched. The take keeps the response as it is.
@@ -32,7 +32,7 @@
 //! Errors kept on purpose, by `expect_errors` or `--allow-errors`, are listed in the take's
 //! footer ([`Verdict::kept`]), so `retake check` does not warn about them.
 
-use crate::exchange::{Request, StreamOutcome};
+use crate::exchange::{Provider, Request, StreamOutcome};
 use crate::take::ExchangeId;
 use std::sync::{Arc, Mutex};
 
@@ -64,17 +64,18 @@ impl ErrorClass {
     }
 }
 
-/// Classifies a response by status and, for streams, how the stream ended, and by the
-/// type of its error, if it has one: an `error` event in a stream ([`stream_error`]) or a
-/// non-streamed error body ([`body_error`]).
+/// Classifies a response to a `provider` request by status and, for streams, how the
+/// stream ended, and by the type of its error, if it has one: an `error` event in a
+/// stream ([`stream_error`]) or a non-streamed error body ([`body_error`]).
 pub fn classify(
+    provider: Provider,
     status: u16,
     stream: Option<StreamOutcome>,
     error_type: Option<&str>,
 ) -> ErrorClass {
     let by_status = status_class(status);
     match (error_type, stream) {
-        (Some(kind), _) => by_status.max(error_type_class(kind)),
+        (Some(kind), _) => by_status.max(error_type_class(provider, kind)),
         (None, Some(outcome)) => by_status.max(stream_class(outcome)),
         (None, None) => by_status,
     }
@@ -97,48 +98,35 @@ fn stream_class(outcome: StreamOutcome) -> ErrorClass {
     }
 }
 
-/// The class of an error type, from an `error` event inside a stream or a non-streamed
-/// error body (ADR 0003 item 4). Types not listed are transient, like an error the
-/// provider has not documented yet.
-pub fn error_type_class(kind: &str) -> ErrorClass {
-    match kind {
-        "authentication_error" | "permission_error" | "billing_error" => ErrorClass::Account,
-        "invalid_request_error" | "not_found_error" | "request_too_large" => ErrorClass::Kept,
-        _ => ErrorClass::Transient,
-    }
+/// The class of one of `provider`'s error types, from an `error` event inside a stream or
+/// a non-streamed error body (ADR 0003 item 4), by the provider's table
+/// ([`ProviderSpec::error_class`](crate::provider::ProviderSpec::error_class)).
+pub fn error_type_class(provider: Provider, kind: &str) -> ErrorClass {
+    (provider.spec().error_class)(kind)
 }
 
-/// The error type of a stream event that is an `error` event (`event: error`, or data
-/// with `"type": "error"`): its `error.type`, or `"unknown"` when it has none.
-pub fn stream_error(event: Option<&str>, data: Option<&str>) -> Option<String> {
-    let value = data.and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok());
-    let typed = value.as_ref().and_then(|v| v.get("type")?.as_str()) == Some("error");
-    if event != Some("error") && !typed {
-        return None;
-    }
-    let kind = value
-        .as_ref()
-        .and_then(|v| v.get("error")?.get("type")?.as_str())
-        .unwrap_or("unknown");
-    Some(kind.to_owned())
+/// The error type of a stream event from `provider`, or `None` when the event is not an
+/// error ([`ProviderSpec::stream_error`](crate::provider::ProviderSpec::stream_error)).
+pub fn stream_error(provider: Provider, event: Option<&str>, data: Option<&str>) -> Option<String> {
+    (provider.spec().stream_error)(event, data)
 }
 
-/// The error type of a non-streamed error response (status `400` or above): its JSON
-/// body's `error.type`, or `None` when the body is not JSON or has none, so the status
-/// alone decides.
-pub fn body_error(status: u16, body: &[u8]) -> Option<String> {
+/// The error type of a non-streamed error response (status `400` or above) from
+/// `provider`, or `None` when the body is not JSON or names none, so the status alone
+/// decides.
+pub fn body_error(provider: Provider, status: u16, body: &[u8]) -> Option<String> {
     if status < 400 {
         return None;
     }
     let value = serde_json::from_slice::<serde_json::Value>(body).ok()?;
-    Some(value.get("error")?.get("type")?.as_str()?.to_owned())
+    (provider.spec().body_error)(&value)
 }
 
-/// Of two error types seen in one stream, the one that decides its class: an account
-/// error over a transient one over a kept one; the first on a tie.
-pub fn worse_error(seen: Option<String>, new: String) -> String {
+/// Of two error types seen in one stream from `provider`, the one that decides its class:
+/// an account error over a transient one over a kept one; the first on a tie.
+pub fn worse_error(provider: Provider, seen: Option<String>, new: String) -> String {
     match seen {
-        Some(old) if error_type_class(&old) >= error_type_class(&new) => old,
+        Some(old) if error_type_class(provider, &old) >= error_type_class(provider, &new) => old,
         _ => new,
     }
 }
@@ -350,7 +338,8 @@ impl ErrorTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::exchange::Provider;
+
+    const A: Provider = Provider::Anthropic;
     use bytes::Bytes;
 
     fn request(body: &str) -> Request {
@@ -411,7 +400,11 @@ mod tests {
             (599, None, Transient),
             (600, None, Kept),
         ] {
-            assert_eq!(classify(status, stream, None), want, "{status} {stream:?}");
+            assert_eq!(
+                classify(A, status, stream, None),
+                want,
+                "{status} {stream:?}"
+            );
         }
     }
 
@@ -432,10 +425,10 @@ mod tests {
             ("request_too_large", Kept),
         ] {
             for outcome in [Complete, UpstreamError, ClientClosed] {
-                assert_eq!(classify(200, Some(outcome), Some(kind)), want, "{kind}");
+                assert_eq!(classify(A, 200, Some(outcome), Some(kind)), want, "{kind}");
             }
         }
-        let e = |event, data| stream_error(event, data);
+        let e = |event, data| stream_error(A, event, data);
         let overloaded = r#"{"type":"error","error":{"type":"overloaded_error"}}"#;
         assert_eq!(
             e(Some("error"), Some(overloaded)).as_deref(),
@@ -448,13 +441,13 @@ mod tests {
         assert_eq!(e(Some("error"), Some("oops")).as_deref(), Some("unknown"));
         assert_eq!(e(Some("ping"), Some(r#"{"type":"ping"}"#)), None);
         assert_eq!(e(None, None), None);
-        assert_eq!(worse_error(None, "api_error".into()), "api_error");
+        assert_eq!(worse_error(A, None, "api_error".into()), "api_error");
         assert_eq!(
-            worse_error(Some("invalid_request_error".into()), "api_error".into()),
+            worse_error(A, Some("invalid_request_error".into()), "api_error".into()),
             "api_error"
         );
         assert_eq!(
-            worse_error(Some("billing_error".into()), "api_error".into()),
+            worse_error(A, Some("billing_error".into()), "api_error".into()),
             "billing_error"
         );
     }
@@ -476,19 +469,23 @@ mod tests {
             (404, "not_found_error", Kept),
             (413, "request_too_large", Kept),
         ] {
-            assert_eq!(classify(status, None, Some(kind)), want, "{status} {kind}");
+            assert_eq!(
+                classify(A, status, None, Some(kind)),
+                want,
+                "{status} {kind}"
+            );
         }
         let typed = |kind: &str| format!(r#"{{"type":"error","error":{{"type":"{kind}"}}}}"#);
         assert_eq!(
-            body_error(400, typed("billing_error").as_bytes()).as_deref(),
+            body_error(A, 400, typed("billing_error").as_bytes()).as_deref(),
             Some("billing_error")
         );
-        assert_eq!(body_error(399, typed("billing_error").as_bytes()), None);
-        assert_eq!(body_error(200, typed("billing_error").as_bytes()), None);
-        assert_eq!(body_error(400, b"billing_error"), None, "not JSON");
-        assert_eq!(body_error(400, br#"{"error":{"message":"x"}}"#), None);
-        assert_eq!(body_error(400, br#"{"error":"billing_error"}"#), None);
-        assert_eq!(body_error(400, br#"{"error":{"type":1}}"#), None);
+        assert_eq!(body_error(A, 399, typed("billing_error").as_bytes()), None);
+        assert_eq!(body_error(A, 200, typed("billing_error").as_bytes()), None);
+        assert_eq!(body_error(A, 400, b"billing_error"), None, "not JSON");
+        assert_eq!(body_error(A, 400, br#"{"error":{"message":"x"}}"#), None);
+        assert_eq!(body_error(A, 400, br#"{"error":"billing_error"}"#), None);
+        assert_eq!(body_error(A, 400, br#"{"error":{"type":1}}"#), None);
     }
 
     #[test]

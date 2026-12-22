@@ -6,7 +6,6 @@ use super::body::{self, BodyForm, MediaRange, Side, UnscannedPart};
 use super::{Placeholders, patterns::PatternSet};
 use crate::config::{Config, ExtraHeader};
 use crate::exchange::{Headers, Provider, Request};
-use crate::headers;
 use crate::matcher::rules::MatchRules;
 use regex::Regex;
 use std::sync::LazyLock;
@@ -50,14 +49,14 @@ impl Policy {
 
     /// The request headers recorded for `provider` (ADR 0005 item 2).
     pub fn request_allow_list(&self, provider: Provider) -> Vec<&str> {
-        let mut list = headers::request_allow_list(provider).to_vec();
+        let mut list = provider.spec().request_headers.to_vec();
         list.extend(self.request_headers.iter().map(|h| h.name.as_str()));
         list
     }
 
     /// The response headers recorded for `provider` (ADR 0005 item 2).
     pub fn response_allow_list(&self, provider: Provider) -> Vec<&str> {
-        let mut list = headers::response_allow_list(provider).to_vec();
+        let mut list = provider.spec().response_headers.to_vec();
         list.extend(self.response_headers.iter().map(String::as_str));
         list
     }

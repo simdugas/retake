@@ -21,17 +21,12 @@ pub enum Provider {
 impl Provider {
     /// The proxy route prefix for this provider, without slashes (`"anthropic"`).
     pub fn prefix(self) -> &'static str {
-        match self {
-            Provider::Anthropic => "anthropic",
-        }
+        self.spec().prefix
     }
 
     /// Looks a provider up by its route prefix.
     pub fn from_prefix(prefix: &str) -> Option<Provider> {
-        match prefix {
-            "anthropic" => Some(Provider::Anthropic),
-            _ => None,
-        }
+        Provider::ALL.iter().copied().find(|p| p.prefix() == prefix)
     }
 }
 

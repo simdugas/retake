@@ -27,12 +27,10 @@ pub const MAIN_TAKE: &str = "_main.take";
 /// refusal to replace a take, unreadable take).
 pub const SETUP_FAILURE: i32 = 2;
 
-/// Value given to `ANTHROPIC_API_KEY` during replay when it is unset, so SDKs that refuse
-/// to start without a key still run. Replay never sends it anywhere.
+/// Value given to each provider's API key variable (e.g. `ANTHROPIC_API_KEY`) during
+/// replay when it is unset, so SDKs that refuse to start without a key still run. Replay
+/// never sends it anywhere.
 pub const REPLAY_PLACEHOLDER_KEY: &str = "retake-replay-placeholder-key";
-
-/// Where `retake record` sends Anthropic requests when nothing else is configured.
-pub const DEFAULT_ANTHROPIC_URL: &str = "https://api.anthropic.com";
 
 /// The pluggable parts of a run: take storage and matching.
 pub struct Backends {
@@ -225,13 +223,17 @@ fn show(args: &crate::cli::ShowArgs) -> anyhow::Result<i32> {
 }
 
 async fn reap(args: &crate::cli::ReapArgs) -> anyhow::Result<i32> {
-    let inherited = std::env::var("ANTHROPIC_BASE_URL").ok();
-    let destination =
-        record_destination(args.record_anthropic_url.as_deref(), inherited.as_deref());
+    let anthropic = Provider::Anthropic;
+    let inherited = std::env::var(anthropic.spec().base_url_env).ok();
+    let destination = record_destination(
+        anthropic,
+        args.record_anthropic_url.as_deref(),
+        inherited.as_deref(),
+    );
     let client = crate::reap::Client::new(
         destination,
         crate::reap::Credential::from_env(
-            std::env::var("ANTHROPIC_API_KEY").ok(),
+            std::env::var(anthropic.spec().api_key_env).ok(),
             std::env::var("ANTHROPIC_AUTH_TOKEN").ok(),
         ),
     )?;
@@ -280,16 +282,21 @@ fn take_path(common: &CommonArgs) -> PathBuf {
     common.takes_dir.join(MAIN_TAKE)
 }
 
-/// The record destination: the `--record-anthropic-url` flag (or its env var), else the
-/// `ANTHROPIC_BASE_URL` retake itself was started with, else [`DEFAULT_ANTHROPIC_URL`].
-/// Read before the wrapped command gets its own `ANTHROPIC_BASE_URL`.
-pub fn record_destination(flag: Option<&str>, inherited_base_url: Option<&str>) -> String {
+/// Where `retake record` sends `provider`'s requests: its `--record-*-url` flag (or the
+/// flag's env var), else the base URL variable (e.g. `ANTHROPIC_BASE_URL`) retake itself
+/// was started with, else the provider's default. Read before the wrapped command gets
+/// its own base URL variable.
+pub fn record_destination(
+    provider: Provider,
+    flag: Option<&str>,
+    inherited_base_url: Option<&str>,
+) -> String {
     [flag, inherited_base_url]
         .into_iter()
         .flatten()
         .map(str::trim)
         .find(|url| !url.is_empty())
-        .unwrap_or(DEFAULT_ANTHROPIC_URL)
+        .unwrap_or(provider.spec().default_url)
         .trim_end_matches('/')
         .to_owned()
 }
@@ -301,9 +308,13 @@ fn interactive() -> bool {
 async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
     let backends = &setup.backends;
     let path = take_path(&args.common);
-    let inherited = std::env::var("ANTHROPIC_BASE_URL").ok();
-    let destination =
-        record_destination(args.record_anthropic_url.as_deref(), inherited.as_deref());
+    let anthropic = Provider::Anthropic;
+    let inherited = std::env::var(anthropic.spec().base_url_env).ok();
+    let destination = record_destination(
+        anthropic,
+        args.record_anthropic_url.as_deref(),
+        inherited.as_deref(),
+    );
     TakesDir::new(&args.common.takes_dir)
         .replaceable(&path)
         .map_err(|e| anyhow::anyhow!("cannot replace {}: {e}", escape::path(&path)))?;
@@ -371,7 +382,8 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
     ));
 
     let printable_destination = setup.policy.printable(&destination);
-    eprintln!("retake: Recording Anthropic traffic via {printable_destination}");
+    let name = anthropic.spec().name;
+    eprintln!("retake: Recording {name} traffic via {printable_destination}");
     let code = match run_command(&state, &args.common.command, &[]).await? {
         child::Exit::Exited(code) => code,
         child::Exit::NotStarted(code) => {
@@ -441,7 +453,7 @@ async fn record(args: RecordArgs, setup: Setup) -> anyhow::Result<i32> {
         escape::path(&path)
     };
     let mut summary = format!(
-        "retake: recorded {} exchange(s) to {target} (Anthropic traffic via {printable_destination})",
+        "retake: recorded {} exchange(s) to {target} ({name} traffic via {printable_destination})",
         Counters::get(&c.recorded),
     );
     for (n, what) in [
@@ -553,10 +565,12 @@ async fn replay(args: ReplayArgs, setup: Setup) -> anyhow::Result<i32> {
         Arc::clone(&setup.policy),
     ));
 
-    let mut env = Vec::new();
-    if std::env::var_os("ANTHROPIC_API_KEY").is_none() {
-        env.push(("ANTHROPIC_API_KEY", REPLAY_PLACEHOLDER_KEY.to_owned()));
-    }
+    let env: Vec<_> = Provider::ALL
+        .iter()
+        .map(|p| p.spec().api_key_env)
+        .filter(|key| std::env::var_os(key).is_none())
+        .map(|key| (key, REPLAY_PLACEHOLDER_KEY.to_owned()))
+        .collect();
     let code = match run_command(&state, &args.common.command, &env).await? {
         child::Exit::Exited(code) => code,
         child::Exit::NotStarted(code) => {
@@ -736,11 +750,14 @@ async fn run_command(
 ) -> anyhow::Result<child::Exit> {
     let proxy = Proxy::start(Arc::clone(state)).await?;
     // ADR 0006 item 2: what a test-runner plugin needs to reach the control endpoints.
-    let mut env = vec![
-        ("ANTHROPIC_BASE_URL", proxy.base_url(Provider::Anthropic)),
+    let mut env: Vec<_> = Provider::ALL
+        .iter()
+        .map(|&p| (p.spec().base_url_env, proxy.base_url(p)))
+        .collect();
+    env.extend([
         ("RETAKE_URL", format!("http://{}", proxy.addr())),
         ("RETAKE_TOKEN", state.takes.token.clone()),
-    ];
+    ]);
     env.extend(extra_env.iter().cloned());
     let exit = child::run(command, &env).await;
     proxy.stop().await;
@@ -818,6 +835,8 @@ fn confirm_replace(path: &Path, assume_yes: bool, interactive: bool) -> anyhow::
 mod tests {
     use super::*;
 
+    const A: Provider = Provider::Anthropic;
+
     #[test]
     fn finds_takes_at_any_depth_but_not_partials() {
         let dir = tempfile::tempdir().unwrap();
@@ -841,14 +860,14 @@ mod tests {
 
     #[test]
     fn record_destination_precedence() {
-        assert_eq!(record_destination(None, None), DEFAULT_ANTHROPIC_URL);
-        assert_eq!(record_destination(None, Some("")), DEFAULT_ANTHROPIC_URL);
+        assert_eq!(record_destination(A, None, None), A.spec().default_url);
+        assert_eq!(record_destination(A, None, Some("")), A.spec().default_url);
         assert_eq!(
-            record_destination(None, Some("https://gw.example.com/")),
+            record_destination(A, None, Some("https://gw.example.com/")),
             "https://gw.example.com"
         );
         assert_eq!(
-            record_destination(Some("http://flag"), Some("https://gw.example.com")),
+            record_destination(A, Some("http://flag"), Some("https://gw.example.com")),
             "http://flag"
         );
     }

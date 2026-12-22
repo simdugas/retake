@@ -10,6 +10,7 @@
 //! dropped for a retry, streams that never ended, and blob references (never their
 //! content).
 
+use crate::exchange::Provider;
 use crate::ls::Entry;
 use crate::resource::ResourceRecord;
 use crate::take::Take;
@@ -47,10 +48,13 @@ pub enum Session {
 pub struct ExchangeView {
     /// The exchange number in the take file.
     pub index: usize,
+    /// The provider the request was sent to.
+    pub provider: Provider,
     pub method: String,
     pub path: String,
     pub query: Option<String>,
-    pub api_version: Option<String>,
+    /// The provider's API version header, as name and value, when the request sent one.
+    pub api_version: Option<(&'static str, String)>,
     pub request: Payload,
     /// `None` when the take has no response record for it.
     pub response: Option<ResponseView>,
@@ -211,6 +215,8 @@ pub enum Source {
 /// A streamed response, assembled from its events.
 #[derive(Debug, Clone)]
 pub struct StreamView {
+    /// The provider that sent the stream, which decides how its errors count.
+    pub provider: Provider,
     pub events: usize,
     /// When the stream ended, from the response headers, in milliseconds.
     pub ended_ms: Option<u64>,
@@ -311,10 +317,13 @@ fn exchange(index: usize, p: &Pending, dropped: Option<usize>, blobs: &BlobDir) 
             (pair.first()?.as_str()? == name).then(|| pair.get(1)?.as_str().map(str::to_owned))?
         })
     };
+    let provider = str_at(request, "provider")
+        .and_then(|p| Provider::from_prefix(&p))
+        .expect("the take reader accepts known providers only");
     let path = str_at(request, "path").unwrap_or_default();
     let response = p.response.map(|r| {
         let payload = if r.get("stream").and_then(Value::as_bool) == Some(true) {
-            Payload::Stream(stream(&p.events, p.end, blobs))
+            Payload::Stream(stream(provider, &p.events, p.end, blobs))
         } else {
             response_body(r, blobs)
         };
@@ -336,11 +345,17 @@ fn exchange(index: usize, p: &Pending, dropped: Option<usize>, blobs: &BlobDir) 
             _ => Fate::Replayed,
         },
     };
+    let api_version = provider
+        .spec()
+        .version_headers
+        .iter()
+        .find_map(|&name| Some((name, headers(request, name)?)));
     ExchangeView {
         index,
+        provider,
         method: str_at(request, "method").unwrap_or_default(),
         query: str_at(request, "query"),
-        api_version: headers(request, "anthropic-version"),
+        api_version,
         request: request_body(request, &path, blobs),
         path,
         response,
@@ -594,7 +609,12 @@ impl Usage {
     }
 }
 
-fn stream(events: &[&Value], end: Option<&Value>, blobs: &BlobDir) -> StreamView {
+fn stream(
+    provider: Provider,
+    events: &[&Value],
+    end: Option<&Value>,
+    blobs: &BlobDir,
+) -> StreamView {
     let mut assembled: Option<Message> = None;
     let mut blocks: BTreeMap<u64, (Block, String)> = BTreeMap::new();
     let mut errors = Vec::new();
@@ -659,6 +679,7 @@ fn stream(events: &[&Value], end: Option<&Value>, blobs: &BlobDir) -> StreamView
         m.blocks = blocks.into_values().map(|(b, _)| b).collect();
     }
     StreamView {
+        provider,
         events: events.len(),
         ended_ms: end.and_then(|e| e.get("offset_ms")).and_then(Value::as_u64),
         end: match end.and_then(|e| str_at(e, "outcome")).as_deref() {

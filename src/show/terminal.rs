@@ -16,6 +16,7 @@ use super::model::{
     Session, Source, Stored, StreamEnd, StreamView, TakeView, Usage,
 };
 use crate::escape;
+use crate::exchange::Provider;
 use crate::ls::Entry;
 use crate::resource::ResourceRecord;
 use serde_json::Value;
@@ -193,6 +194,7 @@ fn escaped(view: &TakeView) -> TakeView {
     fn exchange(e: &mut ExchangeView) {
         let ExchangeView {
             index: _,
+            provider: _,
             method,
             path,
             query,
@@ -204,7 +206,9 @@ fn escaped(view: &TakeView) -> TakeView {
         one(method);
         one(path);
         opt(query);
-        opt(api_version);
+        if let Some((_, v)) = api_version {
+            one(v);
+        }
         payload(request);
         if let Some(ResponseView {
             status: _,
@@ -223,6 +227,7 @@ fn escaped(view: &TakeView) -> TakeView {
             Payload::Message(m) => message(m),
             Payload::Error(e) => api_error(e),
             Payload::Stream(StreamView {
+                provider: _,
                 events: _,
                 ended_ms: _,
                 end: _,
@@ -504,8 +509,8 @@ fn render_exchange(out: &mut Out, e: &ExchangeView) {
     if let Some(id) = e.response.as_ref().and_then(|r| r.request_id.as_ref()) {
         meta.push(format!("request-id {id}"));
     }
-    if let Some(v) = &e.api_version {
-        meta.push(format!("anthropic-version {v}"));
+    if let Some((name, v)) = &e.api_version {
+        meta.push(format!("{name} {v}"));
     }
     if !meta.is_empty() {
         let meta = out.paint(Style::Dim, &meta.join(", "));
@@ -537,17 +542,17 @@ fn render_exchange(out: &mut Out, e: &ExchangeView) {
         match &r.payload {
             Payload::Message(m) => message(out, m),
             Payload::Stream(s) => stream(out, s),
-            Payload::Error(err) => body_error(out, r.status, err),
+            Payload::Error(err) => body_error(out, e.provider, r.status, err),
             other => payload(out, 3, "response", other),
         }
     }
 }
 
-fn body_error(out: &mut Out, status: u16, e: &ApiError) {
+fn body_error(out: &mut Out, provider: Provider, status: u16, e: &ApiError) {
     use crate::errors::{ErrorClass, classify};
     let kind = (status >= 400 && !e.kind.is_empty()).then_some(e.kind.as_str());
-    let by_status = classify(status, None, None);
-    let class = match classify(status, None, kind) {
+    let by_status = classify(provider, status, None, None);
+    let class = match classify(provider, status, None, kind) {
         ErrorClass::Success => return api_error(out, 3, e),
         ErrorClass::Kept => "a request error, kept".to_owned(),
         c if c != by_status => format!(
@@ -824,7 +829,7 @@ fn stream(out: &mut Out, s: &StreamView) {
         message(out, m);
     }
     for e in &s.errors {
-        let class = match crate::errors::error_type_class(&e.kind) {
+        let class = match crate::errors::error_type_class(s.provider, &e.kind) {
             crate::errors::ErrorClass::Account => "an account error",
             crate::errors::ErrorClass::Transient => "a transient error",
             _ => "a request error, kept",

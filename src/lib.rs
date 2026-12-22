@@ -13,6 +13,7 @@
 //! - [`sse`], [`stream`] (ADR 0004): server-sent events, and recording and replaying
 //!   streamed responses.
 //! - [`exchange`]: the data passed between the proxy, the take store and the matcher.
+//! - [`provider`]: what each provider's API needs, one spec per provider.
 //! - [`decompress`] (ADR 0009 item 10): decoding compressed responses while recording.
 //! - [`resource`] (ADR 0003 item 9): server-side resources created while recording,
 //!   `_resource.take`; [`reap`]: `retake reap`.
@@ -42,6 +43,7 @@ pub mod leftovers;
 pub mod ls;
 pub mod matcher;
 pub mod naming;
+pub mod provider;
 pub mod proxy;
 pub mod reap;
 pub mod redact;

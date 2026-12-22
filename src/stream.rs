@@ -20,7 +20,9 @@
 
 use crate::connection::{Breaker, interrupt};
 use crate::errors::{Observed, RetryKey, SharedErrors, classify, stream_error, worse_error};
-use crate::exchange::{Headers, RecordedStream, Request, StreamEnd, StreamEvent, StreamOutcome};
+use crate::exchange::{
+    Headers, Provider, RecordedStream, Request, StreamEnd, StreamEvent, StreamOutcome,
+};
 use crate::proxy::{ProxyState, SharedWriter, bump};
 use crate::sse::SseParser;
 use crate::sse::{self, SseEvent};
@@ -151,6 +153,7 @@ impl RecordContext {
 pub struct StreamRecorder {
     ctx: RecordContext,
     id: StreamId,
+    provider: Provider,
     what: String,
     status: u16,
     retry_key: Option<RetryKey>,
@@ -250,6 +253,7 @@ impl StreamRecorder {
     ) -> Option<StreamRecorder> {
         let count = RecorderCount::new(&ctx.state);
         let what = format!("{} {}", request.method, request.path);
+        let provider = request.provider;
         let retry_key = ctx.retry_key(&request);
         let result = with_writer(&ctx.writer, move |w| {
             let id = w.begin_stream(&request, status, &headers)?;
@@ -260,6 +264,7 @@ impl StreamRecorder {
             Ok((id, stage)) => Some(StreamRecorder {
                 ctx,
                 id,
+                provider,
                 what,
                 status,
                 retry_key,
@@ -289,8 +294,9 @@ impl StreamRecorder {
         let offset = self.started.elapsed();
         let mut ready = Vec::new();
         for sse in parsed {
-            if let Some(kind) = stream_error(sse.event.as_deref(), sse.data.as_deref()) {
-                self.error_type = Some(worse_error(self.error_type.take(), kind));
+            let error = stream_error(self.provider, sse.event.as_deref(), sse.data.as_deref());
+            if let Some(kind) = error {
+                self.error_type = Some(worse_error(self.provider, self.error_type.take(), kind));
             }
             let event = StreamEvent {
                 offset,
@@ -382,7 +388,12 @@ impl StreamRecorder {
         Some(Observed {
             id: self.id.exchange(),
             key: self.retry_key.take()?,
-            class: classify(self.status, Some(outcome), self.error_type.as_deref()),
+            class: classify(
+                self.provider,
+                self.status,
+                Some(outcome),
+                self.error_type.as_deref(),
+            ),
             status: self.status,
             error_type: self.error_type.clone(),
             streamed: true,

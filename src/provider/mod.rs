@@ -1,0 +1,101 @@
+//! What each provider supplies: one [`ProviderSpec`] per [`Provider`], so the proxy, the
+//! matcher, error classification and the commands never name a provider themselves.
+//!
+//! Each provider's spec and the functions it points to live in one submodule
+//! ([`anthropic`]); adding a provider is a new submodule and a new arm in
+//! [`Provider::spec`].
+
+use crate::errors::ErrorClass;
+use crate::exchange::Provider;
+use crate::matcher::select::Regions;
+use serde_json::Value;
+
+pub mod anthropic;
+
+/// Everything Retake needs to know about one provider's API.
+#[derive(Debug)]
+pub struct ProviderSpec {
+    /// The proxy route prefix, without slashes (ADR 0006 item 1), and the `provider`
+    /// value of take records (ADR 0001 item 4).
+    pub prefix: &'static str,
+    /// The name messages use, e.g. `Anthropic`.
+    pub name: &'static str,
+    /// The environment variable SDKs read their base URL from. The wrapped command gets
+    /// it pointing at the proxy.
+    pub base_url_env: &'static str,
+    /// The environment variable SDKs read their API key from. Replay sets it to
+    /// [`crate::app::REPLAY_PLACEHOLDER_KEY`] when it is unset.
+    pub api_key_env: &'static str,
+    /// Where `retake record` sends requests when nothing else is configured.
+    pub default_url: &'static str,
+    /// Request headers that may be stored in an exchange (ADR 0005 item 2). Auth headers
+    /// and cookies are never on this list. `content-encoding` is kept so the take writer
+    /// can tell a compressed body, which it withholds (ADR 0005 item 9). `retake.toml`
+    /// can add more ([`crate::redact::policy::Policy`]).
+    pub request_headers: &'static [&'static str],
+    /// Response headers that may be stored in an exchange and served on replay (ADR 0005
+    /// item 2).
+    pub response_headers: &'static [&'static str],
+    /// Request headers compared as unordered sets of comma-separated values (ADR 0007
+    /// item 15).
+    pub beta_headers: &'static [&'static str],
+    /// API version headers: a difference is a warning and marks the take stale (ADR 0007
+    /// item 14).
+    pub version_headers: &'static [&'static str],
+    /// Maps a request body onto the regions rules select (ADR 0008 item 5).
+    pub regions: fn(&Value) -> Regions,
+    /// The class of an error type (ADR 0003 item 4), from
+    /// [`stream_error`](Self::stream_error) or [`body_error`](Self::body_error).
+    pub error_class: fn(&str) -> ErrorClass,
+    /// The error type of a stream event, given its `event` field and `data`, or `None`
+    /// when the event is not an error.
+    pub stream_error: fn(Option<&str>, Option<&str>) -> Option<String>,
+    /// The error type in the JSON body of an error response, if it names one.
+    pub body_error: fn(&Value) -> Option<String>,
+    /// The JSON body of an error Retake itself returns on this provider's routes, in the
+    /// provider's own shape, so SDKs raise their usual error.
+    pub error_body: fn(&str, &str) -> Value,
+}
+
+impl Provider {
+    /// Every provider, in route-prefix order.
+    pub const ALL: &[Provider] = &[Provider::Anthropic];
+
+    /// What Retake knows about this provider.
+    pub fn spec(self) -> &'static ProviderSpec {
+        match self {
+            Provider::Anthropic => &anthropic::SPEC,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefixes_are_unique_and_round_trip() {
+        for &p in Provider::ALL {
+            assert_eq!(Provider::from_prefix(p.prefix()), Some(p));
+            let same = Provider::ALL.iter().filter(|q| q.prefix() == p.prefix());
+            assert_eq!(same.count(), 1, "{}", p.prefix());
+        }
+        assert_eq!(Provider::from_prefix("_retake"), None);
+    }
+
+    #[test]
+    fn no_secret_header_is_allow_listed() {
+        for &p in Provider::ALL {
+            let spec = p.spec();
+            for list in [spec.request_headers, spec.response_headers] {
+                for secret in ["x-api-key", "authorization", "cookie", "set-cookie"] {
+                    assert!(
+                        !list.contains(&secret),
+                        "{}: {secret} must never be recorded",
+                        spec.name
+                    );
+                }
+            }
+        }
+    }
+}
