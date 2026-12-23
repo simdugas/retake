@@ -7,22 +7,24 @@
 //! deleted. A resource the provider no longer has (404) counts as reaped. A message
 //! batch still processing refuses deletion: reap cancels it and tries once more; if it
 //! is still cancelling, it stays on the worklist and reap exits 1 (decision RR4).
-//! Credentials are `ANTHROPIC_API_KEY`, else `ANTHROPIC_AUTH_TOKEN` (RR5).
+//! Credentials are each provider's own, as its SDKs take them
+//! ([`ProviderSpec::credentials`](crate::provider::ProviderSpec::credentials), RR5):
+//! `ANTHROPIC_API_KEY`, else `ANTHROPIC_AUTH_TOKEN`; `OPENAI_API_KEY`. A provider with
+//! resources to delete and no credential or usable destination only fails its own
+//! deletions; reap goes ahead with the other providers' (decision log row OA13).
 //!
 //! Committed takes are never modified (RR2). Afterwards `_resource.take` keeps only what
 //! is still outstanding, plus `reaped` marks for resources deleted here that a committed
 //! take names, so they are not listed again until that take is re-recorded. `retake clean`, by contrast, only deletes local files.
 
 use crate::escape;
+use crate::exchange::Provider;
 use crate::resource::{self, Action, Endpoint, ResourceRecord};
 use crate::take::files::TakesDir;
 use std::collections::BTreeSet;
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::time::Duration;
-
-/// The `anthropic-version` header reap sends.
-pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 type Key = (String, String, String);
 
@@ -146,75 +148,128 @@ impl Reaped {
     }
 }
 
-/// The user's own Anthropic credentials, as the SDK takes them (decision RR5).
-#[derive(Clone, PartialEq, Eq)]
-pub enum Credential {
-    /// `ANTHROPIC_API_KEY`, sent as `x-api-key`.
-    ApiKey(String),
-    /// `ANTHROPIC_AUTH_TOKEN`, sent as `authorization: Bearer`.
-    AuthToken(String),
+/// Where and how reap reaches one provider.
+pub struct Destination {
+    pub provider: Provider,
+    /// The base URL, without a trailing `/` and the provider's
+    /// [`base_path`](crate::provider::ProviderSpec::base_path), or why the configured
+    /// one cannot be used.
+    pub base: Result<String, String>,
+    /// The credential's header and every other header reap sends. Holds a secret.
+    headers: Vec<(&'static str, String)>,
+    /// Whether a credential was found.
+    authenticated: bool,
 }
 
-impl std::fmt::Debug for Credential {
+impl std::fmt::Debug for Destination {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Credential::ApiKey(_) => f.write_str("ApiKey(..)"),
-            Credential::AuthToken(_) => f.write_str("AuthToken(..)"),
+        f.debug_struct("Destination")
+            .field("provider", &self.provider)
+            .field("base", &self.base)
+            .field("authenticated", &self.authenticated)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Destination {
+    /// `provider`'s destination, with the credential and headers its spec names read
+    /// through `env`. Values that are empty or only whitespace count as unset.
+    pub fn new(
+        provider: Provider,
+        base: Result<String, String>,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Destination {
+        let spec = provider.spec();
+        let set = |name: &str| env(name).filter(|v| !v.trim().is_empty());
+        let credential = spec.credentials.iter().find_map(|c| {
+            let value = set(c.env)?;
+            Some((
+                c.header,
+                if c.bearer {
+                    format!("Bearer {value}")
+                } else {
+                    value
+                },
+            ))
+        });
+        let authenticated = credential.is_some();
+        let mut headers: Vec<(&'static str, String)> = credential.into_iter().collect();
+        headers.extend(spec.reap_headers.iter().map(|&(h, v)| (h, v.to_owned())));
+        headers.extend(
+            spec.env_headers
+                .iter()
+                .filter_map(|&(var, h)| Some((h, set(var)?))),
+        );
+        Destination {
+            provider,
+            base,
+            headers,
+            authenticated,
         }
     }
-}
 
-impl Credential {
-    /// The API key if set and not empty, else the auth token if set and not empty.
-    pub fn from_env(api_key: Option<String>, auth_token: Option<String>) -> Option<Credential> {
-        let set = |v: Option<String>| v.filter(|v| !v.trim().is_empty());
-        set(api_key)
-            .map(Credential::ApiKey)
-            .or_else(|| set(auth_token).map(Credential::AuthToken))
+    /// Why reap cannot delete this provider's resources, if it cannot.
+    fn blocked(&self) -> Option<String> {
+        let spec = self.provider.spec();
+        if let Err(why) = &self.base {
+            return Some(why.clone());
+        }
+        if self.authenticated {
+            return None;
+        }
+        let names: Vec<&str> = spec.credentials.iter().map(|c| c.env).collect();
+        let unset = match names.as_slice() {
+            [one] => format!("{one} is not set"),
+            _ => format!("neither {} is set", names.join(" nor ")),
+        };
+        Some(format!("{unset}; reap deletes with your own credentials"))
+    }
+
+    /// The destination as it may be printed: as an SDK takes it, without the userinfo,
+    /// which can hold a key.
+    pub fn printable(&self) -> String {
+        let base = self.base.as_deref().unwrap_or_default();
+        let url = format!("{base}{}", self.provider.spec().base_path);
+        crate::redact::policy::without_userinfo(&url)
     }
 }
 
-/// Where and how reap talks to the provider.
+/// Where and how reap talks to the providers.
 pub struct Client {
     http: reqwest::Client,
-    /// Anthropic base URL, without a trailing `/`.
-    pub anthropic: String,
-    credential: Option<Credential>,
+    destinations: Vec<Destination>,
 }
 
 impl Client {
-    pub fn new(anthropic: String, credential: Option<Credential>) -> anyhow::Result<Client> {
-        // Never follow a redirect: it would send `x-api-key` to another origin.
+    pub fn new(destinations: Vec<Destination>) -> anyhow::Result<Client> {
+        // Never follow a redirect: it would send the credential to another origin.
         let http = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(60))
             .build()
             .map_err(|e| anyhow::anyhow!("cannot build HTTP client: {e}"))?;
-        Ok(Client {
-            http,
-            anthropic,
-            credential,
-        })
+        Ok(Client { http, destinations })
     }
 
-    /// The destination as it may be printed: without the userinfo, which can hold a key.
-    pub fn destination(&self) -> String {
-        crate::redact::policy::without_userinfo(&self.anthropic)
+    /// `provider`'s destination, if the client has one.
+    pub fn destination(&self, provider: Provider) -> Option<&Destination> {
+        self.destinations.iter().find(|d| d.provider == provider)
     }
 
-    async fn send(&self, (method, path): (&str, &str), id: &str) -> Result<u16, String> {
-        let url = format!("{}{}", self.anthropic, resource::fill(path, id));
+    async fn send(
+        &self,
+        to: &Destination,
+        (method, path): (&str, &str),
+        id: &str,
+    ) -> Result<u16, String> {
+        let base = to.base.as_deref().map_err(|why| why.to_owned())?;
+        let url = format!("{base}{}", resource::fill(path, id));
         let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
-        let mut request = self
-            .http
-            .request(method, &url)
-            .header("anthropic-version", ANTHROPIC_VERSION);
-        request = match &self.credential {
-            Some(Credential::ApiKey(key)) => request.header("x-api-key", key),
-            Some(Credential::AuthToken(token)) => request.bearer_auth(token),
-            None => request,
-        };
+        let mut request = self.http.request(method, &url);
+        for (name, value) in &to.headers {
+            request = request.header(*name, value);
+        }
         let resp = request
             .send()
             .await
@@ -224,7 +279,10 @@ impl Client {
 
     /// Deletes one resource of endpoint `e`, cancelling it first if it needs that.
     pub async fn reap(&self, e: &Endpoint, id: &str) -> Reaped {
-        let status = match self.send(e.delete, id).await {
+        let Some(to) = self.destination(e.provider) else {
+            return Reaped::Failed(format!("no {} destination", e.provider.spec().name));
+        };
+        let status = match self.send(to, e.delete, id).await {
             Ok(s) => s,
             Err(why) => return Reaped::Failed(why),
         };
@@ -232,13 +290,13 @@ impl Client {
             (200..=299, _) => Reaped::Deleted,
             (404, _) => Reaped::AlreadyGone,
             (400..=499, Some(cancel)) if status != 401 && status != 403 => {
-                match self.send(cancel, id).await {
+                match self.send(to, cancel, id).await {
                     Ok(200..=299) => {}
                     Ok(404) => return Reaped::AlreadyGone,
                     Ok(s) => return Reaped::Failed(format!("delete: {status}, cancel: {s}")),
                     Err(why) => return Reaped::Failed(why),
                 }
-                match self.send(e.delete, id).await {
+                match self.send(to, e.delete, id).await {
                     Ok(200..=299) => Reaped::Deleted,
                     Ok(404) => Reaped::AlreadyGone,
                     Ok(_) => Reaped::Pending(
@@ -305,12 +363,38 @@ pub async fn run(
         writeln!(out, "retake: dry run; nothing deleted")?;
         return Ok(0);
     }
-    if client.credential.is_none() {
-        anyhow::bail!(
-            "neither ANTHROPIC_API_KEY nor ANTHROPIC_AUTH_TOKEN is set; reap deletes with \
-             your own credentials"
-        );
+    // Decision log row OA13: a provider reap cannot reach fails only its own resources.
+    let mut blocked: Vec<(Provider, String)> = Vec::new();
+    let mut reachable: Vec<&Destination> = Vec::new();
+    for &provider in Provider::ALL {
+        if !plan
+            .outstanding
+            .iter()
+            .any(|e| e.record.provider == provider.prefix())
+        {
+            continue;
+        }
+        match client.destination(provider) {
+            Some(d) => match d.blocked() {
+                Some(why) => blocked.push((provider, why)),
+                None => reachable.push(d),
+            },
+            None => blocked.push((provider, "no destination is configured".to_owned())),
+        }
     }
+    if reachable.is_empty() && !blocked.is_empty() {
+        let reasons: Vec<&str> = blocked.iter().map(|(_, why)| why.as_str()).collect();
+        anyhow::bail!("{}", reasons.join("; and "));
+    }
+    for (provider, why) in &blocked {
+        let name = provider.spec().name;
+        writeln!(out, "retake: error: cannot delete {name} resources: {why}")?;
+    }
+    let to_delete = plan
+        .outstanding
+        .iter()
+        .filter(|e| !blocked.iter().any(|(p, _)| e.record.provider == p.prefix()))
+        .count();
     match crate::guard::decide(true, options.assume_yes, options.interactive) {
         crate::guard::Decision::Proceed => {}
         crate::guard::Decision::Refuse => anyhow::bail!(
@@ -318,10 +402,10 @@ pub async fn run(
              set RETAKE_ASSUME_YES=1 to allow it"
         ),
         crate::guard::Decision::Ask => {
+            let via: Vec<String> = reachable.iter().map(|d| d.printable()).collect();
             let prompt = format!(
-                "retake: delete these {} resource(s) via {}? [y/N] ",
-                plan.outstanding.len(),
-                client.destination()
+                "retake: delete these {to_delete} resource(s) via {}? [y/N] ",
+                via.join(" and ")
             );
             if !crate::guard::confirm(&prompt, input, out)? {
                 writeln!(out, "retake: nothing deleted")?;
@@ -334,14 +418,16 @@ pub async fn run(
     for entry in &plan.outstanding {
         let r = &entry.record;
         let what = format!("{} {}", escape::line(&r.kind), escape::line(&r.id));
-        let result = match resource::endpoint(&r.provider, &r.kind) {
-            None => Reaped::Failed(format!(
+        let why_blocked = blocked.iter().find(|(p, _)| r.provider == p.prefix());
+        let result = match (resource::endpoint(&r.provider, &r.kind), why_blocked) {
+            (None, _) => Reaped::Failed(format!(
                 "Retake cannot delete {} {}",
                 escape::line(&r.provider),
                 escape::line(&r.kind)
             )),
-            Some(_) if !safe_id(&r.id) => Reaped::Failed("not a valid ID".into()),
-            Some(e) => client.reap(e, &r.id).await,
+            (Some(_), Some((_, why))) => Reaped::Failed(why.clone()),
+            (Some(_), None) if !safe_id(&r.id) => Reaped::Failed("not a valid ID".into()),
+            (Some(e), None) => client.reap(e, &r.id).await,
         };
         match &result {
             Reaped::Deleted => writeln!(out, "retake: deleted {what}")?,
@@ -420,8 +506,10 @@ mod tests {
             .unwrap()
             .port();
         let secret = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ_-xyz";
-        let client = Client::new(format!("http://user:{secret}@127.0.0.1:{port}"), None).unwrap();
-        assert_eq!(client.destination(), format!("http://127.0.0.1:{port}"));
+        let base = format!("http://user:{secret}@127.0.0.1:{port}");
+        let to = Destination::new(Provider::Anthropic, Ok(base), |_| None);
+        assert_eq!(to.printable(), format!("http://127.0.0.1:{port}"));
+        let client = Client::new(vec![to]).unwrap();
         let file = resource::endpoint("anthropic", "file").unwrap();
         let Reaped::Failed(why) = client.reap(file, "file_1").await else {
             panic!("nothing listens on {port}");
@@ -446,8 +534,9 @@ mod tests {
             )
             .mount(&provider)
             .await;
-        let key = Credential::ApiKey("retake-test-token-not-real".into());
-        let client = Client::new(provider.uri(), Some(key)).unwrap();
+        let key = |v: &str| (v == "ANTHROPIC_API_KEY").then(|| "retake-test-not-real".to_owned());
+        let to = Destination::new(Provider::Anthropic, Ok(provider.uri()), key);
+        let client = Client::new(vec![to]).unwrap();
         let file = resource::endpoint("anthropic", "file").unwrap();
         let reaped = client.reap(file, "file_1").await;
         let received = elsewhere.received_requests().await.unwrap();
@@ -459,22 +548,70 @@ mod tests {
         assert_eq!(reaped, Reaped::Failed("the provider answered 307".into()));
     }
 
+    fn env<'a>(vars: &'a [(&str, &str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |name| {
+            vars.iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| (*v).to_owned())
+        }
+    }
+
     #[test]
-    fn credentials_prefer_the_api_key_and_skip_empty_values() {
-        let c = |k: Option<&str>, t: Option<&str>| {
-            Credential::from_env(k.map(Into::into), t.map(Into::into))
+    fn anthropic_credentials_prefer_the_api_key_and_skip_empty_values() {
+        let a = |vars: &[(&str, &str)]| {
+            Destination::new(Provider::Anthropic, Ok("http://a".into()), env(vars)).headers
         };
+        let version = ("anthropic-version", "2023-06-01".to_owned());
         assert_eq!(
-            c(Some("k"), Some("t")),
-            Some(Credential::ApiKey("k".into()))
+            a(&[("ANTHROPIC_API_KEY", "k"), ("ANTHROPIC_AUTH_TOKEN", "t")]),
+            [("x-api-key", "k".to_owned()), version.clone()]
         );
         assert_eq!(
-            c(Some(""), Some("t")),
-            Some(Credential::AuthToken("t".into()))
+            a(&[("ANTHROPIC_API_KEY", ""), ("ANTHROPIC_AUTH_TOKEN", "t")]),
+            [("authorization", "Bearer t".to_owned()), version.clone()]
         );
-        assert_eq!(c(None, Some("t")), Some(Credential::AuthToken("t".into())));
-        assert_eq!(c(None, Some(" ")), None);
-        assert_eq!(format!("{:?}", c(Some("secret"), None)), "Some(ApiKey(..))");
+        assert_eq!(a(&[("ANTHROPIC_AUTH_TOKEN", " ")]), [version]);
+        let none = Destination::new(Provider::Anthropic, Ok("http://a".into()), env(&[]));
+        assert_eq!(
+            none.blocked().as_deref(),
+            Some(
+                "neither ANTHROPIC_API_KEY nor ANTHROPIC_AUTH_TOKEN is set; reap deletes with \
+                 your own credentials"
+            )
+        );
+        let key = Destination::new(
+            Provider::Anthropic,
+            Ok("http://a".into()),
+            env(&[("ANTHROPIC_API_KEY", "secret")]),
+        );
+        assert!(!format!("{key:?}").contains("secret"), "{key:?}");
+    }
+
+    #[test]
+    fn openai_credentials_are_a_bearer_key_with_organization_and_project() {
+        let vars = [
+            ("OPENAI_API_KEY", "k"),
+            ("OPENAI_ORG_ID", "org-1"),
+            ("OPENAI_PROJECT_ID", "proj_1"),
+        ];
+        let to = Destination::new(Provider::OpenAi, Ok("http://o".into()), env(&vars));
+        assert_eq!(
+            to.headers,
+            [
+                ("authorization", "Bearer k".to_owned()),
+                ("openai-organization", "org-1".to_owned()),
+                ("openai-project", "proj_1".to_owned()),
+            ]
+        );
+        assert_eq!(to.blocked(), None);
+        assert_eq!(to.printable(), "http://o/v1");
+        let none = Destination::new(Provider::OpenAi, Ok("http://o".into()), env(&[]));
+        assert_eq!(
+            none.blocked().as_deref(),
+            Some("OPENAI_API_KEY is not set; reap deletes with your own credentials")
+        );
+        let bad = Destination::new(Provider::OpenAi, Err("no /v1".into()), env(&vars));
+        assert_eq!(bad.blocked().as_deref(), Some("no /v1"));
     }
 
     #[test]

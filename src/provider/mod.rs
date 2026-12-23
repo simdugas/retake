@@ -8,6 +8,7 @@
 use crate::errors::ErrorClass;
 use crate::exchange::Provider;
 use crate::matcher::select::{Region, Regions};
+use crate::resource::Endpoint;
 use serde_json::Value;
 
 pub mod anthropic;
@@ -69,6 +70,27 @@ pub struct ProviderSpec {
     /// The JSON body of an error Retake itself returns on this provider's routes, in the
     /// provider's own shape, so SDKs raise their usual error.
     pub error_body: fn(&str, &str) -> Value,
+    /// The server-side resources a recording may create, which `resource` records track
+    /// and `retake reap` deletes (ADR 0003 item 9).
+    pub resources: &'static [Endpoint],
+    /// How `retake reap` authenticates, with the user's own credentials as the SDKs take
+    /// them (decisions RR5, OA13): the first of these variables that is set and not
+    /// empty.
+    pub credentials: &'static [Credential],
+    /// Headers `retake reap` sends with every request.
+    pub reap_headers: &'static [(&'static str, &'static str)],
+    /// Environment variables `retake reap` sends, when set, as the header named with
+    /// them.
+    pub env_headers: &'static [(&'static str, &'static str)],
+}
+
+/// One way to authenticate to a provider: an environment variable, sent in a header.
+#[derive(Debug)]
+pub struct Credential {
+    pub env: &'static str,
+    pub header: &'static str,
+    /// Whether the value is sent as `Bearer <value>`.
+    pub bearer: bool,
 }
 
 impl Provider {

@@ -87,12 +87,21 @@ fn ignores_failures_reads_and_other_endpoints() {
 
 #[test]
 fn endpoint_table_is_unique_and_well_formed() {
-    for (i, e) in ENDPOINTS.iter().enumerate() {
+    let all: Vec<&Endpoint> = endpoints().collect();
+    for (i, e) in all.iter().enumerate() {
         assert!(e.delete.1.ends_with("/{id}"), "{e:?}");
         assert!(!e.create.1.contains("{id}"), "{e:?}");
-        assert_eq!(endpoint(e.provider.prefix(), e.kind), Some(e));
-        assert!(ENDPOINTS[..i].iter().all(|o| o.kind != e.kind));
+        assert_eq!(endpoint(e.provider.prefix(), e.kind), Some(*e));
+        assert!(e.provider.spec().resources.contains(e), "{e:?}");
+        let same = |o: &&&Endpoint| o.provider == e.provider && o.kind == e.kind;
+        assert!(!all[..i].iter().any(|o| same(&o)), "{e:?}");
     }
+    assert_eq!(
+        endpoint("openai", "file").map(|e| e.delete.1),
+        Some("/v1/files/{id}")
+    );
+    assert_eq!(endpoint("openai", "message_batch"), None);
+    assert_eq!(endpoint("other", "file"), None);
     assert_eq!(fill("/v1/files/{id}", "f_1"), "/v1/files/f_1");
 }
 

@@ -17,7 +17,7 @@ Commands:
   ls        List every take: its test ID, age, the Retake version that recorded it, the models in its exchanges, its outcome or exit code, and why it is stale, if it is. Takes that cannot be read are listed with the reason and make it exit 1
   show      Show takes readably: when and by which Retake each was recorded and how its run ended, then every exchange as a conversation (system prompt, new turns, the reply with its text, tool calls, and stop reason), streams assembled from their events and how they ended, blobs as references, resources and session IDs. Long parts are cut unless `--full`. Colour when stdout is a terminal, unless `NO_COLOR` is set. Exits 1 when a take cannot be read or found
   upgrade   Rewrite takes recorded in the previous take format to the current one, keeping their meaning. Every take this Retake reads is in format 1, the only format so far, so there is nothing to rewrite yet
-  reap      Delete the server-side resources (uploaded files, message batches) that recordings created and did not delete, as listed by `resource` records in the committed takes and in `_resource.take`, using your own ANTHROPIC_API_KEY. Lists them and asks first; never deletes anything not named by such a record. Unlike `retake clean`, it acts on the provider account, not on local files. Uses ANTHROPIC_AUTH_TOKEN (as a bearer token) when ANTHROPIC_API_KEY is unset
+  reap      Delete the server-side resources (uploaded files, message batches) that recordings created and did not delete, as listed by `resource` records in the committed takes and in `_resource.take`, using your own ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN, as a bearer token) and OPENAI_API_KEY. Lists them and asks first; never deletes anything not named by such a record. Unlike `retake clean`, it acts on the provider account, not on local files
   init      Set up a project for Retake: add `*.take.partial` and `_resource.take` to `.gitignore` and mark the takes directory's `_blobs/` files as binary in `.gitattributes`, both in the current directory (creating them if needed). Running it again changes nothing
   help      Print this message or the help of the given subcommand(s)
 
@@ -158,7 +158,7 @@ Options:
 ## `retake reap`
 
 ```text
-Delete the server-side resources (uploaded files, message batches) that recordings created and did not delete, as listed by `resource` records in the committed takes and in `_resource.take`, using your own ANTHROPIC_API_KEY. Lists them and asks first; never deletes anything not named by such a record. Unlike `retake clean`, it acts on the provider account, not on local files. Uses ANTHROPIC_AUTH_TOKEN (as a bearer token) when ANTHROPIC_API_KEY is unset
+Delete the server-side resources (uploaded files, message batches) that recordings created and did not delete, as listed by `resource` records in the committed takes and in `_resource.take`, using your own ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN, as a bearer token) and OPENAI_API_KEY. Lists them and asks first; never deletes anything not named by such a record. Unlike `retake clean`, it acts on the provider account, not on local files
 
 Usage: retake reap [OPTIONS]
 
@@ -167,6 +167,7 @@ Options:
   -n, --dry-run                     List the outstanding resources without deleting anything
   -y, --yes                         Delete without asking (required when not on a TTY). `RETAKE_ASSUME_YES` accepts `1`/`true`/`yes`/`on` [env: RETAKE_ASSUME_YES=]
       --record-anthropic-url <URL>  Where to send Anthropic deletions, as for `retake record`: this flag, else your ANTHROPIC_BASE_URL, else https://api.anthropic.com [env: RETAKE_RECORD_ANTHROPIC_URL=]
+      --record-openai-url <URL>     Where to send OpenAI deletions, as for `retake record`: this flag, else your OPENAI_BASE_URL, else https://api.openai.com/v1 [env: RETAKE_RECORD_OPENAI_URL=]
   -h, --help                        Print help
 ```
 

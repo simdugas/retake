@@ -58,10 +58,10 @@ pub enum Command {
     Upgrade(UpgradeArgs),
     /// Delete the server-side resources (uploaded files, message batches) that
     /// recordings created and did not delete, as listed by `resource` records in the
-    /// committed takes and in `_resource.take`, using your own ANTHROPIC_API_KEY. Lists
-    /// them and asks first; never deletes anything not named by such a record. Unlike
-    /// `retake clean`, it acts on the provider account, not on local files. Uses
-    /// ANTHROPIC_AUTH_TOKEN (as a bearer token) when ANTHROPIC_API_KEY is unset.
+    /// committed takes and in `_resource.take`, using your own ANTHROPIC_API_KEY (or
+    /// ANTHROPIC_AUTH_TOKEN, as a bearer token) and OPENAI_API_KEY. Lists them and asks
+    /// first; never deletes anything not named by such a record. Unlike `retake clean`,
+    /// it acts on the provider account, not on local files.
     Reap(ReapArgs),
     /// Set up a project for Retake: add `*.take.partial` and `_resource.take` to
     /// `.gitignore` and mark the
@@ -100,6 +100,21 @@ pub struct ReapArgs {
     /// ANTHROPIC_BASE_URL, else https://api.anthropic.com.
     #[arg(long, env = "RETAKE_RECORD_ANTHROPIC_URL", value_name = "URL")]
     pub record_anthropic_url: Option<String>,
+
+    /// Where to send OpenAI deletions, as for `retake record`: this flag, else your
+    /// OPENAI_BASE_URL, else https://api.openai.com/v1.
+    #[arg(long, env = "RETAKE_RECORD_OPENAI_URL", value_name = "URL")]
+    pub record_openai_url: Option<String>,
+}
+
+impl ReapArgs {
+    /// The `--record-*-url` flag for `provider`, if given.
+    pub fn record_url(&self, provider: Provider) -> Option<&str> {
+        match provider {
+            Provider::Anthropic => self.record_anthropic_url.as_deref(),
+            Provider::OpenAi => self.record_openai_url.as_deref(),
+        }
+    }
 }
 
 #[derive(Debug, Args)]
