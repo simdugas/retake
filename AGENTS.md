@@ -13,6 +13,7 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo test
 python3 .github/scripts/check-escape-hatches.py
 python3 .github/scripts/changelog.py check
+rumdl check .
 cd python/pytest-retake
 uv run ruff check . ../../examples/pytest_refund ../../examples/pytest_docs \
   ../../.github/scripts/changelog.py ../../.github/scripts/test_changelog.py
