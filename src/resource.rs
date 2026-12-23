@@ -1,6 +1,6 @@
 //! Server-side resources created while recording (ADR 0001 item 4, ADR 0003 item 9).
 //!
-//! A provider adapter, here the [`ENDPOINTS`] table, recognises the requests that create
+//! Each provider's [`endpoints`] recognise the requests that create
 //! and delete a resource. When such an exchange completes successfully the take gets a
 //! `resource` record:
 //!
@@ -52,36 +52,16 @@ pub struct Endpoint {
     pub cancel: Option<Route>,
 }
 
-/// Every resource kind Retake tracks, in one place so other providers and kinds can be
-/// added (Anthropic API reference, checked 2026-12-05):
-///
-/// - Files API: `POST /v1/files` uploads (multipart), `DELETE /v1/files/{file_id}`
-///   deletes (`{"id":…,"type":"file_deleted"}`).
-/// - Message Batches: `POST /v1/messages/batches` creates, `DELETE
-///   /v1/messages/batches/{id}` deletes a batch that has ended processing; one still in
-///   progress must first be cancelled with `POST /v1/messages/batches/{id}/cancel`.
-pub const ENDPOINTS: &[Endpoint] = &[
-    Endpoint {
-        provider: Provider::Anthropic,
-        kind: "file",
-        create: ("POST", "/v1/files"),
-        delete: ("DELETE", "/v1/files/{id}"),
-        cancel: None,
-    },
-    Endpoint {
-        provider: Provider::Anthropic,
-        kind: "message_batch",
-        create: ("POST", "/v1/messages/batches"),
-        delete: ("DELETE", "/v1/messages/batches/{id}"),
-        cancel: Some(("POST", "/v1/messages/batches/{id}/cancel")),
-    },
-];
+/// Every resource kind Retake tracks: each provider's
+/// [`resources`](crate::provider::ProviderSpec::resources), in [`Provider::ALL`] order.
+pub fn endpoints() -> impl Iterator<Item = &'static Endpoint> {
+    Provider::ALL.iter().flat_map(|p| p.spec().resources)
+}
 
 /// The endpoint of `kind` at `provider` (a record's `provider` string).
 pub fn endpoint(provider: &str, kind: &str) -> Option<&'static Endpoint> {
-    ENDPOINTS
-        .iter()
-        .find(|e| e.provider.prefix() == provider && e.kind == kind)
+    let provider = Provider::from_prefix(provider)?;
+    provider.spec().resources.iter().find(|e| e.kind == kind)
 }
 
 /// What a `resource` record says happened.
@@ -106,7 +86,7 @@ pub struct ResourceRecord {
     pub exchange: Option<usize>,
     /// Provider route prefix, e.g. `anthropic`.
     pub provider: String,
-    /// The resource kind, e.g. `file` or `message_batch` ([`ENDPOINTS`]).
+    /// The resource kind, e.g. `file` or `message_batch` ([`endpoints`]).
     pub kind: String,
     /// The provider's ID for it.
     pub id: String,
@@ -168,14 +148,14 @@ pub struct Detected {
 }
 
 /// The resource `exchange` created or deleted, if it is a successful (2xx) exchange with
-/// one of the [`ENDPOINTS`]. Streamed responses never create resources.
+/// one of its provider's [`endpoints`]. Streamed responses never create resources.
 pub fn detect(exchange: &Exchange) -> Option<Detected> {
     let (request, response) = (&exchange.request, &exchange.response);
     if !(200..300).contains(&response.status) {
         return None;
     }
     let path = request.path.trim_end_matches('/');
-    for e in ENDPOINTS.iter().filter(|e| e.provider == request.provider) {
+    for e in request.provider.spec().resources {
         if request.method == e.create.0 && path == e.create.1 {
             let body: Value = serde_json::from_slice(response.body.full()?).ok()?;
             let id = body.get("id")?.as_str().filter(|s| !s.is_empty())?;

@@ -450,3 +450,158 @@ async fn one_take_holds_both_providers() {
     assert_eq!(read(&a2), read(&a));
     assert_eq!(read(&o2), read(&o));
 }
+
+/// A curl upload to OpenAI's Files API through the proxy.
+fn upload(name: &str) -> String {
+    format!(
+        "echo hello > {name}.txt\n\
+         curl -sS --noproxy '*' -o {name}.json -X POST \"$OPENAI_BASE_URL/files\" \
+         -H 'authorization: Bearer {API_KEY}' -F purpose=assistants -F 'file=@{name}.txt'\n"
+    )
+}
+
+fn reap(work: &Path, args: &[&str]) -> Command {
+    let mut cmd = retake();
+    cmd.current_dir(work)
+        .args(["reap", "--yes", "--takes-dir", "takes"])
+        .args(args);
+    cmd
+}
+
+async fn files_api(server: &MockServer, id: &str) {
+    Mock::given(method("POST"))
+        .and(path("/v1/files"))
+        .respond_with(json_response(
+            200,
+            &json!({"id": id, "object": "file", "bytes": 6, "filename": "f.txt",
+                    "purpose": "assistants"}),
+        ))
+        .mount(server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path(format!("/v1/files/{id}")))
+        .respond_with(json_response(
+            200,
+            &json!({"id": id, "object": "file", "deleted": true}),
+        ))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uploaded_files_are_tracked_and_reaped_with_the_users_key() {
+    let work = tempfile::tempdir().unwrap();
+    let work = work.path();
+    let upstream = MockServer::start().await;
+    files_api(&upstream, "file-abc123").await;
+
+    let (out, err) = run(record(&work.join("takes"), &upstream, &upload("u")).current_dir(work));
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    let resources: Vec<Value> = take_lines(&work.join("takes"))
+        .into_iter()
+        .filter(|l| l["type"] == "resource")
+        .collect();
+    assert_eq!(
+        resources,
+        [
+            json!({"type": "resource", "exchange": 0, "provider": "openai", "kind": "file",
+                "id": "file-abc123", "action": "created"})
+        ]
+    );
+
+    let (out, err) = run(reap(
+        work,
+        &["--record-openai-url", &format!("{}/v1", upstream.uri())],
+    )
+    .env("OPENAI_API_KEY", "sk-reap-key")
+    .env("OPENAI_ORG_ID", "org-reap")
+    .env("OPENAI_PROJECT_ID", "proj_reap"));
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(err.contains("deleted file file-abc123"), "{err}");
+    let deletes: Vec<_> = upstream
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.method.as_str() == "DELETE")
+        .collect();
+    assert_eq!(deletes.len(), 1);
+    let h = |name: &str| {
+        deletes[0]
+            .headers
+            .get(name)
+            .map(|v| v.to_str().unwrap().to_owned())
+    };
+    assert_eq!(deletes[0].url.path(), "/v1/files/file-abc123");
+    assert_eq!(h("authorization").as_deref(), Some("Bearer sk-reap-key"));
+    assert_eq!(h("openai-organization").as_deref(), Some("org-reap"));
+    assert_eq!(h("openai-project").as_deref(), Some("proj_reap"));
+    assert_eq!(h("anthropic-version"), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_without_a_key_fails_only_its_own_deletions() {
+    let work = tempfile::tempdir().unwrap();
+    let work = work.path();
+    let upstream = MockServer::start().await;
+    files_api(&upstream, "file-openai1").await;
+    Mock::given(method("POST"))
+        .and(path("/v1/files"))
+        .and(header("x-api-key", "sk-ant-test"))
+        .respond_with(json_response(
+            200,
+            &json!({"id": "file_ant1", "type": "file"}),
+        ))
+        .with_priority(1)
+        .mount(&upstream)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/v1/files/file_ant1"))
+        .respond_with(json_response(
+            200,
+            &json!({"id": "file_ant1", "type": "file_deleted"}),
+        ))
+        .mount(&upstream)
+        .await;
+    let anthropic_upload = "echo hi > a.txt\n\
+        curl -sS --noproxy '*' -o a.json -X POST \"$ANTHROPIC_BASE_URL/v1/files\" \
+        -H 'x-api-key: sk-ant-test' -F 'file=@a.txt'\n";
+    let script = format!("{anthropic_upload}{}", upload("o"));
+    let (out, err) = run(record(&work.join("takes"), &upstream, &script)
+        .current_dir(work)
+        .env("RETAKE_RECORD_ANTHROPIC_URL", upstream.uri()));
+    assert_eq!(out.status.code(), Some(0), "{err}");
+
+    let urls = [
+        "--record-anthropic-url".to_owned(),
+        upstream.uri(),
+        "--record-openai-url".to_owned(),
+        format!("{}/v1", upstream.uri()),
+    ];
+    let urls: Vec<&str> = urls.iter().map(String::as_str).collect();
+    let (out, err) = run(&mut reap(work, &urls));
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "no provider can be reached: {err}"
+    );
+    assert!(
+        err.contains("neither ANTHROPIC_API_KEY nor ANTHROPIC_AUTH_TOKEN is set")
+            && err.contains("OPENAI_API_KEY is not set"),
+        "{err}"
+    );
+
+    let (out, err) = run(reap(work, &urls).env("ANTHROPIC_API_KEY", "sk-ant-reap"));
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "OpenAI's file is still outstanding: {err}"
+    );
+    assert!(
+        err.contains("error: cannot delete OpenAI resources: OPENAI_API_KEY is not set"),
+        "{err}"
+    );
+    assert!(err.contains("deleted file file_ant1"), "{err}");
+    assert!(err.contains("could not delete file file-openai1"), "{err}");
+    assert!(err.contains("reaped 1 of 2"), "{err}");
+}

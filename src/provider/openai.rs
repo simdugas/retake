@@ -1,8 +1,10 @@
 //! The OpenAI Chat Completions API (decision round OA, 2026-12-22).
 
-use super::ProviderSpec;
+use super::{Credential, ProviderSpec};
 use crate::errors::ErrorClass;
+use crate::exchange::Provider;
 use crate::matcher::select::{Region, Regions};
+use crate::resource::Endpoint;
 use serde_json::{Value, json};
 
 pub static SPEC: ProviderSpec = ProviderSpec {
@@ -48,7 +50,30 @@ pub static SPEC: ProviderSpec = ProviderSpec {
     stream_error,
     body_error,
     error_body,
+    resources: &RESOURCES,
+    credentials: &[Credential {
+        env: "OPENAI_API_KEY",
+        header: "authorization",
+        bearer: true,
+    }],
+    reap_headers: &[],
+    env_headers: &[
+        ("OPENAI_ORG_ID", "openai-organization"),
+        ("OPENAI_PROJECT_ID", "openai-project"),
+    ],
 };
+
+/// The resources Retake tracks (decision log row OA12; API reference, checked
+/// 2026-12-23): files, uploaded with `POST /v1/files` and deleted with
+/// `DELETE /v1/files/{file_id}`. Batches can be cancelled but never deleted, so they are
+/// not tracked; their input and output files are files.
+static RESOURCES: [Endpoint; 1] = [Endpoint {
+    provider: Provider::OpenAi,
+    kind: "file",
+    create: ("POST", "/v1/files"),
+    delete: ("DELETE", "/v1/files/{id}"),
+    cancel: None,
+}];
 
 /// Regions of a Chat Completions body:
 ///
