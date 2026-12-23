@@ -1,0 +1,41 @@
+openai.take
+  test      t.py::test_edge
+  recorded  2026-12-06T12:00:00.000Z (12h ago) by Retake <version>
+  result    incomplete
+  stale     no
+  models    gpt-test
+  exchanges 4
+  unscanned allowed for image/*; no part stored unscanned
+
+#0 POST /v1/chat/completions -> 200, streamed
+   model gpt-test, request-id req_s1
+   system    You are a refund agent. [+1 line]
+   tools     get_order
+   user
+     refund this
+     image: image/png, 8 bytes inline (base64)
+   assistant  stop tool_calls, tokens 40 in, 12 out, 32 cache read
+     Looking it up.
+     tool_use get_order {"id":100}  call_1
+   stream    8 events, complete after 0.012s
+
+#1 POST /v1/chat/completions -> 200
+   model gpt-test
+   user
+     something unsafe
+   assistant  stop stop
+     refusal
+       I can't help with that.
+
+#2 POST /v1/chat/completions -> 429
+   model gpt-test
+   user
+     again
+   error insufficient_quota: You exceeded your current quota. (an account error; by its status alone, a transient error)
+
+#3 POST /v1/chat/completions -> 200, streamed
+   model gpt-test
+   user
+     mid-stream
+     error server_error: The server had an error. (in the stream: a transient error)
+   stream    1 event, complete after 0.006s

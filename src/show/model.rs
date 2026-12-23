@@ -10,6 +10,8 @@
 //! dropped for a retry, streams that never ended, and blob references (never their
 //! content).
 
+mod openai;
+
 use crate::exchange::Provider;
 use crate::ls::Entry;
 use crate::resource::ResourceRecord;
@@ -86,9 +88,9 @@ pub struct ResponseView {
 #[derive(Debug, Clone)]
 pub enum Payload {
     Empty,
-    /// A Messages API request.
+    /// A conversation request: Anthropic Messages or OpenAI Chat Completions.
     Request(MessagesRequest),
-    /// A Messages API response.
+    /// A conversation response.
     Message(Message),
     /// An API error body.
     Error(ApiError),
@@ -180,6 +182,8 @@ pub enum Block {
         is_error: bool,
         content: Vec<Block>,
     },
+    /// The model declined to answer (OpenAI's `refusal`).
+    Refusal(String),
     /// An image or document.
     Media {
         kind: String,
@@ -325,7 +329,7 @@ fn exchange(index: usize, p: &Pending, dropped: Option<usize>, blobs: &BlobDir) 
         let payload = if r.get("stream").and_then(Value::as_bool) == Some(true) {
             Payload::Stream(stream(provider, &p.events, p.end, blobs))
         } else {
-            response_body(r, blobs)
+            response_body(provider, r, blobs)
         };
         ResponseView {
             status: r
@@ -333,7 +337,7 @@ fn exchange(index: usize, p: &Pending, dropped: Option<usize>, blobs: &BlobDir) 
                 .and_then(Value::as_u64)
                 .and_then(|s| u16::try_from(s).ok())
                 .unwrap_or_default(),
-            request_id: headers(r, "request-id"),
+            request_id: headers(r, provider.spec().request_id_header),
             payload,
         }
     });
@@ -356,7 +360,7 @@ fn exchange(index: usize, p: &Pending, dropped: Option<usize>, blobs: &BlobDir) 
         method: str_at(request, "method").unwrap_or_default(),
         query: str_at(request, "query"),
         api_version,
-        request: request_body(request, &path, blobs),
+        request: request_body(provider, request, &path, blobs),
         path,
         response,
         fate,
@@ -397,11 +401,15 @@ fn first_new_message(messages: &[Message]) -> usize {
         .map_or(0, |i| i + 1)
 }
 
-fn request_body(record: &Value, path: &str, blobs: &BlobDir) -> Payload {
+fn request_body(provider: Provider, record: &Value, path: &str, blobs: &BlobDir) -> Payload {
     if let Some(p) = body(record, blobs) {
         return p;
     }
     let json = &record["body"];
+    if provider == Provider::OpenAi {
+        return openai::request(json, path)
+            .map_or_else(|| Payload::Json(json.clone()), Payload::Request);
+    }
     match json.get("messages").and_then(Value::as_array) {
         Some(messages) if path.ends_with("/messages") => {
             let messages: Vec<Message> = messages.iter().map(|m| message(m, blobs)).collect();
@@ -425,11 +433,14 @@ fn request_body(record: &Value, path: &str, blobs: &BlobDir) -> Payload {
     }
 }
 
-fn response_body(record: &Value, blobs: &BlobDir) -> Payload {
+fn response_body(provider: Provider, record: &Value, blobs: &BlobDir) -> Payload {
     if let Some(p) = body(record, blobs) {
         return p;
     }
     let json = &record["body"];
+    if provider == Provider::OpenAi {
+        return openai::response(json).unwrap_or_else(|| Payload::Json(json.clone()));
+    }
     if let Some(e) = api_error(json) {
         return Payload::Error(e);
     }
@@ -615,6 +626,27 @@ fn stream(
     end: Option<&Value>,
     blobs: &BlobDir,
 ) -> StreamView {
+    let (message, errors) = match provider {
+        Provider::Anthropic => anthropic_stream(events, blobs),
+        Provider::OpenAi => openai::stream(events),
+    };
+    StreamView {
+        provider,
+        events: events.len(),
+        ended_ms: end.and_then(|e| e.get("offset_ms")).and_then(Value::as_u64),
+        end: match end.and_then(|e| str_at(e, "outcome")).as_deref() {
+            None => StreamEnd::Unfinished,
+            Some("complete") => StreamEnd::Complete,
+            Some("client_closed") => StreamEnd::ClientClosed,
+            Some(_) => StreamEnd::UpstreamError,
+        },
+        message,
+        errors,
+    }
+}
+
+/// The message a Messages API stream's events build, and its `error` events.
+fn anthropic_stream(events: &[&Value], blobs: &BlobDir) -> (Option<Message>, Vec<ApiError>) {
     let mut assembled: Option<Message> = None;
     let mut blocks: BTreeMap<u64, (Block, String)> = BTreeMap::new();
     let mut errors = Vec::new();
@@ -678,19 +710,7 @@ fn stream(
     if let Some(m) = assembled.as_mut() {
         m.blocks = blocks.into_values().map(|(b, _)| b).collect();
     }
-    StreamView {
-        provider,
-        events: events.len(),
-        ended_ms: end.and_then(|e| e.get("offset_ms")).and_then(Value::as_u64),
-        end: match end.and_then(|e| str_at(e, "outcome")).as_deref() {
-            None => StreamEnd::Unfinished,
-            Some("complete") => StreamEnd::Complete,
-            Some("client_closed") => StreamEnd::ClientClosed,
-            Some(_) => StreamEnd::UpstreamError,
-        },
-        message: assembled,
-        errors,
-    }
+    (assembled, errors)
 }
 
 fn str_at(v: &Value, key: &str) -> Option<String> {

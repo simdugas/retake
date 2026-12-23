@@ -28,6 +28,7 @@ pub static SPEC: ProviderSpec = ProviderSpec {
         "retry-after",
         "location",
     ],
+    request_id_header: "request-id",
     beta_headers: &["anthropic-beta"],
     version_headers: &["anthropic-version"],
     regions,

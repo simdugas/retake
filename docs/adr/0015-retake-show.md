@@ -32,7 +32,9 @@ viewer must not undo or weaken that.
 3. **A view model separate from its renderers.** One module turns a take into a view of
    its conversation and elides nothing; a renderer turns the view into output. The
    terminal renderer is the only one now; an `--html` renderer, later, reuses the same
-   view model.
+   view model. The view is the same for every provider: OpenAI Chat Completions maps
+   onto the messages, blocks and usage Anthropic's Messages API does (decision log
+   row OA14).
 4. **Takes are named by file, by path, or by test ID.** Each argument is a take file's
    path, a path relative to the takes directory (with or without `.take`), or a test ID
    as `retake ls` prints it, tried in that order. Without arguments, every take in the

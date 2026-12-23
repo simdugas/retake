@@ -44,6 +44,9 @@ pub struct ProviderSpec {
     /// Response headers that may be stored in an exchange and served on replay (ADR 0005
     /// item 2).
     pub response_headers: &'static [&'static str],
+    /// The response header with the provider's ID for the request, which `retake show`
+    /// prints.
+    pub request_id_header: &'static str,
     /// Request headers compared as unordered sets of comma-separated values (ADR 0007
     /// item 15).
     pub beta_headers: &'static [&'static str],

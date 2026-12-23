@@ -697,3 +697,124 @@ fn a_linked_take_is_refused() {
     let err = format!("{:#}", load(&linked, now()).unwrap_err());
     assert!(err.contains("symbolic link"), "{err}");
 }
+
+#[test]
+fn refund_openai() {
+    snapshot(
+        "refund_openai",
+        &show(
+            &root().join("examples/refund_openai"),
+            &[],
+            Options::default(),
+        ),
+    );
+}
+
+fn openai_request(n: usize, body: serde_json::Value) -> serde_json::Value {
+    json!({"type": "request", "exchange": n, "provider": "openai", "method": "POST",
+           "path": "/v1/chat/completions", "headers": [], "body": body})
+}
+
+fn chunk(n: usize, offset: u64, data: serde_json::Value) -> serde_json::Value {
+    json!({"type": "event", "exchange": n, "offset_ms": offset, "data": data})
+}
+
+#[test]
+fn openai_streams_refusals_and_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = |choices: serde_json::Value| {
+        json!({"id": "chatcmpl-9", "object": "chat.completion.chunk", "model": "gpt-test",
+               "choices": choices})
+    };
+    let delta = |d: serde_json::Value| json!([{"index": 0, "delta": d, "finish_reason": null}]);
+    let records = vec![
+        openai_request(
+            0,
+            json!({"model": "gpt-test", "stream": true,
+            "stream_options": {"include_usage": true},
+            "tools": [{"type": "function", "function": {"name": "get_order"}}],
+            "messages": [
+                {"role": "system", "content": "You are a refund agent."},
+                {"role": "developer", "content": [{"type": "text", "text": "Be brief."}]},
+                {"role": "user", "content": [
+                    {"type": "text", "text": "refund this"},
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
+                ]}
+            ]}),
+        ),
+        json!({"type": "response", "exchange": 0, "status": 200,
+               "headers": [["content-type", "text/event-stream"], ["x-request-id", "req_s1"]],
+               "stream": true}),
+        chunk(
+            0,
+            5,
+            base(delta(json!({"role": "assistant", "content": ""}))),
+        ),
+        chunk(0, 6, base(delta(json!({"content": "Looking it "})))),
+        chunk(0, 7, base(delta(json!({"content": "up."})))),
+        chunk(
+            0,
+            8,
+            base(delta(json!({"tool_calls": [{"index": 0, "id": "call_1",
+            "type": "function", "function": {"name": "get_order", "arguments": "{\"id\""}}]}))),
+        ),
+        chunk(
+            0,
+            9,
+            base(delta(json!({"tool_calls": [{"index": 0,
+            "function": {"arguments": ":100}"}}]}))),
+        ),
+        chunk(
+            0,
+            10,
+            base(json!([{"index": 0, "delta": {}, "finish_reason": "tool_calls"}])),
+        ),
+        chunk(
+            0,
+            11,
+            json!({"id": "chatcmpl-9", "object": "chat.completion.chunk",
+            "model": "gpt-test", "choices": [],
+            "usage": {"prompt_tokens": 40, "completion_tokens": 12,
+                      "prompt_tokens_details": {"cached_tokens": 32}}}),
+        ),
+        json!({"type": "event", "exchange": 0, "offset_ms": 12, "data_text": "[DONE]"}),
+        json!({"type": "stream_end", "exchange": 0, "offset_ms": 12, "outcome": "complete"}),
+        openai_request(
+            1,
+            json!({"model": "gpt-test",
+            "messages": [{"role": "user", "content": "something unsafe"}]}),
+        ),
+        json!({"type": "response", "exchange": 1, "status": 200, "headers": [],
+            "body": {"id": "chatcmpl-r", "object": "chat.completion", "model": "gpt-test",
+                "choices": [{"index": 0, "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": null,
+                                "refusal": "I can't help with that."}}]}}),
+        openai_request(
+            2,
+            json!({"model": "gpt-test",
+            "messages": [{"role": "user", "content": "again"}]}),
+        ),
+        json!({"type": "response", "exchange": 2, "status": 429, "headers": [],
+            "body": {"error": {"message": "You exceeded your current quota.",
+                "type": "insufficient_quota", "param": null, "code": "insufficient_quota"}}}),
+        openai_request(
+            3,
+            json!({"model": "gpt-test", "stream": true,
+            "messages": [{"role": "user", "content": "mid-stream"}]}),
+        ),
+        json!({"type": "response", "exchange": 3, "status": 200,
+               "headers": [["content-type", "text/event-stream"]], "stream": true}),
+        chunk(
+            3,
+            5,
+            json!({"error": {"message": "The server had an error.",
+            "type": "server_error", "param": null, "code": null}}),
+        ),
+        json!({"type": "stream_end", "exchange": 3, "offset_ms": 6, "outcome": "complete"}),
+    ];
+    let target = write_take(dir.path(), "openai.take", &records);
+    snapshot(
+        "openai",
+        &render(&load(&target, now()).unwrap(), &Options::default()),
+    );
+}

@@ -41,6 +41,7 @@ pub static SPEC: ProviderSpec = ProviderSpec {
         "x-ratelimit-remaining-project-tokens",
         "x-ratelimit-reset-project-tokens",
     ],
+    request_id_header: "x-request-id",
     beta_headers: &["openai-beta"],
     version_headers: &[],
     regions,
