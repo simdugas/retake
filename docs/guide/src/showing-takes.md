@@ -65,12 +65,17 @@ For the take itself, `retake show` shows:
 For each exchange, numbered as in the take file, it shows:
 
 - The method, path and status, and the requested model. It also shows the serving model
-  if that differs, the `request-id` and the `anthropic-version` sent.
-- For a Messages API request, the system prompt, the tool names and the new turn. The new
-  turn is the messages after the last assistant turn, which the request answers. The
-  earlier messages repeat what the previous exchanges showed.
+  if that differs, the request ID (`request-id`, or OpenAI's `x-request-id`) and the
+  `anthropic-version` sent.
+- For a Messages API or Chat Completions request, the system prompt, the tool names and
+  the new turn. For OpenAI, the system prompt joins the `system` and `developer`
+  messages, and `tool` messages show as tool results. The new turn is the messages after
+  the last assistant turn, which the request answers. The earlier messages repeat what
+  the previous exchanges showed.
 - The reply: its text, tool calls with their name and input as compact JSON, tool
-  results, thinking, the stop reason and token usage.
+  results, thinking, refusals, the stop reason (OpenAI's `finish_reason`) and token
+  usage. OpenAI tool-call arguments are parsed from their JSON string, and a stream's
+  tool-call fragments are joined.
 - For an API error, its type, its message, and how recording classifies it by its status
   and error type: `an account error`, `a transient error` or `a request error, kept`. If
   the error type made the class stricter, it also notes the status's own class. See

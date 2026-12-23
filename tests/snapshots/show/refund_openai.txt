@@ -1,0 +1,35 @@
+_main.take
+  test      _main
+  recorded  2026-12-23T15:25:45.324Z (0s ago) by Retake <version>
+  result    exit 0
+  stale     no
+  models    gpt-5.6-luna
+  exchanges 3
+
+#0 POST /v1/chat/completions -> 200
+   model gpt-5.6-luna, request-id req_4fd2723bbb264c638d0d6e6defa9c731
+   tools     get_order, refund_order
+   user
+     refund half of order 100
+   assistant  stop tool_calls, tokens 178 in, 17 out
+     tool_use get_order {"id":100}  call_Mq3TQKFYi9MC62wRjvjH6pEF
+
+#1 POST /v1/chat/completions -> 200
+   model gpt-5.6-luna, request-id req_56369c316aae4f578d542c1a55532cf5
+   tools     get_order, refund_order
+   (2 messages before this turn; --full shows them)
+   tool
+     tool_result  call_Mq3TQKFYi9MC62wRjvjH6pEF
+       {"id":100,"status":"Arrived","total":8000,"refund":0}
+   assistant  stop tool_calls, tokens 225 in, 23 out
+     tool_use refund_order {"amount":4000,"id":100}  call_v8bHxrBCfgL3DJDlAbaAQHvz
+
+#2 POST /v1/chat/completions -> 200
+   model gpt-5.6-luna, request-id req_3f7d8f53da1b48768ecd49d229dcbe3e
+   tools     get_order, refund_order
+   (4 messages before this turn; --full shows them)
+   tool
+     tool_result  call_v8bHxrBCfgL3DJDlAbaAQHvz
+       order 100 refunded 4000 cents
+   assistant  stop stop, tokens 267 in, 18 out
+     Refunded half of order 100: **$40.00**.

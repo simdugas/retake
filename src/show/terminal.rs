@@ -321,6 +321,7 @@ fn escaped(view: &TakeView) -> TakeView {
                     Source::Other(_) => {}
                 }
             }
+            Block::Refusal(t) => lines(t),
             Block::Other { kind, value: _ } => one(kind),
         }
     }
@@ -622,7 +623,7 @@ fn usage(u: &Usage) -> String {
 }
 
 fn message(out: &mut Out, m: &Message) {
-    let style = if m.role == "user" {
+    let style = if m.role == "user" || m.role == "tool" {
         Style::Cyan
     } else {
         Style::Magenta
@@ -733,6 +734,11 @@ fn block(out: &mut Out, indent: usize, b: &Block, limit: usize) {
                 Source::Other(v) => line.push_str(&out.json(v)),
             }
             out.line(indent, &line);
+        }
+        Block::Refusal(text) => {
+            let label = out.paint(Style::Red, "refusal");
+            out.line(indent, &label);
+            out.text(indent + 2, text, limit);
         }
         Block::Other { kind, value } => {
             let label = if kind.is_empty() { "content" } else { kind };
