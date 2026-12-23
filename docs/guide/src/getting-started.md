@@ -69,14 +69,9 @@ existing take asks for confirmation on a terminal; elsewhere it needs `--yes` (o
   [normalization rules](normalization.md), a [redaction pattern](redaction.md),
   [`retake reap`](resources.md) and a skipped test. Its README has the commands.
 - [`examples/refund_openai`](https://github.com/simdugas/retake/blob/main/examples/refund_openai/main.rs):
-  the same refund agent on the OpenAI Chat Completions API. Replay its committed take
-  with:
-
-  ```sh
-  env -u OPENAI_API_KEY OPENAI_MODEL=gpt-5.6-luna \
-    retake replay --takes-dir examples/refund_openai -- cargo run -q --example refund_openai
-  ```
-
+  the same refund agent on the OpenAI Chat Completions API. Replay it like
+  `examples/refund`, with `--takes-dir examples/refund_openai`,
+  `--example refund_openai` and `OPENAI_MODEL=gpt-5.6-luna`.
 - [`examples/curl`](https://github.com/simdugas/retake/tree/main/examples/curl): a shell
   script calling the Messages API with `curl`, showing that any client honouring
   `ANTHROPIC_BASE_URL` works. Its README has the commands.
