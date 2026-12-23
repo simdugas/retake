@@ -146,10 +146,14 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
      deletes IDs found in `resource` records, never anything else in the account.
      - A resource already gone (404) counts as reaped. A batch is cancelled first, then
        deleted; one still cancelling makes `reap` exit 1 ("run `retake reap` again later").
-     - Credentials: `ANTHROPIC_API_KEY`, or `ANTHROPIC_AUTH_TOKEN` as the SDK accepts it.
-     - Tracked kinds in v0.1: Anthropic files and message batches. Other kinds (Skills,
-       Managed Agents objects, files created inside code execution) are listed in the
-       guide as not tracked yet; the endpoint table is built to add them.
+     - Credentials: `ANTHROPIC_API_KEY`, or `ANTHROPIC_AUTH_TOKEN` as the SDK accepts it;
+       `OPENAI_API_KEY`, with `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID`. A provider without
+       a credential or a usable destination fails only its own deletions (decision log
+       row OA13).
+     - Tracked kinds in v0.1: Anthropic files and message batches, and OpenAI files
+       (decision log row OA12). Other kinds (Skills, Managed Agents objects, files
+       created inside code execution, OpenAI uploads and vector stores) are listed in the
+       guide as not tracked yet; each provider's endpoint table is built to add them.
    - Recordings are **not** refused for leaving resources behind: tests may create state on
      purpose and remove it in teardown.
    - **When a recording is discarded or refused, or a take or `.partial` holding

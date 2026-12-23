@@ -223,20 +223,13 @@ fn show(args: &crate::cli::ShowArgs) -> anyhow::Result<i32> {
 }
 
 async fn reap(args: &crate::cli::ReapArgs) -> anyhow::Result<i32> {
-    let anthropic = Provider::Anthropic;
-    let inherited = std::env::var(anthropic.spec().base_url_env).ok();
-    let destination = record_destination(
-        anthropic,
-        args.record_anthropic_url.as_deref(),
-        inherited.as_deref(),
-    )
-    .map_err(|why| anyhow::anyhow!("{why}"))?;
     let client = crate::reap::Client::new(
-        destination,
-        crate::reap::Credential::from_env(
-            std::env::var(anthropic.spec().api_key_env).ok(),
-            std::env::var("ANTHROPIC_AUTH_TOKEN").ok(),
-        ),
+        destinations(|p| args.record_url(p))?
+            .into_iter()
+            .map(|(provider, base)| {
+                crate::reap::Destination::new(provider, base, |v| std::env::var(v).ok())
+            })
+            .collect(),
     )?;
     let options = crate::reap::Options {
         dry_run: args.dry_run,
@@ -316,14 +309,17 @@ pub fn record_destination(
     }
 }
 
-/// The destination of each provider for `retake record`. An unusable `--record-*-url`
-/// fails the run; an unusable inherited base URL only fails that provider's requests,
-/// so a stray `OPENAI_BASE_URL` does not stop a recording that never calls OpenAI.
-fn record_upstreams(args: &RecordArgs) -> anyhow::Result<Upstreams> {
-    let mut upstreams = Upstreams::default();
+/// The destination of each provider for `retake record` and `retake reap`, given each
+/// provider's `--record-*-url` flag. An unusable flag fails the run; an unusable
+/// inherited base URL only fails that provider's requests, so a stray `OPENAI_BASE_URL`
+/// does not stop a run that never calls OpenAI (decision log row OA3).
+fn destinations<'a>(
+    flag: impl Fn(Provider) -> Option<&'a str>,
+) -> anyhow::Result<Vec<(Provider, Result<String, String>)>> {
+    let mut out = Vec::new();
     for &provider in Provider::ALL {
         let spec = provider.spec();
-        let flag = args.record_url(provider);
+        let flag = flag(provider);
         let inherited = std::env::var(spec.base_url_env).ok();
         let destination = record_destination(provider, flag, inherited.as_deref());
         if let Err(why) = &destination {
@@ -335,6 +331,14 @@ fn record_upstreams(args: &RecordArgs) -> anyhow::Result<Upstreams> {
                 spec.base_url_env, spec.name
             );
         }
+        out.push((provider, destination));
+    }
+    Ok(out)
+}
+
+fn record_upstreams(args: &RecordArgs) -> anyhow::Result<Upstreams> {
+    let mut upstreams = Upstreams::default();
+    for (provider, destination) in destinations(|p| args.record_url(p))? {
         upstreams.set(provider, destination);
     }
     Ok(upstreams)

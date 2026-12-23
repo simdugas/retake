@@ -1,8 +1,10 @@
 //! The Anthropic Messages API.
 
-use super::ProviderSpec;
+use super::{Credential, ProviderSpec};
 use crate::errors::ErrorClass;
+use crate::exchange::Provider;
 use crate::matcher::select::{Region, Regions};
+use crate::resource::Endpoint;
 use serde_json::{Value, json};
 
 pub static SPEC: ProviderSpec = ProviderSpec {
@@ -35,7 +37,46 @@ pub static SPEC: ProviderSpec = ProviderSpec {
     stream_error,
     body_error,
     error_body,
+    resources: &RESOURCES,
+    credentials: &[
+        Credential {
+            env: "ANTHROPIC_API_KEY",
+            header: "x-api-key",
+            bearer: false,
+        },
+        Credential {
+            env: "ANTHROPIC_AUTH_TOKEN",
+            header: "authorization",
+            bearer: true,
+        },
+    ],
+    reap_headers: &[("anthropic-version", "2023-06-01")],
+    env_headers: &[],
 };
+
+/// The resources Retake tracks (Anthropic API reference, checked 2026-12-05):
+///
+/// - Files API: `POST /v1/files` uploads (multipart), `DELETE /v1/files/{file_id}`
+///   deletes (`{"id":…,"type":"file_deleted"}`).
+/// - Message Batches: `POST /v1/messages/batches` creates, `DELETE
+///   /v1/messages/batches/{id}` deletes a batch that has ended processing; one still in
+///   progress must first be cancelled with `POST /v1/messages/batches/{id}/cancel`.
+static RESOURCES: [Endpoint; 2] = [
+    Endpoint {
+        provider: Provider::Anthropic,
+        kind: "file",
+        create: ("POST", "/v1/files"),
+        delete: ("DELETE", "/v1/files/{id}"),
+        cancel: None,
+    },
+    Endpoint {
+        provider: Provider::Anthropic,
+        kind: "message_batch",
+        create: ("POST", "/v1/messages/batches"),
+        delete: ("DELETE", "/v1/messages/batches/{id}"),
+        cancel: Some(("POST", "/v1/messages/batches/{id}/cancel")),
+    },
+];
 
 /// Regions of a Messages API body:
 ///

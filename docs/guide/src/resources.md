@@ -14,10 +14,14 @@ After each one that succeeds, it adds a `resource` record to the take:
 {"type":"resource","exchange":1,"provider":"anthropic","kind":"file","id":"file_011CNha8iCJcU1wXNR6q4V8w","action":"deleted"}
 ```
 
-| Kind | Created by | Deleted by |
-|---|---|---|
-| `file` | `POST /v1/files` | `DELETE /v1/files/{id}` |
-| `message_batch` | `POST /v1/messages/batches` | `DELETE /v1/messages/batches/{id}` |
+| Provider | Kind | Created by | Deleted by |
+|---|---|---|---|
+| `anthropic` | `file` | `POST /v1/files` | `DELETE /v1/files/{id}` |
+| `anthropic` | `message_batch` | `POST /v1/messages/batches` | `DELETE /v1/messages/batches/{id}` |
+| `openai` | `file` | `POST /v1/files` | `DELETE /v1/files/{id}` |
+
+OpenAI batches can be cancelled but never deleted, so Retake doesn't track them. Their
+input and output files are files, and Retake tracks those.
 
 Retake doesn't track these yet:
 
@@ -25,6 +29,7 @@ Retake doesn't track these yet:
 - Managed Agents objects: agents, sessions, environments, vaults and credentials, memory
   stores and deployments
 - files created inside code execution or a Managed Agents session, rather than uploaded
+- OpenAI uploads (`/v1/uploads`), vector stores and containers
 
 If a recording creates any of these, you have to delete them yourself.
 
@@ -71,10 +76,19 @@ retake:   message_batch msgbatch_013Zva2CMHLNnXjNJJKqJ2EF (_resource.take, from 
 retake: dry run; nothing deleted
 ```
 
-It uses your own credentials, as the SDK does: `ANTHROPIC_API_KEY`, or else
-`ANTHROPIC_AUTH_TOKEN` as a bearer token. It sends the requests where `retake record`
-sends them: to `--record-anthropic-url`, else `ANTHROPIC_BASE_URL`, else
-`https://api.anthropic.com`.
+It uses your own credentials, as the SDKs do:
+
+- Anthropic: `ANTHROPIC_API_KEY`, or else `ANTHROPIC_AUTH_TOKEN` as a bearer token.
+- OpenAI: `OPENAI_API_KEY`, with `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID` when you set
+  them.
+
+It sends the requests where `retake record` sends them: to `--record-anthropic-url`, else
+`ANTHROPIC_BASE_URL`, else `https://api.anthropic.com`; and to `--record-openai-url`, else
+`OPENAI_BASE_URL`, else `https://api.openai.com/v1`.
+
+If one provider's key isn't set, `reap` still deletes the other provider's resources. It
+reports the ones it couldn't delete and exits with code 1. If no provider it needs has a
+key, it deletes nothing.
 
 - **It asks before deleting anything.** Without a terminal, it refuses
   unless you pass `--yes` or set `RETAKE_ASSUME_YES=1`. `--dry-run` only lists the

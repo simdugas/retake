@@ -459,11 +459,12 @@ async fn reap_asks_before_deleting() {
     };
     stash(&worklist, &[record]).unwrap();
     let upstream = provider().await;
-    let client = retake::reap::Client::new(
-        upstream.uri(),
-        Some(retake::reap::Credential::ApiKey(FAKE_KEY.into())),
-    )
-    .unwrap();
+    let to = retake::reap::Destination::new(
+        retake::exchange::Provider::Anthropic,
+        Ok(upstream.uri()),
+        |v| (v == "ANTHROPIC_API_KEY").then(|| FAKE_KEY.to_owned()),
+    );
+    let client = retake::reap::Client::new(vec![to]).unwrap();
     let options = retake::reap::Options {
         dry_run: false,
         assume_yes: false,

@@ -80,6 +80,7 @@ body's `id`, the deleted one the path's last segment.
 |---|---|---|---|
 | `anthropic` | `file` | `POST /v1/files` | `DELETE /v1/files/{id}` |
 | `anthropic` | `message_batch` | `POST /v1/messages/batches` | `DELETE /v1/messages/batches/{id}` |
+| `openai` | `file` | `POST /v1/files` | `DELETE /v1/files/{id}` |
 
 A resource is outstanding when a record says it was `created` and none says it was
 `deleted` or `reaped`. Replay ignores these records (ADR 0007 item 17).
