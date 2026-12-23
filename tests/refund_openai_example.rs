@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const MODEL: &str = "gpt-5-mini";
+const MODEL: &str = "gpt-5.6-luna";
 
 /// The `refund_openai` example binary, built next to `retake`. `cargo test` builds examples,
 /// but `cargo test --test refund_openai_example` does not, so build it if it is missing.

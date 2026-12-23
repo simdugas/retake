@@ -169,6 +169,9 @@ struct Response {
 #[derive(Serialize)]
 struct Request<'a> {
     model: &'a str,
+    /// Chat Completions takes function tools only without reasoning on models that
+    /// reason by default.
+    reasoning_effort: &'a str,
     tools: Value,
     messages: &'a [Message],
 }
@@ -251,6 +254,7 @@ impl Agent {
     fn send(&self, history: &[Message]) -> Result<Choice> {
         let body = Request {
             model: &self.opts.model,
+            reasoning_effort: "none",
             tools: Agent::tools(),
             messages: history,
         };
