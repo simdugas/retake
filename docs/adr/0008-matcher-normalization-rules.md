@@ -84,8 +84,9 @@ tolerance = 1e-9                                  # numeric tolerance, see item 
     and compared in canonical form, so rules and numeric tolerance (item 13) see its
     individual strings and numbers rather than one serialized string. So is a string in
     OpenAI's `tool_call_args`, where `function.arguments` holds JSON (decision log
-    row OA5). Other strings are not parsed. JSON is parsed inside at most **4 strings deep** (a string in embedded JSON
-    in embedded JSON, and so on), and only while the whole body stays within **128 nested
+    row OA5). Other strings are not parsed. JSON is parsed inside at most **4 strings
+    deep** (a string in embedded JSON in embedded JSON, and so on), and only while the
+    whole body stays within **128 nested
     arrays and objects**, the limit `serde_json` sets for a body itself; a string past
     either limit is compared as text. Without them a take could nest JSON in strings until
     normalizing it overflows the stack and aborts replay or `retake check`.

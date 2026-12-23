@@ -24,8 +24,8 @@ authenticated.
 1. **HTTP on the same port as provider traffic, under `/_retake/v1/`.** Provider routes
    live under prefixes Retake owns (`/anthropic/...`, `/openai/...`), so the root namespace
    is Retake's and cannot collide. A provider whose SDKs put a path in their base URL
-   keeps it after the prefix: OpenAI's is `/openai/v1` (decision log row OA3). The version in the path lets the proxy serve several
-   protocol versions side by side.
+   keeps it after the prefix: OpenAI's is `/openai/v1` (decision log row OA3). The
+   version in the path lets the proxy serve several protocol versions side by side.
 2. **`retake` passes the proxy's base URL and a per-run token to the child process** through
    environment variables (`RETAKE_URL`, `RETAKE_TOKEN`).
 3. **Authentication:** control calls send `Authorization: Bearer <RETAKE_TOKEN>`. Provider

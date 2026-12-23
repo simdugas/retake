@@ -24,8 +24,8 @@ responses on every test run.
 ## How it works
 
 Retake spins up a local proxy around any command, such as a pytest runner, a script, or a
-binary. This command must honour `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL`. Secrets matching a configured
-pattern are redacted before any bytes are written to disk.
+binary. This command must honour `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL`. Secrets
+matching a configured pattern are redacted before any bytes are written to disk.
 
 ## Quick start
 
@@ -80,8 +80,8 @@ Other examples, including pytest suites and a curl client, are in
 ## Development status
 
 Retake is a new project in active development. It currently supports the Anthropic
-Messages API and the OpenAI Chat Completions API on macOS and Linux. The take format may change before 1.0; `retake upgrade`
-can migrate older takes. For more details, see
+Messages API and the OpenAI Chat Completions API on macOS and Linux. The take format may
+change before 1.0; `retake upgrade` can migrate older takes. For more details, see
 [Status](docs/guide/src/introduction.md#status).
 
 ## Documentation

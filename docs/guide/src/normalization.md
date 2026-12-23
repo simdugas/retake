@@ -59,9 +59,10 @@ Three structural built-ins are also on by default:
 - `crlf` turns CRLF into LF in every string. Retake compares all other whitespace
   exactly.
 - `embedded-json` compares a string in `tool_results`, or in OpenAI's `tool_call_args`,
-  that parses as a JSON object or array as parsed JSON, so key order and whitespace don't matter. Rules then apply to the
-  strings and numbers inside it. Retake also parses JSON inside such JSON, up to 4 strings
-  deep and 128 nested arrays and objects in all. It compares anything deeper as text.
+  that parses as a JSON object or array as parsed JSON, so key order and whitespace
+  don't matter. Rules then apply to the strings and numbers inside it. Retake also
+  parses JSON inside such JSON, up to 4 strings deep and 128 nested arrays and objects in
+  all. It compares anything deeper as text.
 - `unordered-tool-definitions` compares the `tools` array in any order.
 
 Redaction runs as one more built-in rule. You set it up in `[redact]`, not here, and
