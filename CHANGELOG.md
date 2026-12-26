@@ -8,6 +8,53 @@ format's own versioning). Retake and `pytest-retake` share version numbers.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-26
+
+### Upgrading from 0.2
+
+- **Re-record tests that also call OpenAI.** `retake record` and `retake replay` now set
+  `OPENAI_BASE_URL` for the command they run, so OpenAI SDKs that read it send their
+  requests to Retake, whichever OpenAI API they call. Earlier versions let those requests
+  go straight to OpenAI. A take recorded before 0.3.0 does not hold them, so they fail on
+  replay until you record the take again. To keep a client's requests out of Retake, give
+  it OpenAI's own URL in code.
+
+- **Re-record your other takes when convenient.** Takes recorded by 0.2 are stale under
+  0.3.0 ([ADR 0010](docs/adr/0010-metadata-and-staleness.md)). They still replay with a
+  warning, and fail only with `--fail-on-stale`. The take format is still 1, so
+  `retake upgrade` has nothing to do.
+
+- **Upgrade everyone who replays OpenAI takes.** Retake 0.2 cannot read a take that holds
+  an OpenAI exchange.
+
+### Added
+
+- Support for the OpenAI Chat Completions API. `retake record` and `retake replay` now set
+  `OPENAI_BASE_URL` as well as `ANTHROPIC_BASE_URL`, so one take can hold calls to both.
+  During replay, `OPENAI_API_KEY` gets a placeholder when it is unset.
+- `--record-openai-url` (`RETAKE_RECORD_OPENAI_URL`) sets where `retake record` sends
+  OpenAI requests. It takes the URL as the SDK does, ending in `/v1`, and defaults to your
+  `OPENAI_BASE_URL`, else `https://api.openai.com/v1`.
+- OpenAI errors are classified by their code or type. A `429` with `insufficient_quota`
+  refuses the recording instead of being retried, and a Chat Completions stream that ends
+  without `data: [DONE]` counts as cut off by the provider.
+- Requests to the OpenAI Responses API are recorded and replayed too, streamed or not. The
+  API is not fully supported yet: `retake show` does not print its exchanges as a
+  conversation, and most normalization selectors do not cover them.
+- Normalization selectors cover OpenAI requests, and `embedded-json` compares the JSON in
+  OpenAI tool-call arguments regardless of key order and whitespace.
+- Files uploaded to OpenAI while recording are tracked like Anthropic files, and
+  `retake reap` deletes them with your `OPENAI_API_KEY`, sending `OPENAI_ORG_ID` and
+  `OPENAI_PROJECT_ID` when set. `retake reap --record-openai-url` sets where it sends
+  them.
+- `retake reap` deletes each provider's resources on its own: when one provider's key is
+  missing, it still deletes the other's, reports what it couldn't delete and exits with
+  code 1.
+- `retake show` shows OpenAI Chat Completions exchanges as conversations, as it does
+  Anthropic's: the system prompt (from `system` and `developer` messages), the new turn,
+  tool calls with their parsed arguments, tool results, refusals, the finish reason and
+  token usage. Streams are assembled from their chunks, with tool-call fragments joined.
+
 ## [0.2.3] - 2026-12-12
 
 ### Changed
@@ -355,7 +402,8 @@ The first release.
   `https://simdugas.github.io/retake/`, where the JSON Schemas' `$id`s point
   (`https://simdugas.github.io/retake/schema/`).
 
-[Unreleased]: https://github.com/simdugas/retake/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/simdugas/retake/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/simdugas/retake/compare/v0.2.3...v0.3.0
 [0.2.3]: https://github.com/simdugas/retake/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/simdugas/retake/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/simdugas/retake/compare/v0.2.0...v0.2.1
