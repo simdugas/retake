@@ -58,10 +58,10 @@ pub struct ProviderSpec {
     /// The regions whose strings holding JSON are parsed before comparison (ADR 0008
     /// item 11).
     pub embedded_json_regions: &'static [Region],
-    /// The `data` of the event a complete stream ends with, if the provider sends one
-    /// (`[DONE]`). A stream the provider closes without it counts as cut off by the
-    /// provider (ADR 0003 item 4); its recorded outcome is unchanged (ADR 0004).
-    pub stream_terminator: Option<&'static str>,
+    /// How a finished stream from this request path ends, or `None` when Retake knows no
+    /// ending for it. A stream the provider closes before its ending counts as cut off by
+    /// the provider (ADR 0003 item 4); its recorded outcome is unchanged (ADR 0004).
+    pub stream_ending: fn(&str) -> Option<&'static StreamEnding>,
     /// The class of an error type (ADR 0003 item 4), from
     /// [`stream_error`](Self::stream_error) or [`body_error`](Self::body_error).
     pub error_class: fn(&str) -> ErrorClass,
@@ -85,6 +85,15 @@ pub struct ProviderSpec {
     /// Environment variables `retake reap` sends, when set, as the header named with
     /// them.
     pub env_headers: &'static [(&'static str, &'static str)],
+}
+
+/// The event that shows a stream is finished.
+#[derive(Debug)]
+pub struct StreamEnding {
+    /// What messages say is missing from a stream without it, e.g. `[DONE]`.
+    pub name: &'static str,
+    /// Whether an event with this `data` is the ending.
+    pub is_ending: fn(&str) -> bool,
 }
 
 /// One way to authenticate to a provider: an environment variable, sent in a header.

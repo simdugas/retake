@@ -33,7 +33,7 @@ pub static SPEC: ProviderSpec = ProviderSpec {
     version_headers: &["anthropic-version"],
     regions,
     embedded_json_regions: &[Region::ToolResults],
-    stream_terminator: None,
+    stream_ending: |_| None,
     error_class,
     stream_error,
     body_error,

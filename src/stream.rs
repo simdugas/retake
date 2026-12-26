@@ -23,6 +23,7 @@ use crate::errors::{Observed, RetryKey, SharedErrors, classify, stream_error, wo
 use crate::exchange::{
     Headers, Provider, RecordedStream, Request, StreamEnd, StreamEvent, StreamOutcome,
 };
+use crate::provider::StreamEnding;
 use crate::proxy::{ProxyState, SharedWriter, bump};
 use crate::sse::SseParser;
 use crate::sse::{self, SseEvent};
@@ -163,10 +164,10 @@ pub struct StreamRecorder {
     state: RecorderState,
     writes: Arc<Writes>,
     error_type: Option<String>,
-    /// Whether the provider's [`stream_terminator`] arrived.
-    ///
-    /// [`stream_terminator`]: crate::provider::ProviderSpec::stream_terminator
-    terminated: bool,
+    /// How this stream should end, if known.
+    ending: Option<&'static StreamEnding>,
+    /// Whether [`ending`](Self::ending) arrived.
+    ended: bool,
     _count: RecorderCount,
 }
 
@@ -258,6 +259,7 @@ impl StreamRecorder {
         let count = RecorderCount::new(&ctx.state);
         let what = format!("{} {}", request.method, request.path);
         let provider = request.provider;
+        let ending = (provider.spec().stream_ending)(&request.path);
         let retry_key = ctx.retry_key(&request);
         let result = with_writer(&ctx.writer, move |w| {
             let id = w.begin_stream(&request, status, &headers)?;
@@ -278,7 +280,8 @@ impl StreamRecorder {
                 state: RecorderState::Open,
                 writes: Arc::default(),
                 error_type: None,
-                terminated: false,
+                ending,
+                ended: false,
                 _count: count,
             }),
             Err(e) => {
@@ -299,8 +302,8 @@ impl StreamRecorder {
         let offset = self.started.elapsed();
         let mut ready = Vec::new();
         for sse in parsed {
-            if sse.data.is_some() && sse.data.as_deref() == self.provider.spec().stream_terminator {
-                self.terminated = true;
+            if let (Some(ending), Some(data)) = (self.ending, sse.data.as_deref()) {
+                self.ended = self.ended || (ending.is_ending)(data);
             }
             let error = stream_error(self.provider, sse.event.as_deref(), sse.data.as_deref());
             if let Some(kind) = error {
@@ -385,23 +388,20 @@ impl StreamRecorder {
         if outcome != StreamOutcome::Complete {
             bump(&self.ctx.state.counters.interrupted_streams);
         }
-        let terminator = self.provider.spec().stream_terminator;
-        let unterminated = outcome == StreamOutcome::Complete
-            && (200..300).contains(&self.status)
-            && terminator.is_some()
-            && !self.terminated;
-        let mut detail = match outcome {
-            StreamOutcome::Complete if unterminated => format!(
-                "stream ended without {} from the provider",
-                terminator.unwrap_or_default()
-            ),
-            StreamOutcome::Complete => self.status.to_string(),
-            StreamOutcome::UpstreamError => "stream cut off by the provider".to_owned(),
-            StreamOutcome::ClientClosed => "stream closed by the client".to_owned(),
+        let missing = self.ending.filter(|_| {
+            outcome == StreamOutcome::Complete && (200..300).contains(&self.status) && !self.ended
+        });
+        let mut detail = match (outcome, missing) {
+            (StreamOutcome::Complete, Some(ending)) => {
+                format!("stream ended without {} from the provider", ending.name)
+            }
+            (StreamOutcome::Complete, None) => self.status.to_string(),
+            (StreamOutcome::UpstreamError, _) => "stream cut off by the provider".to_owned(),
+            (StreamOutcome::ClientClosed, _) => "stream closed by the client".to_owned(),
         };
-        // Decision log row OA6: the outcome stays as recorded; only the class treats a missing
-        // terminator as a stream the provider cut off.
-        let classified = if unterminated {
+        // Decision log rows OA6 and RSE1: the outcome stays as recorded; only the class treats a
+        // missing ending as a stream the provider cut off.
+        let classified = if missing.is_some() {
             StreamOutcome::UpstreamError
         } else {
             outcome

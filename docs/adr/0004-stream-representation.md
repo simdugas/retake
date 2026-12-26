@@ -44,9 +44,9 @@ cancellation. Replay must give the agent's streaming code real material to work 
    reading). A stream with no `stream_end` was still in flight when recording stopped; it
    is not replayed, and replay warns. An `error` event inside the stream does not change
    `stream_end`; the exchange's error class is derived from its events (ADR 0003 #4).
-   Nor does a missing terminator: an OpenAI stream closed without `data: [DONE]` keeps
-   the outcome it was recorded with, and only its class counts it as cut off (decision
-   log row OA6).
+   Nor does a missing ending: an OpenAI stream closed without the event its endpoint ends
+   with, such as `data: [DONE]`, keeps the outcome it was recorded with, and only its
+   class counts it as cut off (decision log rows OA6 and RSE1).
 
 6. **Interrupted streams:**
    - `client_closed` streams are kept, and replay reproduces the break: an agent cancelling

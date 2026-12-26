@@ -86,8 +86,14 @@ So a `429` with `insufficient_quota`, which OpenAI sends when your account is ou
 credit, refuses the recording instead of being retried.
 
 In an OpenAI stream, an event whose data is a JSON object with an `error` member is an
-error event. A stream that ends without `data: [DONE]` counts as one the provider cut
-off. The take still records how the stream really ended.
+error event. So are the Responses API's `error` and `response.failed` events.
+
+A stream that stops before its last event counts as one the provider cut off. The take
+still records how the stream really ended. The last event is:
+
+- For Chat Completions, `data: [DONE]`.
+- For the Responses API, `response.completed`, `response.incomplete` or
+  `response.failed`.
 
 ## Keeping errors on purpose
 
