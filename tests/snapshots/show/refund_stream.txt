@@ -1,40 +1,40 @@
 _main.take
   test      _main
-  recorded  2026-12-10T12:21:37.280Z (0s ago) by Retake <version>
+  recorded  2026-12-26T18:53:54.101Z (0s ago) by Retake <version>
   result    exit 0
   stale     no
   models    claude-haiku-5-5
   exchanges 3
 
 #0 POST /v1/messages -> 200, streamed
-   model claude-haiku-5-5, request-id req_011Cht34NiY7CYDxosfCP4Dv, anthropic-version 2026-10-21
+   model claude-haiku-5-5, request-id req_011CiQqv2BcyN1zQ3a9SNu2i, anthropic-version 2026-10-21
    tools     get_order, refund_order
    user
      refund half of order 100
-   assistant  stop tool_use, tokens 507 in, 87 out
+   assistant  stop tool_use, tokens 507 in, 88 out
      thinking (no text returned, only its signature)
-     tool_use get_order {"id":100}  toolu_01UcahtBhM9kZfKTgLNe125g
-   stream    13 events, complete after 0.289s
+     tool_use get_order {"id":100}  toolu_01PuVUQFtSzdq8prPY899kWj
+   stream    13 events, complete after 0.348s
 
 #1 POST /v1/messages -> 200, streamed
-   model claude-haiku-5-5, request-id req_011Cht34UJtD9rb9cXEqfJ1g, anthropic-version 2026-10-21
+   model claude-haiku-5-5, request-id req_011CiQqv58yKTRsCTrEGdfxG, anthropic-version 2026-10-21
    tools     get_order, refund_order
    (2 messages before this turn; --full shows them)
    user
-     tool_result  toolu_01UcahtBhM9kZfKTgLNe125g
+     tool_result  toolu_01PuVUQFtSzdq8prPY899kWj
        {"id":100,"status":"Arrived","total":8000,"refund":0}
-   assistant  stop tool_use, tokens 625 in, 102 out
+   assistant  stop tool_use, tokens 626 in, 102 out
      thinking (no text returned, only its signature)
-     tool_use refund_order {"amount":4000,"id":100}  toolu_01QqXSrG5KGcYa3JtfB54hLZ
-   stream    16 events, complete after 0.265s
+     tool_use refund_order {"amount":4000,"id":100}  toolu_01DvxGMuMFGgdcQaUCt3yqBa
+   stream    16 events, complete after 0.283s
 
 #2 POST /v1/messages -> 200, streamed
-   model claude-haiku-5-5, request-id req_011Cht34ZC52HhXDQYe2Bz3P, anthropic-version 2026-10-21
+   model claude-haiku-5-5, request-id req_011CiQqv7hm74WsSQMb7wx2C, anthropic-version 2026-10-21
    tools     get_order, refund_order
    (4 messages before this turn; --full shows them)
    user
-     tool_result  toolu_01QqXSrG5KGcYa3JtfB54hLZ
+     tool_result  toolu_01DvxGMuMFGgdcQaUCt3yqBa
        order 100 refunded 4000 cents
-   assistant  stop end_turn, tokens 745 in, 45 out
-     Order 100 has been refunded $40.00 (4000 cents), which is half of its $80.00 total. It had no previous refunds.
-   stream    16 events, complete after 0.169s
+   assistant  stop end_turn, tokens 746 in, 43 out
+     I refunded half of order 100: $40.00 (4000 cents) of the $80.00 total. The order had no previous refunds.
+   stream    14 events, complete after 0.178s
