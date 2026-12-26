@@ -63,9 +63,10 @@ runner knows when a test ends and whether it passed; the proxy cannot see either
      and the spend- and usage-limit codes are account errors, so a `429` out of quota
      refuses the recording; `invalid_request_error`, `model_not_found` and
      `context_length_exceeded` are kept; anything else is transient. An OpenAI stream's
-     error event is a `data` object with an `error` member, and a `2xx` stream closed
-     without `data: [DONE]` is classified as one the provider cut off (decision log
-     row OA6).
+     error event is a `data` object with an `error` member, and a `2xx` Chat Completions
+     stream closed without `data: [DONE]` is classified as one the provider cut off
+     (decision log row OA6). A Responses API stream ends with its own events instead
+     (decision log rows RSE1 and RSE2).
    - For a non-streamed response, the status's class and the error type's class combine
      by severity (account, then transient, then kept, then success): the more severe
      wins, so the body can make the class stricter, never milder. A `400` with

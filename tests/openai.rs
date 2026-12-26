@@ -308,6 +308,74 @@ async fn streams_replay_as_recorded_and_need_done() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn responses_streams_end_with_the_finished_response() {
+    let dir = tempfile::tempdir().unwrap();
+    let upstream = MockServer::start().await;
+    let created = r#"{"type":"response.created","response":{"id":"resp_1"}}"#;
+    let ending = |kind: &str, error: Value| {
+        json!({"type": format!("response.{kind}"),
+               "response": {"id": "resp_1", "status": kind, "error": error}})
+        .to_string()
+    };
+    let error_event = r#"{"type":"error","code":"rate_limit_exceeded","message":"m","param":null}"#;
+    let completed = ending("completed", json!(null));
+    let incomplete = ending("incomplete", json!(null));
+    let failed = ending("failed", json!({"code": "server_error", "message": "m"}));
+    for (input, events) in [
+        ("completed", vec![created, &completed]),
+        ("incomplete", vec![created, &incomplete]),
+        ("failed", vec![created, &failed]),
+        ("error", vec![created, error_event]),
+        ("cut", vec![created]),
+    ] {
+        Mock::given(method("POST"))
+            .and(path("/v1/responses"))
+            .and(body_partial_json(json!({"input": input})))
+            .respond_with(sse(&events))
+            .mount(&upstream)
+            .await;
+    }
+    let script = |input: &str, out: &Path| {
+        post(
+            &json!({"model": "gpt-test", "stream": true, "input": input}),
+            out,
+        )
+        .replace("/chat/completions", "/responses")
+    };
+
+    for input in ["completed", "incomplete"] {
+        let takes = dir.path().join(input);
+        let rec = dir.path().join("rec.txt");
+        let (out, err) = run(&mut record(&takes, &upstream, &script(input, &rec)));
+        assert_eq!(out.status.code(), Some(0), "{input}: {err}");
+        let played = dir.path().join("played.txt");
+        let (out, err) = run(&mut replay(&takes, &script(input, &played)));
+        assert_eq!(out.status.code(), Some(0), "{input}: {err}");
+        assert_eq!(events(&read(&played)), events(&read(&rec)), "{input}");
+        assert_eq!(events(&read(&played)).len(), 2, "{input}");
+    }
+
+    for (input, why) in [
+        ("failed", "server_error in the stream"),
+        ("error", "rate_limit_exceeded in the stream"),
+        ("cut", "stream ended without response.completed"),
+    ] {
+        let takes = dir.path().join(input);
+        let (out, err) = run(&mut record(
+            &takes,
+            &upstream,
+            &script(input, &dir.path().join("out.txt")),
+        ));
+        assert_ne!(out.status.code(), Some(0), "{input}: {err}");
+        assert!(
+            err.contains("transient error not retried successfully") && err.contains(why),
+            "{input}: {err}"
+        );
+        assert!(!takes.join("_main.take").exists(), "{input}: refused");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn error_codes_and_stream_errors_are_classified() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = MockServer::start().await;

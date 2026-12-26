@@ -1,6 +1,6 @@
 //! The OpenAI Chat Completions API (decision round OA, 2026-12-22).
 
-use super::{Credential, ProviderSpec};
+use super::{Credential, ProviderSpec, StreamEnding};
 use crate::errors::ErrorClass;
 use crate::exchange::Provider;
 use crate::matcher::select::{Region, Regions};
@@ -46,7 +46,7 @@ pub static SPEC: ProviderSpec = ProviderSpec {
     version_headers: &[],
     regions,
     embedded_json_regions: &[Region::ToolResults, Region::ToolCallArgs],
-    stream_terminator: Some("[DONE]"),
+    stream_ending,
     error_class,
     stream_error,
     body_error,
@@ -167,13 +167,56 @@ fn kind(error: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// An event whose data is a JSON object with an `error` member, as the SDKs detect them:
-/// its kind ([`kind`]), or `"unknown"` when it has none. Chat Completions streams name
-/// no events.
+static DONE: StreamEnding = StreamEnding {
+    name: "[DONE]",
+    is_ending: |data| data == "[DONE]",
+};
+
+static RESPONSE_FINISHED: StreamEnding = StreamEnding {
+    name: "response.completed",
+    is_ending: |data| {
+        serde_json::from_str::<Value>(data).is_ok_and(|event| {
+            matches!(
+                event.get("type").and_then(Value::as_str),
+                Some("response.completed" | "response.incomplete" | "response.failed")
+            )
+        })
+    },
+};
+
+/// Completions streams end with `data: [DONE]`; Responses API streams end with an event
+/// for the finished response instead (decision log row RSE1).
+fn stream_ending(path: &str) -> Option<&'static StreamEnding> {
+    match path {
+        "/v1/chat/completions" | "/v1/completions" => Some(&DONE),
+        "/v1/responses" => Some(&RESPONSE_FINISHED),
+        _ if path.starts_with("/v1/responses/") => Some(&RESPONSE_FINISHED),
+        _ => None,
+    }
+}
+
+/// The kind of the error a stream event reports, or `"unknown"` when it names none:
+///
+/// - an event whose data is a JSON object with an `error` member, as the SDKs detect
+///   them: its [`kind`];
+/// - the Responses API's `response.failed` event: the [`kind`] of its response's `error`,
+///   else that error's `code`;
+/// - the Responses API's `error` event, which holds the `code` itself.
 fn stream_error(_event: Option<&str>, data: Option<&str>) -> Option<String> {
     let value = serde_json::from_str::<Value>(data?).ok()?;
-    let error = value.get("error").filter(|e| !e.is_null())?;
-    Some(kind(error).unwrap_or_else(|| "unknown".to_owned()))
+    let code = |error: &Value| Some(error.get("code")?.as_str()?.to_owned());
+    let found = match value.get("error").filter(|e| !e.is_null()) {
+        Some(error) => kind(error),
+        None => match value.get("type").and_then(Value::as_str)? {
+            "error" => code(&value),
+            "response.failed" => value
+                .get("response")
+                .and_then(|r| r.get("error"))
+                .and_then(|e| kind(e).or_else(|| code(e))),
+            _ => return None,
+        },
+    };
+    Some(found.unwrap_or_else(|| "unknown".to_owned()))
 }
 
 /// The kind ([`kind`]) of the body's `error` object.
@@ -325,6 +368,55 @@ mod tests {
         assert_eq!(stream_error(None, Some(r#"{"id":"c","choices":[]}"#)), None);
         assert_eq!(stream_error(None, Some("[DONE]")), None);
         assert_eq!(stream_error(Some("error"), None), None);
+    }
+
+    #[test]
+    fn finds_errors_in_responses_streams() {
+        let e = |data: &str| stream_error(None, Some(data));
+        let failed = |error: &str| {
+            e(&format!(
+                r#"{{"type":"response.failed","response":{{"status":"failed","error":{error}}}}}"#
+            ))
+        };
+        assert_eq!(
+            failed(r#"{"code":"server_error","message":"m"}"#).as_deref(),
+            Some("server_error")
+        );
+        assert_eq!(
+            failed(r#"{"code":"insufficient_quota","type":"requests"}"#).as_deref(),
+            Some("insufficient_quota")
+        );
+        assert_eq!(failed("null").as_deref(), Some("unknown"));
+        assert_eq!(
+            e(r#"{"type":"error","code":"rate_limit_exceeded","message":"m"}"#).as_deref(),
+            Some("rate_limit_exceeded")
+        );
+        assert_eq!(
+            e(r#"{"type":"error","code":null,"message":"m"}"#).as_deref(),
+            Some("unknown")
+        );
+        assert_eq!(
+            e(r#"{"type":"response.completed","response":{"error":null}}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn each_endpoint_has_its_own_stream_ending() {
+        let ends = |path: &str, data: &str| stream_ending(path).map(|e| (e.is_ending)(data));
+        for path in ["/v1/chat/completions", "/v1/completions"] {
+            assert_eq!(ends(path, "[DONE]"), Some(true), "{path}");
+            assert_eq!(ends(path, r#"{"choices":[]}"#), Some(false), "{path}");
+        }
+        for path in ["/v1/responses", "/v1/responses/resp_1"] {
+            for kind in ["completed", "incomplete", "failed"] {
+                let data = format!(r#"{{"type":"response.{kind}"}}"#);
+                assert_eq!(ends(path, &data), Some(true), "{path} {kind}");
+            }
+            let delta = r#"{"type":"response.output_text.delta","delta":"response.completed"}"#;
+            assert_eq!(ends(path, delta), Some(false), "{path}");
+        }
+        assert_eq!(ends("/v1/images/generations", "{}"), None);
     }
 
     #[test]

@@ -7,7 +7,10 @@
   OpenAI requests. It takes the URL as the SDK does, ending in `/v1`, and defaults to your
   `OPENAI_BASE_URL`, else `https://api.openai.com/v1`.
 - OpenAI errors are classified by their code or type. A `429` with `insufficient_quota`
-  refuses the recording instead of being retried, and a stream that ends without
-  `data: [DONE]` counts as cut off by the provider.
+  refuses the recording instead of being retried, and a Chat Completions stream that ends
+  without `data: [DONE]` counts as cut off by the provider.
+- Requests to the OpenAI Responses API are recorded and replayed too, streamed or not. The
+  API is not fully supported yet: `retake show` does not print its exchanges as a
+  conversation, and most normalization selectors do not cover them.
 - Normalization selectors cover OpenAI requests, and `embedded-json` compares the JSON in
   OpenAI tool-call arguments regardless of key order and whitespace.
