@@ -1,9 +1,9 @@
 name: CI
 
-# ADR 0016 items 1-4. Pull requests run the Linux matrix in full and macOS once (Rust
-# stable); pushes to main, merge queue groups, the nightly schedule and manual runs run
-# every job on every platform. Job names do not depend on the event: they are the
-# required status checks.
+# ADR 0016 items 1-4. Every run has the Linux matrix in full. Pull requests run macOS once
+# (Rust stable) and pushes to main not at all; merge queue groups, the nightly schedule and
+# manual runs run every job on every platform. Job names do not depend on the event: they
+# are the required status checks.
 on:
   push:
     branches: [main]
@@ -36,7 +36,7 @@ jobs:
         # The MSRV (`rust-version` in Cargo.toml) and the latest stable (ADR 0013 item 4).
         # Keep the first entry equal to `rust-version`.
         rust: ["1.88", stable]
-        exclude: ${{ github.event_name == 'pull_request' && fromJSON('[{"os":"macos-latest","rust":"1.88"}]') || fromJSON('[]') }}
+        exclude: ${{ fromJSON(github.event_name == 'push' && '[{"os":"macos-latest"}]' || github.event_name == 'pull_request' && '[{"os":"macos-latest","rust":"1.88"}]' || '[]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,7 +97,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         python: ["3.10", "3.13"]
-        exclude: ${{ github.event_name == 'pull_request' && fromJSON('[{"os":"macos-latest"}]') || fromJSON('[]') }}
+        exclude: ${{ fromJSON((github.event_name == 'push' || github.event_name == 'pull_request') && '[{"os":"macos-latest"}]' || '[]') }}
     defaults:
       run:
         working-directory: python/pytest-retake
