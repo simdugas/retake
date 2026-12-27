@@ -23,3 +23,6 @@ allow-dirty = ["ci"]
 # Homebrew: the formula (retake.rb) is attached to each GitHub Release; there is no tap
 # and nothing pushes to one (owner's decision, 2026-12-05). A tap needs `tap = "..."` here,
 # the tap repository, and a token to push to it.
+
+[dist.github-custom-runners]
+aarch64-apple-darwin = "macos-latest"
