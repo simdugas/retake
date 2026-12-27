@@ -28,13 +28,15 @@ Two things made each round slow:
    (ready for a merge queue; it does nothing until one is enabled), nightly on a
    `schedule`, and by hand (`workflow_dispatch`). It does not run on tags: the Release
    workflow runs its own build and checks, does not wait for CI, and a release tag names a
-   commit that CI already tested on `main`.
+   commit that CI already tested on `main` (on Linux; item 2).
 2. **Platforms by event.** On a pull request, every Linux job runs in full (Rust 1.88 and
    stable, Python 3.10 and 3.13), and macOS runs once: the Rust tests on stable. A push to
-   `main`, a merge group, the nightly run and a manual run add the other macOS jobs (Rust
-   1.88, pytest on Python 3.10 and 3.13). The matrix excludes those jobs on
-   `pull_request`; a job's name does not depend on the event, so the checks a pull
-   request produces keep the names they have on `main` and can be required.
+   `main` runs the Linux jobs only: GitHub cancels a macOS job that waits about 15 minutes
+   for a runner, which failed most runs on `main` without a test failing (decision MCI1).
+   A merge group, the nightly run and a manual run have every macOS job (Rust 1.88 and
+   stable, pytest on Python 3.10 and 3.13). The matrix excludes jobs by event; a job's
+   name does not depend on the event, so the checks a pull request produces keep the same
+   names everywhere and can be required.
 3. **Concurrency.** A new push to a pull request cancels that pull request's older run.
    Every other run has a concurrency group of its own and is never cancelled: a shared
    group for `main` would cancel a run that is still waiting whenever a newer one queues,
@@ -83,7 +85,7 @@ Two things made each round slow:
 - Positive: a push to a pull request starts one run instead of two, with one macOS job
   instead of four; a rebase no longer conflicts in `CHANGELOG.md` or `decision-log.md`.
 - Negative: a failure only on macOS with Rust 1.88, or only in the pytest plugin on macOS,
-  is found after merging, on `main` or in the nightly run. The release steps gain one
+  is found after merging, in the nightly run, up to a day later. The release steps gain one
   (`changelog.py assemble`). Decision rounds are spread over two places.
 - Follow-ups: the required status checks in the branch ruleset are the jobs a pull request
   runs: `ubuntu-latest, Rust 1.88`, `ubuntu-latest, Rust stable`,

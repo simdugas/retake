@@ -57,8 +57,8 @@ also builds `retake-cli` from the working tree (see the plugin's README).
 
 CI runs the same checks on Linux and macOS, on the minimum supported Rust version and on the
 latest stable (formatting and clippy on stable only). On a pull request, macOS runs only
-the Rust tests on stable; pushes to `main`, the nightly run and a manual run (Actions → CI
-→ "Run workflow") run every combination
+the Rust tests on stable; pushes to `main` run on Linux only; the nightly run and a manual
+run (Actions → CI → "Run workflow") run every combination
 ([ADR 0016](docs/adr/0016-merging-pull-requests.md)). A new push to a pull request cancels
 its previous run. In `python/pytest-retake`, uv builds
 the `retake-cli` dependency from the working tree; see the plugin's README.

@@ -46,8 +46,9 @@ going public) until the owner explicitly says so.**
    versions. The bundled-binary wheel carries the same number.
 4. **Minimum supported Rust version (MSRV)** is declared in `Cargo.toml` (`rust-version`)
    and **CI tests both the MSRV and the latest stable Rust**. Raising the MSRV is a
-   minor-release change before 1.0. On pull requests, macOS runs on stable only; `main`
-   and the nightly run test both on both platforms (ADR 0016 item 2).
+   minor-release change before 1.0. On pull requests, macOS runs on stable only, and
+   pushes to `main` run on Linux only; the nightly run tests both on both platforms (ADR
+   0016 item 2).
 
 ### Documentation and schemas
 
